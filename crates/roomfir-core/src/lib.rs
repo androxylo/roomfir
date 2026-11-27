@@ -6,6 +6,7 @@
 //! Reuses [`ap_dsp`] directly for WAV I/O, cepstral minimum-phase conversion, UPOLS convolution,
 //! and exact `G_c` / `L1` headroom parity with `audiophile_player`.
 
+pub mod analysis;
 pub mod io;
 
 pub use ap_dsp::convolution::{
