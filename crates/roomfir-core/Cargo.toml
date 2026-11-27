@@ -14,7 +14,6 @@ repository.workspace = true
 ap-core.workspace = true
 ap-dsp.workspace = true
 realfft.workspace = true
-serde.workspace = true
 
 [dev-dependencies]
 ap-verify.workspace = true
