@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 androxylo
+
+[package]
+name = "roomfir-cli"
+description = "CLI and MCP stdio helper for roomfir room-correction FIR filter generation"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "roomfir"
+path = "src/main.rs"
+
+[dependencies]
+roomfir-core.workspace = true
+clap.workspace = true

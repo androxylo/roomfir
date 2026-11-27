@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 androxylo
+#
+# roomfir — Measurement-Driven Rust Room-Correction FIR Filter Generator
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/roomfir-core",
+    "crates/roomfir-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["androxylo"]
+license = "GPL-3.0-or-later"
+repository = "https://github.com/androxylo/roomfir"
+
+[workspace.dependencies]
+ap-core = { path = "../audiophile_player/crates/ap-core" }
+ap-dsp = { path = "../audiophile_player/crates/ap-dsp" }
+ap-verify = { path = "../audiophile_player/crates/ap-verify" }
+roomfir-core = { path = "crates/roomfir-core" }
+realfft = "3.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+toml = "0.8"
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.ap-dsp]
+opt-level = 2
+
+[profile.dev.package.ap-verify]
+opt-level = 2

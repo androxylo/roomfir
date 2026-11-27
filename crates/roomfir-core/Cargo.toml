@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 androxylo
+
+[package]
+name = "roomfir-core"
+description = "Measurement-driven room-correction FIR filter generator for REW .mdat/WAV inputs and 352.8/384 kHz convolution"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ap-core.workspace = true
+ap-dsp.workspace = true
+realfft.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+ap-verify.workspace = true

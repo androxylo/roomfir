@@ -1,0 +1,7 @@
+/target
+Cargo.lock
+*.wav
+*.mdat
+!tests/fixtures/**
+.DS_Store
+Thumbs.db
