@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 androxylo
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::PathBuf;
+
+use roomfir_core::io::cal::{MicCalibration, should_apply_external_cal};
+use roomfir_core::io::fallback::{load_fr_txt, load_ir_wav, parse_fr_txt};
+use roomfir_core::io::mdat::{load_mdat, parse_mdat_bytes};
+use roomfir_core::io::{Channel, FrequencyResponse, classify_channel};
+
+/// Synthetic Java ObjectOutputStream builder for testing `.mdat` extraction without private files.
+struct MockMdatBuilder {
+    buf: Vec<u8>,
+}
+
+impl MockMdatBuilder {
+    fn new() -> Self {
+        Self {
+            buf: vec![0xAC, 0xED, 0x00, 0x05],
+        }
+    }
+
+    fn u8(&mut self, v: u8) {
+        self.buf.push(v);
+    }
+    fn u16(&mut self, v: u16) {
+        self.buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fn i32(&mut self, v: i32) {
+        self.buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fn i64(&mut self, v: i64) {
+        self.buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fn f32(&mut self, v: f32) {
+        self.buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fn f64(&mut self, v: f64) {
+        self.buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fn utf(&mut self, s: &str) {
+        self.u16(s.len() as u16);
+        self.buf.extend_from_slice(s.as_bytes());
+    }
+    fn tc_string(&mut self, s: &str) {
+        self.u8(0x74);
+        self.utf(s);
+    }
+    fn tc_classdesc(&mut self, name: &str, flags: u8, fields: &[(u8, &str, Option<&str>)]) {
+        self.u8(0x72);
+        self.utf(name);
+        self.i64(1);
+        self.u8(flags);
+        self.u16(fields.len() as u16);
+        for &(tc, fname, ftype) in fields {
+            self.u8(tc);
+            self.utf(fname);
+            if let Some(ft) = ftype {
+                self.tc_string(ft);
+            }
+        }
+        self.u8(0x78);
+        self.u8(0x70);
+    }
+    fn boxed_bool(&mut self, val: bool) {
+        self.u8(0x73);
+        self.tc_classdesc("java.lang.Boolean", 0x02, &[(b'Z', "value", None)]);
+        self.u8(u8::from(val));
+    }
+    fn boxed_double(&mut self, val: f64) {
+        self.u8(0x73);
+        self.tc_classdesc("java.lang.Double", 0x02, &[(b'D', "value", None)]);
+        self.f64(val);
+    }
+    fn f32_array(&mut self, vals: &[f32]) {
+        self.u8(0x75);
+        self.tc_classdesc("[F", 0x02, &[]);
+        self.i32(vals.len() as i32);
+        for &v in vals {
+            self.f32(v);
+        }
+    }
+
+    fn push_meas(&mut self, desc: &str, output: &str, used_timing_ref: bool, embedded_cal: bool) {
+        self.u8(0x73); // TC_OBJECT
+        self.tc_classdesc(
+            "roomeqwizard.MeasData",
+            0x02,
+            &[
+                (b'I', "sampleRate", None),
+                (b'F', "startFreq", None),
+                (b'Z', "isLogSpaced", None),
+                (b'D', "logStep", None),
+                (b'L', "shortDesc", Some("Ljava/lang/String;")),
+                (b'L', "outputName", Some("Ljava/lang/String;")),
+                (b'L', "usesEmbeddedCalData", Some("Ljava/lang/Boolean;")),
+                (b'L', "splCalOffset", Some("Ljava/lang/Double;")),
+                (b'[', "splValues", Some("[F")),
+                (b'L', "irData", Some("Lroomeqwizard/IRData;")),
+                (b'L', "distortionData", Some("Lroomeqwizard/DistortionData;")),
+            ],
+        );
+        self.i32(48_000);
+        self.f32(100.0);
+        self.u8(1); // log spaced
+        self.f64(2.0_f64); // 1 octave step
+        self.tc_string(desc);
+        self.tc_string(output);
+        self.boxed_bool(embedded_cal);
+        self.boxed_double(103.0);
+        self.f32_array(&[70.0, 72.0, 71.0]);
+
+        // IRData
+        self.u8(0x73);
+        self.tc_classdesc(
+            "roomeqwizard.IRData",
+            0x02,
+            &[
+                (b'D', "timingOffset", None),
+                (b'L', "usedTimingRef", Some("Ljava/lang/Boolean;")),
+                (b'L', "ir", Some("Lroomeqwizard/SampledData;")),
+            ],
+        );
+        self.f64(0.0005);
+        self.boxed_bool(used_timing_ref);
+        // SampledData
+        self.u8(0x73);
+        self.tc_classdesc(
+            "roomeqwizard.SampledData",
+            0x02,
+            &[
+                (b'I', "absMaxIndex", None),
+                (b'D', "startTime", None),
+                (b'[', "data", Some("[F")),
+            ],
+        );
+        self.i32(2);
+        self.f64(-0.5);
+        self.f32_array(&[0.0, 0.1, 1.0, -0.25]);
+
+        // DistortionData
+        self.u8(0x73);
+        self.tc_classdesc(
+            "roomeqwizard.DistortionData",
+            0x02,
+            &[
+                (b'[', "freqs", Some("[F")),
+                (b'[', "noiseFloorSPL", Some("[F")),
+                (b'[', "harmData", Some("[[F")),
+            ],
+        );
+        self.f32_array(&[100.0, 1000.0]);
+        self.f32_array(&[10.0, 5.0]);
+        // harmData = float[4][2] -> [0]=residual, [1]=H1 fundamental, [2]=H2, [3]=H3
+        self.u8(0x75);
+        self.tc_classdesc("[[F", 0x02, &[]);
+        self.i32(4);
+        self.f32_array(&[15.0, 8.0]); // slot 0 (ignored for H2+)
+        self.f32_array(&[70.0, 80.0]); // H1 fundamental
+        self.f32_array(&[30.0, 20.0]); // H2 (-40 dBc, -60 dBc)
+        self.f32_array(&[24.0, 40.0]); // H3 (-46 dBc, -40 dBc)
+    }
+
+    fn finish(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+#[test]
+fn channel_classifier_handles_labels_boundaries_and_output_fallback() {
+    assert_eq!(classify_channel("L", None), Some(Channel::Left));
+    assert_eq!(classify_channel("R", None), Some(Channel::Right));
+    assert_eq!(classify_channel("L pos1", None), Some(Channel::Left));
+    assert_eq!(classify_channel("R_24", None), Some(Channel::Right));
+    assert_eq!(classify_channel("Left main", None), Some(Channel::Left));
+    assert_eq!(classify_channel("Right_ear", None), Some(Channel::Right));
+    // Boundary safety: do NOT misclassify words starting with L/R.
+    assert_eq!(classify_channel("Lowpass", None), None);
+    assert_eq!(classify_channel("Room avg", None), None);
+    // Fallback to REW outputName channel token.
+    assert_eq!(
+        classify_channel("pos1", Some("EXCL: DAC, no output, L, Volume: 1.0")),
+        Some(Channel::Left)
+    );
+    assert_eq!(
+        classify_channel("pos2", Some("EXCL: DAC, no output, R, Volume: 1.0")),
+        Some(Channel::Right)
+    );
+}
+
+#[test]
+fn mic_calibration_parses_imm6_and_umik_formats_and_interpolates_log_freq() {
+    let imm6 = "*1000Hz\t-39.0\n\n20.00\t-2.0\n200.00\t0.0\n2000.00\t2.0\n";
+    let cal = MicCalibration::parse(imm6, "99-58112.txt").unwrap();
+    assert_eq!(cal.sensitivity_db, Some(-39.0));
+    assert!((cal.gain_db_at(20.0) - (-2.0)).abs() < 1e-9);
+    // Log-midpoint between 20 Hz and 200 Hz is sqrt(4000) ~= 63.24555 Hz -> -1.0 dB
+    assert!((cal.gain_db_at((20.0_f64 * 200.0).sqrt()) - (-1.0)).abs() < 1e-9);
+    // Clamps safely outside range
+    assert_eq!(cal.gain_db_at(10.0), -2.0);
+    assert_eq!(cal.gain_db_at(20_000.0), 2.0);
+
+    let mut fr = FrequencyResponse {
+        freqs_hz: vec![20.0, 200.0, 2000.0],
+        spl_db: vec![60.0, 70.0, 72.0],
+        phase_deg: None,
+    };
+    cal.apply_to_fr(&mut fr);
+    assert!((fr.spl_db[0] - 62.0).abs() < 1e-9);
+    assert!((fr.spl_db[1] - 70.0).abs() < 1e-9);
+    assert!((fr.spl_db[2] - 70.0).abs() < 1e-9);
+
+    let umik = "\"Sens Factor =-0.45dB, SERNO: 7211809\"\n10.0 -3.5 0.0\n1000.0 0.0 0.0\n";
+    let umik_cal = MicCalibration::parse(umik, "7211809.txt").unwrap();
+    assert_eq!(umik_cal.sensitivity_db, Some(-0.45));
+    assert!(umik_cal.phase_deg.is_some());
+}
+
+#[test]
+fn synthetic_mdat_extracts_lr_ir_fr_harmonics_and_guards() {
+    let mut b = MockMdatBuilder::new();
+    b.push_meas("L main", "DAC, L, Vol", false, true);
+    b.push_meas("R main", "DAC, R, Vol", true, false);
+    let set = parse_mdat_bytes(&b.finish()).unwrap();
+
+    assert_eq!(set.left.len(), 1);
+    assert_eq!(set.right.len(), 1);
+    assert!(set.unassigned.is_empty());
+
+    let l = &set.left[0];
+    assert_eq!(l.label, "L main");
+    assert_eq!(l.sample_rate_hz, 48_000);
+    assert!(!l.used_timing_ref);
+    assert!(l.uses_embedded_cal);
+    assert!(!should_apply_external_cal(l, false));
+    assert!(should_apply_external_cal(l, true));
+    assert_eq!(l.ir.as_deref(), Some(&[0.0, 0.1_f32 as f64, 1.0, -0.25][..]));
+    assert_eq!(l.ir_peak_index, Some(2));
+    assert!((l.ir_start_time_s - (-0.5)).abs() < 1e-12);
+
+    let fr = l.fr.as_ref().unwrap();
+    assert_eq!(fr.freqs_hz, vec![100.0, 200.0, 400.0]);
+    assert_eq!(fr.spl_db, vec![70.0, 72.0, 71.0]);
+
+    let dist = l.distortion.as_ref().unwrap();
+    assert_eq!(dist.freqs_hz, vec![100.0, 1000.0]);
+    assert!((dist.harmonic_dbc(2, 0).unwrap() - (-40.0)).abs() < 1e-6);
+    assert!((dist.harmonic_dbc(3, 1).unwrap() - (-40.0)).abs() < 1e-6);
+    // At 1 kHz: H2=-60 dBc, H3=-40 dBc -> THD ~= -39.956 dBc (~1.005%)
+    let thd_1k = dist.thd_percent(1).unwrap();
+    assert!((thd_1k - 1.005).abs() < 0.02, "got thd_1k={thd_1k}");
+
+    let r = &set.right[0];
+    assert!(r.used_timing_ref);
+    assert!(!r.uses_embedded_cal);
+    assert!(should_apply_external_cal(r, false));
+}
+
+#[test]
+fn fallback_mono_wav_and_fr_txt_loaders_work() {
+    let mut wav_path = PathBuf::from(std::env::temp_dir());
+    wav_path.push(format!("L_pos1_fallback_{}.wav", std::process::id()));
+    let samples = [0.0_f32, 0.25, 1.0, -0.5];
+    let data_bytes = (samples.len() * 4) as u32;
+    let riff_size = 4 + 24 + 8 + data_bytes;
+    {
+        let mut f = File::create(&wav_path).unwrap();
+        f.write_all(b"RIFF").unwrap();
+        f.write_all(&riff_size.to_le_bytes()).unwrap();
+        f.write_all(b"WAVE").unwrap();
+        f.write_all(b"fmt ").unwrap();
+        f.write_all(&16u32.to_le_bytes()).unwrap();
+        f.write_all(&3u16.to_le_bytes()).unwrap();
+        f.write_all(&1u16.to_le_bytes()).unwrap();
+        f.write_all(&48_000u32.to_le_bytes()).unwrap();
+        f.write_all(&(48_000u32 * 4).to_le_bytes()).unwrap();
+        f.write_all(&4u16.to_le_bytes()).unwrap();
+        f.write_all(&32u16.to_le_bytes()).unwrap();
+        f.write_all(b"data").unwrap();
+        f.write_all(&data_bytes.to_le_bytes()).unwrap();
+        for s in samples {
+            f.write_all(&s.to_le_bytes()).unwrap();
+        }
+    }
+
+    let meas = load_ir_wav(&wav_path, None, false).unwrap();
+    let _ = fs::remove_file(&wav_path);
+    assert_eq!(meas.channel, Some(Channel::Left));
+    assert_eq!(meas.sample_rate_hz, 48_000);
+    assert_eq!(meas.ir_peak_index, Some(2));
+    assert_eq!(meas.ir.as_ref().unwrap().len(), 4);
+
+    let txt = "* REW export\n# Freq(Hz) SPL(dB) Phase(deg)\n20.0 65.5 12.0\n1000.0 75.0 -5.0\n";
+    let fr = parse_fr_txt(txt, "R_export.txt").unwrap();
+    assert_eq!(fr.freqs_hz, vec![20.0, 1000.0]);
+    assert_eq!(fr.spl_db, vec![65.5, 75.0]);
+    assert_eq!(fr.phase_deg, Some(vec![12.0, -5.0]));
+
+    let mut txt_path = PathBuf::from(std::env::temp_dir());
+    txt_path.push(format!("R_fallback_{}.txt", std::process::id()));
+    fs::write(&txt_path, txt).unwrap();
+    let txt_meas = load_fr_txt(&txt_path, None).unwrap();
+    let _ = fs::remove_file(&txt_path);
+    assert_eq!(txt_meas.channel, Some(Channel::Right));
+    assert!(txt_meas.fr.is_some());
+}
+
+#[test]
+#[ignore = "local real-data smoke test against rs225_2.mdat"]
+fn local_rs225_2_mdat_extracts_lr_ir_and_harmonics() {
+    let path = PathBuf::from(
+        r"C:\Users\andro\OneDrive\Documents\CalibratedMicophoneiMM6\Oct26rs225\rs225_2.mdat",
+    );
+    let set = load_mdat(&path).expect("load rs225_2.mdat");
+    assert_eq!(set.left.len(), 1);
+    assert_eq!(set.right.len(), 1);
+    assert!(set.unassigned.is_empty());
+
+    for (expected_label, m) in [("L", &set.left[0]), ("R", &set.right[0])] {
+        assert_eq!(m.label, expected_label);
+        assert_eq!(m.sample_rate_hz, 48_000);
+        assert!(!m.used_timing_ref);
+        assert!(m.uses_embedded_cal);
+        assert!(!should_apply_external_cal(m, false));
+        assert_eq!(m.ir.as_ref().unwrap().len(), 131_072);
+        assert_eq!(m.ir_peak_index, Some(48_000));
+        let dist = m.distortion.as_ref().unwrap();
+        assert_eq!(dist.freqs_hz.len(), 956);
+        assert_eq!(dist.harmonics_spl_db.len(), 8); // H2..H9
+        // Sanity check around 1 kHz: THD should be finite and reasonable (< 5%).
+        let idx_1k = dist
+            .freqs_hz
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| (*a - 1000.0).abs().total_cmp(&(*b - 1000.0).abs()))
+            .map(|(i, _)| i)
+            .unwrap();
+        let thd = dist.thd_percent(idx_1k).unwrap();
+        assert!(thd > 0.0 && thd < 5.0, "{expected_label} 1kHz THD={thd}%");
+    }
+}
