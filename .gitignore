@@ -1,4 +1,5 @@
 /target
+/filters
 Cargo.lock
 *.wav
 *.mdat

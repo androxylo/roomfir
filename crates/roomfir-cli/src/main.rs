@@ -67,8 +67,8 @@ enum Commands {
         /// One or more input measurement files (.mdat, mono IR .wav, or FR .txt).
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
-        /// Output directory for the ap.room_profile/1 folder.
-        #[arg(short, long)]
+        /// Output directory for the ap.room_profile/1 folder (defaults to ./filters so latest filters keep stable names).
+        #[arg(short, long, default_value = "filters")]
         out: PathBuf,
         /// Optional TOML configuration file.
         #[arg(long)]

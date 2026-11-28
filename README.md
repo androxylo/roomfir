@@ -21,17 +21,29 @@ cargo test --workspace
 # Inspect a REW .mdat file (or L/R mono IR WAVs)
 cargo run --release -- inspect path/to/rs225_2.mdat
 
-# Design paired 352.8 kHz and 384 kHz filters into an ap.room_profile/1 folder
-cargo run --release -- design path/to/rs225_2.mdat --out ./out_profile
+# Design paired 352.8 kHz and 384 kHz filters into ./filters (stable ir_352800.f64.wav / ir_384000.f64.wav)
+cargo run --release -- design path/to/rs225_2.mdat
 
 # Verify a generated stereo FIR WAV through ap-dsp's UPOLS engine
-cargo run --release -- verify ./out_profile/ir_384000.f64.wav
+cargo run --release -- verify ./filters/ir_384000.f64.wav
 
 # Generate a customizable TOML config
 cargo run --release -- config-init --out roomfir.toml
 ```
 
 All commands accept `--json` for machine-readable headless output.
+
+### Pairing with `audiophile_player`
+
+Because `roomfir design` always writes the latest filters to the same filenames (`ir_352800.f64.wav` and `ir_384000.f64.wav`) in `--out` (default `./filters`), point `%APPDATA%\audiophile-player\config.toml` at your `roomfir\filters` folder once and every rebuild is picked up automatically:
+
+```toml
+[convolution]
+enabled = true
+dir = 'c:\Users\andro\work\roomfir\filters'
+file_352800 = 'c:\Users\andro\work\roomfir\filters\ir_352800.f64.wav'
+file_384000 = 'c:\Users\andro\work\roomfir\filters\ir_384000.f64.wav'
+```
 
 ## MCP Server Setup (`roomfir mcp`)
 
