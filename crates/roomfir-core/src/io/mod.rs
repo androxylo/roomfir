@@ -8,7 +8,11 @@ pub mod fallback;
 pub mod java_ser;
 pub mod mdat;
 
+use std::path::{Path, PathBuf};
+
 use crate::io::cal::MicCalibration;
+use crate::io::fallback::{load_fr_txt, load_ir_wav};
+use crate::io::mdat::load_mdat;
 
 /// Stereo speaker channel assignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -179,6 +183,60 @@ impl MeasurementSet {
             None => self.unassigned.push(meas),
         }
     }
+
+    pub fn extend(&mut self, other: MeasurementSet) {
+        self.left.extend(other.left);
+        self.right.extend(other.right);
+        self.unassigned.extend(other.unassigned);
+    }
+}
+
+/// Load one or more REW measurement inputs (`.mdat`, mono IR `.wav`, or FR `.txt`) into a single
+/// [`MeasurementSet`], optionally applying an external mic calibration `.txt` with double-cal guard.
+pub fn load_input_paths(
+    inputs: &[PathBuf],
+    cal_path: Option<&Path>,
+    force_cal: bool,
+    wav_used_timing_ref: bool,
+) -> Result<MeasurementSet, String> {
+    if inputs.is_empty() {
+        return Err("at least one input measurement file (.mdat, .wav, or .txt) is required".to_string());
+    }
+    let mut set = MeasurementSet::default();
+    for path in inputs {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "mdat" => set.extend(load_mdat(path)?),
+            "wav" => set.push(load_ir_wav(path, None, wav_used_timing_ref)?),
+            "txt" | "frd" => set.push(load_fr_txt(path, None)?),
+            other => {
+                return Err(format!(
+                    "unsupported input extension '.{other}' for '{}' (expected .mdat, .wav, or .txt)",
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    if let Some(cp) = cal_path {
+        let cal = MicCalibration::load(cp)?;
+        for m in set
+            .left
+            .iter_mut()
+            .chain(set.right.iter_mut())
+            .chain(set.unassigned.iter_mut())
+        {
+            if m.fr.is_some() {
+                let _ = m.apply_calibration(&cal, force_cal)?;
+            }
+        }
+    }
+
+    Ok(set)
 }
 
 /// Classify a measurement into Left or Right from its label (`L`, `R`, `L pos1`, `Left`, etc.)
