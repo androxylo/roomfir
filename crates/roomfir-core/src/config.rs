@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 androxylo
+
+//! Declarative TOML configuration for `roomfir` acoustic analysis, adaptive target synthesis,
+//! penalty weights, and FIR filter design.
+
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::analysis::decay::DecayConfig;
+use crate::analysis::fdw::FdwConfig;
+use crate::analysis::harmonics::HarmonicConfig;
+use crate::analysis::resonance::ResonanceConfig;
+
+/// Top-level `roomfir` design configuration (serializable to/from TOML).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoomfirConfig {
+    pub fdw: FdwSettings,
+    pub target: AdaptiveTargetConfig,
+    pub penalties: PenaltyConfig,
+    pub design: FilterDesignConfig,
+}
+
+impl RoomfirConfig {
+    /// Load configuration from a TOML file on disk and validate all parameters.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(path)
+            .map_err(|e| format!("failed to read config '{}': {e}", path.display()))?;
+        Self::from_toml_str(&text)
+            .map_err(|e| format!("invalid config '{}': {e}", path.display()))
+    }
+
+    /// Parse configuration from a TOML string and validate all parameters.
+    pub fn from_toml_str(text: &str) -> Result<Self, String> {
+        let cfg: Self = toml::from_str(text).map_err(|e| format!("TOML parse error: {e}"))?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Serialize this configuration to pretty TOML.
+    pub fn to_toml_string(&self) -> Result<String, String> {
+        toml::to_string_pretty(self).map_err(|e| format!("TOML serialize error: {e}"))
+    }
+
+    /// Validate all numerical bounds and invariants.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.fdw.cycles.is_finite() || self.fdw.cycles <= 0.0 || self.fdw.cycles > 200.0 {
+            return Err(format!("fdw.cycles must be in (0, 200], got {}", self.fdw.cycles));
+        }
+        if !self.target.bass_bump_db.is_finite() || !(-6.0..=12.0).contains(&self.target.bass_bump_db) {
+            return Err(format!(
+                "target.bass_bump_db must be in [-6, 12], got {}",
+                self.target.bass_bump_db
+            ));
+        }
+        if !self.target.bass_shelf_hz.is_finite() || !(30.0..=500.0).contains(&self.target.bass_shelf_hz) {
+            return Err(format!(
+                "target.bass_shelf_hz must be in [30, 500], got {}",
+                self.target.bass_shelf_hz
+            ));
+        }
+        if !self.target.bass_shelf_width_oct.is_finite() || self.target.bass_shelf_width_oct <= 0.0 {
+            return Err(format!(
+                "target.bass_shelf_width_oct must be > 0, got {}",
+                self.target.bass_shelf_width_oct
+            ));
+        }
+        for (name, v) in [
+            ("penalties.max_bass_resonance_penalty_db", self.penalties.max_bass_resonance_penalty_db),
+            ("penalties.max_decay_penalty_db", self.penalties.max_decay_penalty_db),
+            ("penalties.max_harmonic_penalty_db", self.penalties.max_harmonic_penalty_db),
+            ("penalties.max_total_annoyance_penalty_db", self.penalties.max_total_annoyance_penalty_db),
+        ] {
+            if !v.is_finite() || !(0.0..=12.0).contains(&v) {
+                return Err(format!("{name} must be in [0, 12] dB, got {v}"));
+            }
+        }
+        if !self.penalties.block_boost_above_score.is_finite()
+            || !(0.0..=1.0).contains(&self.penalties.block_boost_above_score)
+        {
+            return Err(format!(
+                "penalties.block_boost_above_score must be in [0, 1], got {}",
+                self.penalties.block_boost_above_score
+            ));
+        }
+        if !self.design.max_boost_db.is_finite() || !(0.0..=15.0).contains(&self.design.max_boost_db) {
+            return Err(format!(
+                "design.max_boost_db must be in [0, 15], got {}",
+                self.design.max_boost_db
+            ));
+        }
+        if !self.design.max_cut_db.is_finite() || !(0.0..=40.0).contains(&self.design.max_cut_db) {
+            return Err(format!(
+                "design.max_cut_db must be in [0, 40], got {}",
+                self.design.max_cut_db
+            ));
+        }
+        if !self.design.corr_min_hz.is_finite()
+            || !self.design.corr_max_hz.is_finite()
+            || self.design.corr_min_hz <= 0.0
+            || self.design.corr_max_hz <= self.design.corr_min_hz
+        {
+            return Err(format!(
+                "invalid correction band [{}, {}] Hz",
+                self.design.corr_min_hz, self.design.corr_max_hz
+            ));
+        }
+        if self.design.taps < 16_384 || !self.design.taps.is_power_of_two() || self.design.taps > (1 << 20) {
+            return Err(format!(
+                "design.taps must be a power of two in [16384, 1048576], got {}",
+                self.design.taps
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn fdw_config(&self) -> FdwConfig {
+        FdwConfig {
+            cycles: self.fdw.cycles,
+            min_window_s: self.fdw.min_window_ms * 1e-3,
+            max_window_s: self.fdw.max_window_ms * 1e-3,
+            ..FdwConfig::default()
+        }
+    }
+
+    pub fn decay_config(&self) -> DecayConfig {
+        DecayConfig::default()
+    }
+
+    pub fn harmonic_config(&self) -> HarmonicConfig {
+        HarmonicConfig::default()
+    }
+
+    pub fn resonance_config(&self) -> ResonanceConfig {
+        ResonanceConfig::default()
+    }
+}
+
+/// Frequency-Dependent Windowing settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FdwSettings {
+    pub cycles: f64,
+    pub min_window_ms: f64,
+    pub max_window_ms: f64,
+}
+
+impl Default for FdwSettings {
+    fn default() -> Self {
+        Self {
+            cycles: 15.0,
+            min_window_ms: 1.5,
+            max_window_ms: 500.0,
+        }
+    }
+}
+
+/// Base psychoacoustic target curve parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdaptiveTargetConfig {
+    /// Psychoacoustic low-frequency bass shelf boost in dB (default `+3.0` dB).
+    pub bass_bump_db: f64,
+    /// Transition center frequency for the bass shelf in Hz (default `150.0` Hz).
+    pub bass_shelf_hz: f64,
+    /// Smooth raised-cosine shelf transition width in octaves (default `1.2` oct).
+    pub bass_shelf_width_oct: f64,
+    /// Optional high-frequency tilt in dB/octave above `treble_tilt_start_hz` (default `0.0` = flat).
+    pub treble_tilt_db_per_oct: f64,
+    /// Start frequency for optional treble tilt in Hz (default `1000.0` Hz).
+    pub treble_tilt_start_hz: f64,
+    /// Roll target off smoothly below the speaker's detected natural `-6 dB` LF rolloff (C3).
+    pub respect_lf_rolloff: bool,
+    /// Optional path to a custom REW-format target `.txt` curve overriding the parametric base curve.
+    pub custom_curve_path: Option<String>,
+}
+
+impl Default for AdaptiveTargetConfig {
+    fn default() -> Self {
+        Self {
+            bass_bump_db: 3.0,
+            bass_shelf_hz: 150.0,
+            bass_shelf_width_oct: 1.2,
+            treble_tilt_db_per_oct: 0.0,
+            treble_tilt_start_hz: 1_000.0,
+            respect_lf_rolloff: true,
+            custom_curve_path: None,
+        }
+    }
+}
+
+/// Conservative adaptive penalty parameters for bass resonances, slow decays, and harmonic distortion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PenaltyConfig {
+    /// Max anti-boom attenuation applied to detected bass resonance peaks (dB, default `2.5`).
+    pub max_bass_resonance_penalty_db: f64,
+    /// Max attenuation applied to lingering CSD decay ridges (dB, default `2.0`).
+    pub max_decay_penalty_db: f64,
+    /// Max attenuation applied to elevated perceptually weighted harmonic bands (dB, default `2.0`).
+    pub max_harmonic_penalty_db: f64,
+    /// Hard cap on combined adaptive target penalty at any frequency (dB, default `3.0`).
+    pub max_total_annoyance_penalty_db: f64,
+    /// Normalized annoyance/severity threshold (`0..1`) above which positive boost is blocked (`0 dB` cap).
+    pub block_boost_above_score: f64,
+    /// Fractional-octave smoothing applied to the penalty curve so adjustments stay smooth (default `1/6`).
+    pub penalty_smoothing_oct: f64,
+}
+
+impl Default for PenaltyConfig {
+    fn default() -> Self {
+        Self {
+            max_bass_resonance_penalty_db: 2.5,
+            max_decay_penalty_db: 2.0,
+            max_harmonic_penalty_db: 2.0,
+            max_total_annoyance_penalty_db: 3.0,
+            block_boost_above_score: 0.25,
+            penalty_smoothing_oct: 1.0 / 6.0,
+        }
+    }
+}
+
+/// FIR filter inversion and 8fS synthesis settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterDesignConfig {
+    /// Maximum positive boost allowed anywhere in the filter (dB, default `6.0`, C3).
+    pub max_boost_db: f64,
+    /// Maximum cut allowed in the filter (dB, default `20.0`).
+    pub max_cut_db: f64,
+    /// Lower edge of active correction band (Hz, default `20.0`).
+    pub corr_min_hz: f64,
+    /// Upper edge of active correction band (Hz, default `20_000.0`).
+    pub corr_max_hz: f64,
+    /// Output FIR tap count at 352.8 / 384 kHz (`2^19 = 524_288` default, `<= 2^20`).
+    pub taps: usize,
+    /// Spatial spread threshold (dB) flagging position-dependent nulls (default `6.0`, C4).
+    pub spatial_null_spread_db: f64,
+}
+
+impl Default for FilterDesignConfig {
+    fn default() -> Self {
+        Self {
+            max_boost_db: 6.0,
+            max_cut_db: 20.0,
+            corr_min_hz: 20.0,
+            corr_max_hz: 20_000.0,
+            taps: 1 << 19,
+            spatial_null_spread_db: 6.0,
+        }
+    }
+}

@@ -1,0 +1,33 @@
+# roomfir example configuration (conservative adaptive defaults)
+
+[fdw]
+cycles = 15.0
+min_window_ms = 1.5
+max_window_ms = 500.0
+
+[target]
+# Flat mids & treble + +3 dB psychoacoustic bass shelf
+bass_bump_db = 3.0
+bass_shelf_hz = 150.0
+bass_shelf_width_oct = 1.2
+treble_tilt_db_per_oct = 0.0
+treble_tilt_start_hz = 1000.0
+respect_lf_rolloff = true
+# custom_curve_path = "house_curve.txt"
+
+[penalties]
+# Conservative 1-3 dB max attenuation + positive boost blocked at flagged bands
+max_bass_resonance_penalty_db = 2.5
+max_decay_penalty_db = 2.0
+max_harmonic_penalty_db = 2.0
+max_total_annoyance_penalty_db = 3.0
+block_boost_above_score = 0.25
+penalty_smoothing_oct = 0.1666667
+
+[design]
+max_boost_db = 6.0
+max_cut_db = 20.0
+corr_min_hz = 20.0
+corr_max_hz = 20000.0
+taps = 524288
+spatial_null_spread_db = 6.0

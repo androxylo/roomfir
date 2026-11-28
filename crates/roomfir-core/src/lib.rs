@@ -7,7 +7,9 @@
 //! and exact `G_c` / `L1` headroom parity with `audiophile_player`.
 
 pub mod analysis;
+pub mod config;
 pub mod io;
+pub mod target;
 
 pub use ap_dsp::convolution::{
     MAX_IR_TAPS, MonoImpulseWav, StereoImpulseWav, StereoIrGainMetrics, WavHeaderInfo,
