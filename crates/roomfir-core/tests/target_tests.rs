@@ -23,10 +23,31 @@ fn config_toml_roundtrip_and_validation() {
     let parsed = RoomfirConfig::from_toml_str(&toml_str).unwrap();
     assert_eq!(parsed, default_cfg);
 
-    // Reject invalid bounds.
+    // Reject invalid bounds and unknown TOML keys (M5).
     assert!(RoomfirConfig::from_toml_str("[design]\nmax_boost_db = -1.0\n").is_err());
     assert!(RoomfirConfig::from_toml_str("[design]\ntaps = 12345\n").is_err());
     assert!(RoomfirConfig::from_toml_str("[penalties]\nmax_total_annoyance_penalty_db = 25.0\n").is_err());
+    assert!(RoomfirConfig::from_toml_str("[design]\nmax_boost = 12.0\n").is_err()); // typo rejected!
+    assert!(RoomfirConfig::from_toml_str("[penalties]\nmax_bass_resonance_penalty_db = 5.0\nmax_total_annoyance_penalty_db = 3.0\n").is_err());
+    assert!(RoomfirConfig::from_toml_str("[fdw]\nmin_window_ms = 50.0\nmax_window_ms = 10.0\n").is_err());
+}
+
+#[test]
+fn review1_d3_base_curve_exact_minus_6db_at_lf_rolloff() {
+    let grid = LogFreqGrid::standard_audio();
+    // With bass_bump_db = 0.0, target(f_-6) must equal midband_ref - 6.02 dB exactly (D3).
+    let cfg = AdaptiveTargetConfig {
+        bass_bump_db: 0.0,
+        respect_lf_rolloff: true,
+        ..AdaptiveTargetConfig::default()
+    };
+    let curve = base_psychoacoustic_curve(&grid.freqs_hz, 75.0, 40.0, &cfg);
+    let i_40 = grid.nearest_index(40.0);
+    assert!(
+        (curve[i_40] - (75.0 - 6.02)).abs() < 0.2,
+        "expected 68.98 dB at f_-6=40 Hz, got {:.2} dB",
+        curve[i_40]
+    );
 }
 
 #[test]
@@ -184,10 +205,11 @@ fn local_rs225_2_mdat_builds_bounded_adaptive_targets() {
 
     for m in [&set.left[0], &set.right[0]] {
         let ir = m.ir.as_ref().unwrap();
+        let sr = m.sample_rate_hz.unwrap();
         let arr = find_direct_arrival(ir, m.ir_peak_index).unwrap();
-        let fdw = compute_fdw_spectrum(ir, m.sample_rate_hz, arr.peak_index, &grid, &FdwConfig::default())
+        let fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, &grid, &FdwConfig::default())
             .unwrap();
-        let decay = analyze_decay(ir, m.sample_rate_hz, arr.peak_index, &grid, &DecayConfig::default())
+        let decay = analyze_decay(ir, sr, arr.peak_index, &grid, &DecayConfig::default())
             .unwrap();
         let bass = analyze_bass(&fdw.freqs_hz, &fdw.mag_db, Some(&decay), &ResonanceConfig::default())
             .unwrap();

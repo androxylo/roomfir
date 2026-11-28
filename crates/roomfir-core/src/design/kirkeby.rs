@@ -6,6 +6,7 @@
 
 use std::f64::consts::PI;
 
+use crate::analysis::smoothing::smooth_db_hann;
 use crate::analysis::{db_to_mag, mag_to_db};
 use crate::config::FilterDesignConfig;
 use crate::design::null_guard::NullGuardMap;
@@ -133,16 +134,26 @@ pub fn design_kirkeby_magnitude(
         let c_kirkeby = (t_lin * h_lin) / (h_lin * h_lin + beta).max(1e-30);
         let mut c_db = mag_to_db(c_kirkeby);
 
-        // Guarded nulls only suppress BOOSTS (never prevent cutting a peak); when beta pulls a
-        // non-boost bin down unnecessarily, fall back to exact unregularized cut `T - H`.
         let desired_db = target.target_db[i] - measured_smooth_db[i];
-        if desired_db < 0.0 {
+        if desired_db >= 0.0 {
+            // D1 fix: at a dip (desired >= 0), regularization may ONLY back off positive boost
+            // towards unity (0.0 dB), NEVER cut a guarded null deeper!
+            c_db = c_db.max(0.0);
+        } else {
+            // At a peak (desired < 0), apply exact cut without null-beta distortion.
             c_db = desired_db;
         }
 
-        // Compute effective boost cap combining global C3 cap, target LF/penalty cap, and C4 null guard.
+        // D2 fix: strictly enforce 0.0 dB boost cap wherever a bin is flagged as a non-min-phase
+        // or position-dependent null (C4), using smoothed `null_severity_01` for smooth shoulders.
         let base_cap = target.max_boost_cap_db[i].min(cfg.max_boost_db).max(0.0);
-        let eff_cap = (base_cap * (1.0 - null_sev)).max(0.0);
+        let is_flagged_null =
+            null_guard.is_non_min_phase_null[i] || null_guard.is_position_null[i];
+        let eff_cap = if is_flagged_null {
+            0.0
+        } else {
+            (base_cap * (1.0 - null_sev)).max(0.0)
+        };
         effective_boost_cap_db.push(eff_cap);
 
         // Clamp to [-max_cut_db, eff_cap] and blend smoothly to unity (0 dB) at band edges.
@@ -153,7 +164,7 @@ pub fn design_kirkeby_magnitude(
     // Light 1/24-octave smoothing prevents sharp slope discontinuities in the frequency response,
     // followed by a final strict re-clamp to effective_boost_cap_db so smoothing NEVER leaks boost
     // into a guarded null or below the LF rolloff!
-    let smoothed = smooth_gain_db(freqs_hz, &raw_corr_db, cfg.gain_smoothing_oct);
+    let smoothed = smooth_db_hann(freqs_hz, &raw_corr_db, cfg.gain_smoothing_oct);
     let mut correction_db = Vec::with_capacity(n);
     let mut correction_linear = Vec::with_capacity(n);
     let mut predicted_db = Vec::with_capacity(n);
@@ -206,28 +217,4 @@ fn band_window_weight(f_hz: f64, f_lo: f64, f_hi: f64, trans_oct: f64) -> f64 {
         0.5 * (1.0 - (PI * hi_oct / trans_oct).cos())
     };
     w_lo.min(w_hi)
-}
-
-fn smooth_gain_db(freqs_hz: &[f64], vals: &[f64], oct_width: f64) -> Vec<f64> {
-    if oct_width <= 1e-6 || freqs_hz.len() < 3 {
-        return vals.to_vec();
-    }
-    let log2_f: Vec<f64> = freqs_hz.iter().map(|&f| f.max(1e-6).log2()).collect();
-    let half_w = 0.5 * oct_width;
-    let mut out = Vec::with_capacity(vals.len());
-    for i in 0..vals.len() {
-        let c = log2_f[i];
-        let lo = log2_f.partition_point(|&lf| lf < c - half_w);
-        let hi = log2_f.partition_point(|&lf| lf <= c + half_w);
-        let mut num = 0.0_f64;
-        let mut den = 0.0_f64;
-        for j in lo..hi {
-            let d = ((log2_f[j] - c) / half_w).clamp(-1.0, 1.0);
-            let w = 0.5 * (1.0 + (PI * d).cos());
-            num += w * vals[j];
-            den += w;
-        }
-        out.push(if den > 0.0 { num / den } else { vals[i] });
-    }
-    out
 }

@@ -14,8 +14,8 @@ use ap_dsp::phase::min_phase_spectrum_from_mag;
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex;
 
-use crate::analysis::LogFreqGrid;
 use crate::analysis::decay::local_log_median;
+use crate::analysis::{LogFreqGrid, half_tukey_weight};
 
 /// Parameters controlling non-minimum-phase and spatial null detection (C4).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,7 +80,8 @@ pub fn compute_excess_group_delay_cycles(
     }
 
     let fs = f64::from(sample_rate_hz);
-    // Use up to 250 ms post-peak + 15 ms pre-peak in a 32768-point FFT (1.46 Hz bins @ 48 kHz).
+    // Use up to 250 ms post-peak + 15 ms pre-peak, zero-padded >= 4x (up to 131,072 <= MAX_CEPSTRUM_K)
+    // so deep minimum-phase notches never cepstrally alias into false non-min-phase flags (D7).
     let post_n = ((0.250 * fs).round() as usize)
         .min(ir.len() - 1 - peak_index)
         .min(16_000);
@@ -88,19 +89,20 @@ pub fn compute_excess_group_delay_cycles(
         .min(peak_index)
         .min(2_048);
     let fft_len = (post_n + pre_n + 2)
+        .saturating_mul(4)
         .next_power_of_two()
-        .clamp(4_096, 32_768);
+        .clamp(16_384, 131_072);
     let half_k = fft_len / 2;
 
     // Circularly shift so peak_index sits at t = 0 with smooth Tukey taper at edges.
     let mut time_buf = vec![0.0_f64; fft_len];
     time_buf[0] = ir[peak_index];
     for k in 1..=post_n {
-        let w = right_tukey(k, post_n, 0.25);
+        let w = half_tukey_weight(k, post_n, 0.25);
         time_buf[k] = ir[peak_index + k] * w;
     }
     for k in 1..=pre_n {
-        let w = right_tukey(k, pre_n, 0.5);
+        let w = half_tukey_weight(k, pre_n, 0.5);
         time_buf[fft_len - k] = ir[peak_index - k] * w;
     }
 
@@ -232,21 +234,6 @@ pub fn build_null_guard(
         is_position_null,
         null_severity_01,
     })
-}
-
-#[inline]
-fn right_tukey(k: usize, len: usize, taper_frac: f64) -> f64 {
-    if len == 0 {
-        return 1.0;
-    }
-    let x = (k as f64) / (len as f64);
-    let flat_end = 1.0 - taper_frac.clamp(0.0, 1.0);
-    if x <= flat_end || taper_frac <= 1e-12 {
-        1.0
-    } else {
-        let t = ((x - flat_end) / taper_frac).clamp(0.0, 1.0);
-        0.5 * (1.0 + (PI * t).cos())
-    }
 }
 
 /// Smooth shoulder envelope that never lowers a flagged peak (`out[i] >= raw[i]`).

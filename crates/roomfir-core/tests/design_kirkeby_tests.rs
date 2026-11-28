@@ -190,13 +190,32 @@ fn kirkeby_enforces_c3_boost_caps_lf_rolloff_and_c4_null_guard() {
         corr.correction_db[i_400]
     );
 
-    // 1200 Hz position-dependent null must receive strictly 0.0 dB boost (C4).
+    // 1200 Hz position-dependent null must be left strictly at unity (|corr| < 0.5 dB, NOT cut deeper! D1/D2).
     let i_1200 = grid.nearest_index(1_200.0);
     assert!(
-        corr.correction_db[i_1200] <= 1e-9,
-        "C4 violated: 1200 Hz null received {:.2} dB boost",
+        corr.correction_db[i_1200].abs() < 0.5,
+        "D1/C4 violated: 1200 Hz guarded null received {:.2} dB (expected ~0 dB unity)",
         corr.correction_db[i_1200]
     );
+    assert!(
+        corr.correction_db[i_1200] <= 1e-9,
+        "C4 violated: 1200 Hz null received positive {:.2} dB boost",
+        corr.correction_db[i_1200]
+    );
+
+    // D1 invariant across ALL guarded bins: never cut deeper than min(desired, 0) - 0.5 dB!
+    for i in 0..n {
+        if null_guard.null_severity_01[i] > 0.0 {
+            let desired = target.target_db[i] - meas_db[i];
+            assert!(
+                corr.correction_db[i] >= desired.min(0.0) - 0.5,
+                "D1 violated at {:.1} Hz: corr={:.2} dB < min(desired={:.2}, 0)",
+                grid.freqs_hz[i],
+                corr.correction_db[i],
+                desired
+            );
+        }
+    }
 
     // Below LF rolloff (25 Hz < 40 Hz): strictly 0.0 dB boost (C3).
     let i_25 = grid.nearest_index(25.0);
@@ -212,6 +231,89 @@ fn kirkeby_enforces_c3_boost_caps_lf_rolloff_and_c4_null_guard() {
 }
 
 #[test]
+fn review1_d2_d7_deep_min_phase_notch_not_guarded_and_nmp_null_strictly_zero_boost() {
+    let fs = 48_000u32;
+    let fs_f = f64::from(fs);
+    let grid = LogFreqGrid::standard_audio();
+
+    // D7: deep -24 dB minimum-phase notch must NOT cepstrally alias into a false non-min-phase flag.
+    let deep_mp_ir = synth_min_phase_dip_ir(fs_f, 500.0, -24.0, 5.0, 16_384);
+    let arr = find_direct_arrival(&deep_mp_ir, None).unwrap();
+    let fdw = compute_fdw_spectrum(&deep_mp_ir, fs, arr.peak_index, &grid, &FdwConfig::default()).unwrap();
+    let egd = compute_excess_group_delay_cycles(&deep_mp_ir, fs, arr.peak_index, &grid).unwrap();
+    let guard = build_null_guard(
+        &grid.freqs_hz,
+        &fdw.mag_db,
+        Some(&egd),
+        None,
+        &NullGuardConfig::default(),
+    )
+    .unwrap();
+    let i_500 = grid.nearest_index(500.0);
+    assert!(
+        !guard.is_non_min_phase_null[i_500],
+        "D7: deep min-phase notch falsely flagged (egd={:.3} cycles)",
+        guard.excess_gd_cycles[i_500]
+    );
+
+    // D2: a non-min-phase null right at threshold (egd = 0.40 -> severity 0.76) must still get
+    // strictly 0.0 dB boost (NOT +1.5 dB!) AND must NOT be cut deeper (D1).
+    let n = grid.len();
+    let mut meas = vec![75.0_f64; n];
+    let mut egd_synth = vec![0.0_f64; n];
+    for (i, &f) in grid.freqs_hz.iter().enumerate() {
+        let oct = (f / 800.0).log2();
+        if oct.abs() < 0.10 {
+            meas[i] -= 10.0 * (-0.5 * (oct / 0.05).powi(2)).exp();
+            egd_synth[i] = 0.40; // just above 0.35 threshold -> severity ~0.76
+        }
+    }
+    let guard2 = build_null_guard(
+        &grid.freqs_hz,
+        &meas,
+        Some(&egd_synth),
+        None,
+        &NullGuardConfig::default(),
+    )
+    .unwrap();
+    let bass = BassAnalysis {
+        midband_ref_db: 75.0,
+        lf_rolloff_hz: 30.0,
+        primary_resonance: None,
+        resonances: Vec::new(),
+    };
+    let target = build_adaptive_target(
+        &grid.freqs_hz,
+        &bass,
+        None,
+        None,
+        &AdaptiveTargetConfig {
+            bass_bump_db: 0.0,
+            ..AdaptiveTargetConfig::default()
+        },
+        &PenaltyConfig::default(),
+        6.0,
+    )
+    .unwrap();
+    let corr = design_kirkeby_magnitude(
+        &grid.freqs_hz,
+        &meas,
+        &target,
+        &guard2,
+        48_000,
+        &KirkebyConfig::default(),
+    )
+    .unwrap();
+    let i_800 = grid.nearest_index(800.0);
+    assert!(guard2.is_non_min_phase_null[i_800]);
+    assert!(
+        corr.correction_db[i_800].abs() < 1e-6,
+        "D1/D2 violated at 800 Hz NMP null: corr={:.3} dB (expected 0.0 dB)",
+        corr.correction_db[i_800]
+    );
+}
+
+#[test]
 #[ignore = "local real-data Kirkeby + null-guard test on rs225_2.mdat"]
 fn local_rs225_2_mdat_kirkeby_respects_c3_and_c4() {
     let path = PathBuf::from(
@@ -223,11 +325,12 @@ fn local_rs225_2_mdat_kirkeby_respects_c3_and_c4() {
 
     for m in [&set.left[0], &set.right[0]] {
         let ir = m.ir.as_ref().unwrap();
+        let sr = m.sample_rate_hz.unwrap();
         let arr = find_direct_arrival(ir, m.ir_peak_index).unwrap();
-        let fdw = compute_fdw_spectrum(ir, m.sample_rate_hz, arr.peak_index, &grid, &cfg.fdw_config())
+        let fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, &grid, &cfg.fdw_config())
             .unwrap();
         let smoothed = smooth_psychoacoustic(&fdw.freqs_hz, &fdw.mag_db).unwrap();
-        let decay = analyze_decay(ir, m.sample_rate_hz, arr.peak_index, &grid, &DecayConfig::default())
+        let decay = analyze_decay(ir, sr, arr.peak_index, &grid, &DecayConfig::default())
             .unwrap();
         let bass = analyze_bass(&fdw.freqs_hz, &fdw.mag_db, Some(&decay), &ResonanceConfig::default())
             .unwrap();
@@ -243,7 +346,7 @@ fn local_rs225_2_mdat_kirkeby_respects_c3_and_c4() {
             cfg.design.max_boost_db,
         )
         .unwrap();
-        let egd = compute_excess_group_delay_cycles(ir, m.sample_rate_hz, arr.peak_index, &grid)
+        let egd = compute_excess_group_delay_cycles(ir, sr, arr.peak_index, &grid)
             .unwrap();
         let null_guard = build_null_guard(
             &grid.freqs_hz,
@@ -259,7 +362,7 @@ fn local_rs225_2_mdat_kirkeby_respects_c3_and_c4() {
             &smoothed,
             &target,
             &null_guard,
-            m.sample_rate_hz,
+            sr,
             &k_cfg,
         )
         .unwrap();

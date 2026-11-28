@@ -59,6 +59,7 @@ fn shared_ap_dsp_and_ap_verify_plumbing_smoke() {
 
     let ref_out = fft_convolve_oneshot(&impulse, &wav.left);
     let check_len = out.left.len().min(ref_out.len());
+    assert!(check_len >= impulse.len(), "empty convolution output");
     let max_err = out.left[..check_len]
         .iter()
         .zip(ref_out[..check_len].iter())

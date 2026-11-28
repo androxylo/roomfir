@@ -38,6 +38,34 @@ pub fn db_to_power(db: f64) -> f64 {
     10.0_f64.powf(db / 10.0)
 }
 
+/// Index of maximum absolute amplitude in a slice (`None` if empty).
+#[inline]
+pub fn argmax_abs(samples: &[f64]) -> Option<usize> {
+    samples
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+        .map(|(i, _)| i)
+}
+
+/// Right-half Tukey window weight for sample distance `k in 1..=len` from the peak:
+/// `1.0` over the flat region, smoothly cosine-tapering to `0.0` over the outer `taper_fraction`.
+#[inline]
+pub fn half_tukey_weight(k: usize, len: usize, taper_fraction: f64) -> f64 {
+    if len == 0 {
+        return 1.0;
+    }
+    let frac = taper_fraction.clamp(0.0, 1.0);
+    let x = (k as f64) / (len as f64);
+    let flat_end = 1.0 - frac;
+    if x <= flat_end || frac <= 1e-12 {
+        1.0
+    } else {
+        let t = ((x - flat_end) / frac).clamp(0.0, 1.0);
+        0.5 * (1.0 + (std::f64::consts::PI * t).cos())
+    }
+}
+
 /// Logarithmically spaced frequency grid (`PPO` points per octave) used across analysis & design.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogFreqGrid {
@@ -185,13 +213,15 @@ pub fn find_direct_arrival(ir: &[f64], hint_peak: Option<usize>) -> Result<Arriv
     };
     let peak_value = ir[peak_index];
 
-    // 3-point parabolic interpolation on |h[n]| around peak_index for sub-sample precision.
+    // 3-point parabolic interpolation on signed h[n] (aligned to peak polarity) so opposite-sign
+    // neighboring samples never bias fractional peak refinement (D11).
     let fractional_peak_index = if peak_index > 0 && peak_index + 1 < ir.len() {
-        let y0 = ir[peak_index - 1].abs();
-        let y1 = ir[peak_index].abs();
-        let y2 = ir[peak_index + 1].abs();
+        let sign = if peak_value >= 0.0 { 1.0 } else { -1.0 };
+        let y0 = ir[peak_index - 1] * sign;
+        let y1 = ir[peak_index] * sign;
+        let y2 = ir[peak_index + 1] * sign;
         let denom = y0 - 2.0 * y1 + y2;
-        if denom.abs() > 1e-18 {
+        if denom < -1e-18 {
             let delta = (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5);
             (peak_index as f64) + delta
         } else {
@@ -201,7 +231,7 @@ pub fn find_direct_arrival(ir: &[f64], hint_peak: Option<usize>) -> Result<Arriv
         peak_index as f64
     };
 
-    // Walk backward up to 5 ms (approx 240 samples @ 48k, capped at 512 samples) to find -20 dB onset.
+    // Walk backward up to 512 samples (~10.7 ms at 48 kHz) to locate the -20 dB causal onset (D11).
     let threshold = peak_value.abs() * 0.1;
     let search_start = peak_index.saturating_sub(512);
     let onset_index = (search_start..=peak_index)

@@ -30,12 +30,13 @@ fn main() {
     let cli = Cli::parse();
     let rates = roomfir_core::TARGET_RATES_HZ;
     match cli.command {
-        Commands::Inspect => println!("roomfir inspect: not yet implemented"),
-        Commands::Design => println!(
+        Commands::Inspect => eprintln!("roomfir inspect: not yet implemented"),
+        Commands::Design => eprintln!(
             "roomfir design (targets {} / {} Hz): not yet implemented",
             rates[0], rates[1]
         ),
-        Commands::Verify => println!("roomfir verify: not yet implemented"),
-        Commands::Mcp => println!("roomfir mcp: not yet implemented"),
+        Commands::Verify => eprintln!("roomfir verify: not yet implemented"),
+        Commands::Mcp => eprintln!("roomfir mcp: not yet implemented"),
     }
+    std::process::exit(2);
 }

@@ -152,3 +152,29 @@ where
 
     Ok(out)
 }
+
+/// Smooth a dB curve (e.g. target penalty or correction gain) directly in the dB domain using a
+/// Hann window of total support `oct_width` octaves in `log2(f)`. Shared by `target` and `design`.
+pub fn smooth_db_hann(freqs_hz: &[f64], vals_db: &[f64], oct_width: f64) -> Vec<f64> {
+    if oct_width <= 1e-6 || freqs_hz.len() < 3 || freqs_hz.len() != vals_db.len() {
+        return vals_db.to_vec();
+    }
+    let log2_f: Vec<f64> = freqs_hz.iter().map(|&f| f.max(1e-6).log2()).collect();
+    let half_w = 0.5 * oct_width;
+    let mut out = Vec::with_capacity(vals_db.len());
+    for i in 0..vals_db.len() {
+        let c = log2_f[i];
+        let lo = log2_f.partition_point(|&lf| lf < c - half_w);
+        let hi = log2_f.partition_point(|&lf| lf <= c + half_w);
+        let mut num = 0.0_f64;
+        let mut den = 0.0_f64;
+        for j in lo..hi {
+            let d = ((log2_f[j] - c) / half_w).clamp(-1.0, 1.0);
+            let w = 0.5 * (1.0 + (PI * d).cos());
+            num += w * vals_db[j];
+            den += w;
+        }
+        out.push(if den > 0.0 { num / den } else { vals_db[i] });
+    }
+    out
+}

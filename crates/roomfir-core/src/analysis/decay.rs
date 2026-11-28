@@ -105,10 +105,17 @@ pub fn analyze_decay(
 
     let fs = f64::from(sample_rate_hz);
     let post_avail = ir.len() - peak_index;
+    // Guard cropped/truncated IRs cleanly instead of panicking in Ord::clamp (D4).
+    if post_avail < 64 {
+        return Err(format!(
+            "decay analysis requires at least 64 post-peak samples, got {post_avail}"
+        ));
+    }
     let avail_s = (post_avail as f64) / fs;
 
     let max_win_samples = ((cfg.slice_window_s * fs).round() as usize)
-        .clamp(256, post_avail)
+        .min(post_avail)
+        .max(64)
         .min(1 << 16);
     let fft_len = (max_win_samples * 2).next_power_of_two().clamp(4_096, 1 << 17);
     let bin_hz = fs / (fft_len as f64);

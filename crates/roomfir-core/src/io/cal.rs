@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::io::{FrequencyResponse, Measurement};
+use crate::io::{CalibrationState, FrequencyResponse, Measurement, parse_numeric_columns};
 
 /// Parsed microphone calibration curve (frequency in Hz, mic response error in dB, optional phase).
 #[derive(Debug, Clone, PartialEq)]
@@ -34,60 +34,40 @@ impl MicCalibration {
     pub fn parse(text: &str, source_name: impl Into<String>) -> Result<Self, String> {
         let source_name = source_name.into();
         let mut sensitivity_db = None;
-        let mut rows: Vec<(f64, f64, Option<f64>)> = Vec::new();
 
         for raw_line in text.lines() {
             let line = raw_line.trim();
             if line.is_empty() {
                 continue;
             }
-            // Extract optional UMIK-1 / iMM-6 sensitivity headers.
-            if let Some(rest) = line.strip_prefix('*') {
-                if let Some(val) = extract_trailing_number(rest) {
-                    sensitivity_db = Some(val);
-                }
-                continue;
-            }
-            if line.starts_with('"') || line.starts_with('#') || line.starts_with(';') {
-                if line.to_ascii_lowercase().contains("sens factor")
-                    && let Some(eq_pos) = line.find('=')
-                    && let Some(val) = extract_leading_number(&line[eq_pos + 1..])
+            let lower = line.to_ascii_lowercase();
+            // Match explicit sensitivity headers only (never mistake serial numbers for sensitivity, L5).
+            if let Some(pos) = lower.find("sens factor") {
+                if let Some(eq_pos) = line[pos..].find('=')
+                    && let Some(val) = extract_leading_number(&line[pos + eq_pos + 1..])
                 {
                     sensitivity_db = Some(val);
                 }
                 continue;
             }
-
-            let tokens: Vec<&str> = line
-                .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
-                .filter(|s| !s.is_empty())
-                .collect();
-            if tokens.len() < 2 {
-                continue;
+            if let Some(rest) = line.strip_prefix('*') {
+                let trimmed = rest.trim();
+                let tlow = trimmed.to_ascii_lowercase();
+                if tlow.starts_with("1000hz") || tlow.starts_with("sensitivity") {
+                    if let Some(val) = trimmed
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(extract_leading_number)
+                    {
+                        sensitivity_db = Some(val);
+                    }
+                }
             }
-            let Ok(freq) = tokens[0].parse::<f64>() else {
-                continue;
-            };
-            let Ok(gain) = tokens[1].parse::<f64>() else {
-                continue;
-            };
-            if !freq.is_finite() || freq <= 0.0 || !gain.is_finite() {
-                continue;
-            }
-            let phase = tokens
-                .get(2)
-                .and_then(|t| t.parse::<f64>().ok())
-                .filter(|p| p.is_finite());
-            rows.push((freq, gain, phase));
         }
 
-        if rows.len() < 2 {
-            return Err(format!(
-                "mic calibration '{source_name}' contains fewer than 2 valid frequency points"
-            ));
-        }
-
+        let mut rows = parse_numeric_columns(text, &source_name)?;
         rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+
         let has_phase = rows.iter().all(|r| r.2.is_some());
         let mut freqs_hz = Vec::with_capacity(rows.len());
         let mut gain_db = Vec::with_capacity(rows.len());
@@ -117,56 +97,62 @@ impl MicCalibration {
     /// Interpolate microphone response error (in dB) at `freq_hz` in log-frequency space,
     /// clamping safely outside the calibrated range.
     pub fn gain_db_at(&self, freq_hz: f64) -> f64 {
-        if self.freqs_hz.is_empty() || !freq_hz.is_finite() || freq_hz <= 0.0 {
-            return 0.0;
-        }
-        if freq_hz <= self.freqs_hz[0] {
-            return self.gain_db[0];
-        }
-        let last = self.freqs_hz.len() - 1;
-        if freq_hz >= self.freqs_hz[last] {
-            return self.gain_db[last];
-        }
-        let idx = self
-            .freqs_hz
-            .partition_point(|&f| f < freq_hz)
-            .clamp(1, last);
-        let f0 = self.freqs_hz[idx - 1];
-        let f1 = self.freqs_hz[idx];
-        let g0 = self.gain_db[idx - 1];
-        let g1 = self.gain_db[idx];
-        let denom = (f1 / f0).ln();
-        if denom.abs() < 1e-12 {
-            return g0;
-        }
-        let t = ((freq_hz / f0).ln() / denom).clamp(0.0, 1.0);
-        g0 + t * (g1 - g0)
+        interp_sorted_log(&self.freqs_hz, &self.gain_db, freq_hz)
     }
 
-    /// Apply this microphone calibration curve to a measured frequency response.
-    ///
-    /// REW calibration files express microphone deviation relative to 1 kHz (e.g. `-1.8 dB` at
-    /// 20 Hz means the mic reads 1.8 dB low), so the true acoustic SPL is `measured - cal_gain_db`.
-    pub fn apply_to_fr(&self, fr: &mut FrequencyResponse) {
+    /// Interpolate optional microphone phase error (in degrees) at `freq_hz`.
+    pub fn phase_deg_at(&self, freq_hz: f64) -> Option<f64> {
+        self.phase_deg
+            .as_ref()
+            .map(|ph| interp_sorted_log(&self.freqs_hz, ph, freq_hz))
+    }
+
+    /// Internal helper called only via [`Measurement::apply_calibration`] so calibration state
+    /// tracking and double-calibration guards are always enforced (M3).
+    pub(crate) fn apply_to_fr_raw(&self, fr: &mut FrequencyResponse) {
         for (f, spl) in fr.freqs_hz.iter().zip(fr.spl_db.iter_mut()) {
             *spl -= self.gain_db_at(*f);
         }
+        if let (Some(cal_ph), Some(fr_ph)) = (&self.phase_deg, fr.phase_deg.as_mut()) {
+            for (f, ph) in fr.freqs_hz.iter().zip(fr_ph.iter_mut()) {
+                *ph -= interp_sorted_log(&self.freqs_hz, cal_ph, *f);
+            }
+        }
     }
 }
 
-/// Guard preventing double-application of microphone calibration.
+/// Guard preventing double-application of microphone calibration (M3).
 ///
-/// Returns `Ok(false)` when the measurement already has embedded calibration (`uses_embedded_cal`)
-/// and `force` is `false`. Returns `Ok(true)` when external calibration should be applied.
+/// Returns `true` only when the measurement is known to be uncalibrated, or when `force == true`
+/// and external calibration has not already been applied by `roomfir`.
 pub fn should_apply_external_cal(meas: &Measurement, force: bool) -> bool {
-    force || !meas.uses_embedded_cal
+    match meas.cal_state {
+        CalibrationState::ExternalApplied => false,
+        CalibrationState::Uncalibrated => true,
+        CalibrationState::Embedded | CalibrationState::Unknown => force,
+    }
 }
 
-fn extract_trailing_number(s: &str) -> Option<f64> {
-    s.split_whitespace()
-        .rev()
-        .find_map(|tok| tok.trim_end_matches("dB").parse::<f64>().ok())
-        .filter(|v| v.is_finite())
+fn interp_sorted_log(freqs: &[f64], vals: &[f64], freq_hz: f64) -> f64 {
+    if freqs.is_empty() || !freq_hz.is_finite() || freq_hz <= 0.0 {
+        return 0.0;
+    }
+    if freq_hz <= freqs[0] {
+        return vals[0];
+    }
+    let last = freqs.len() - 1;
+    if freq_hz >= freqs[last] {
+        return vals[last];
+    }
+    let idx = freqs.partition_point(|&f| f < freq_hz).clamp(1, last);
+    let f0 = freqs[idx - 1];
+    let f1 = freqs[idx];
+    let denom = (f1 / f0).ln();
+    if denom.abs() < 1e-12 {
+        return vals[idx - 1];
+    }
+    let t = ((freq_hz / f0).ln() / denom).clamp(0.0, 1.0);
+    vals[idx - 1] + t * (vals[idx] - vals[idx - 1])
 }
 
 fn extract_leading_number(s: &str) -> Option<f64> {

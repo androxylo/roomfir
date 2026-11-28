@@ -21,6 +21,7 @@ use std::path::Path;
 use crate::analysis::decay::DecayAnalysis;
 use crate::analysis::harmonics::HarmonicAnalysis;
 use crate::analysis::resonance::BassAnalysis;
+use crate::analysis::smoothing::smooth_db_hann;
 use crate::config::{AdaptiveTargetConfig, PenaltyConfig};
 use crate::target::curves::{base_psychoacoustic_curve, load_rew_target_curve};
 
@@ -111,9 +112,9 @@ pub fn build_adaptive_target(
     // 5. Smooth each penalty curve in log-frequency so target dips stay gentle & musical,
     //    then combine and clamp to `-max_total_annoyance_penalty_db`.
     let sm_oct = penalty_cfg.penalty_smoothing_oct.max(0.0);
-    let bass_resonance_penalty_db = smooth_db_curve(freqs_hz, &raw_bass_pen, sm_oct);
-    let decay_penalty_db = smooth_db_curve(freqs_hz, &raw_decay_pen, sm_oct);
-    let harmonic_penalty_db = smooth_db_curve(freqs_hz, &raw_harm_pen, sm_oct);
+    let bass_resonance_penalty_db = smooth_db_hann(freqs_hz, &raw_bass_pen, sm_oct);
+    let decay_penalty_db = smooth_db_hann(freqs_hz, &raw_decay_pen, sm_oct);
+    let harmonic_penalty_db = smooth_db_hann(freqs_hz, &raw_harm_pen, sm_oct);
 
     let mut total_penalty_db = Vec::with_capacity(n);
     let mut target_db = Vec::with_capacity(n);
@@ -171,29 +172,4 @@ pub fn build_adaptive_target(
         midband_ref_db: bass.midband_ref_db,
         lf_rolloff_hz: bass.lf_rolloff_hz,
     })
-}
-
-/// Smooth a dB penalty curve directly in log-frequency space with a Hann kernel of width `oct_width`.
-fn smooth_db_curve(freqs_hz: &[f64], vals_db: &[f64], oct_width: f64) -> Vec<f64> {
-    if oct_width <= 1e-6 || freqs_hz.len() < 3 {
-        return vals_db.to_vec();
-    }
-    let log2_f: Vec<f64> = freqs_hz.iter().map(|&f| f.max(1e-6).log2()).collect();
-    let half_w = 0.5 * oct_width;
-    let mut out = Vec::with_capacity(vals_db.len());
-    for i in 0..vals_db.len() {
-        let c = log2_f[i];
-        let lo = log2_f.partition_point(|&lf| lf < c - half_w);
-        let hi = log2_f.partition_point(|&lf| lf <= c + half_w);
-        let mut num = 0.0_f64;
-        let mut den = 0.0_f64;
-        for j in lo..hi {
-            let d = ((log2_f[j] - c) / half_w).clamp(-1.0, 1.0);
-            let w = 0.5 * (1.0 + (PI * d).cos());
-            num += w * vals_db[j];
-            den += w;
-        }
-        out.push(if den > 0.0 { num / den } else { vals_db[i] });
-    }
-    out
 }

@@ -6,9 +6,11 @@
 use std::fs;
 use std::path::Path;
 
+use crate::analysis::argmax_abs;
 use crate::io::java_ser::{JavaArray, JavaObject, JavaStream};
 use crate::io::{
-    FrequencyResponse, HarmonicDistortion, Measurement, MeasurementSet, classify_channel,
+    CalibrationState, FrequencyResponse, HarmonicDistortion, Measurement, MeasurementSet,
+    classify_channel,
 };
 
 const MEAS_DATA_CLASS: &str = "roomeqwizard.MeasData";
@@ -61,7 +63,7 @@ fn extract_measurement(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let mic_name = stream
+    let input_source_name = stream
         .field(obj, "sourceFileName")
         .and_then(|v| stream.as_str(v))
         .filter(|s| !s.is_empty())
@@ -69,19 +71,26 @@ fn extract_measurement(
 
     let channel = classify_channel(&label, output_name.as_deref());
 
-    let sample_rate_i64 = stream
+    // Extract sampleRate from int, long, or float/double without silent 48 kHz fallback (M2).
+    let sample_rate_opt: Option<u32> = stream
         .field(obj, "sampleRate")
-        .and_then(|v| stream.as_i64(v))
-        .unwrap_or(48_000);
-    let sample_rate_hz = u32::try_from(sample_rate_i64)
-        .ok()
-        .filter(|&sr| sr > 0)
-        .ok_or_else(|| format!("invalid sampleRate {sample_rate_i64} in '{label}'"))?;
+        .and_then(|v| {
+            stream
+                .as_i64(v)
+                .or_else(|| stream.as_f64(v).filter(|x| x.is_finite()).map(|x| x.round() as i64))
+        })
+        .and_then(|sr| u32::try_from(sr).ok())
+        .filter(|&sr| sr > 0);
 
     let uses_embedded_cal = stream
         .field(obj, "usesEmbeddedCalData")
         .and_then(|v| stream.as_bool(v))
         .unwrap_or(false);
+    let cal_state = if uses_embedded_cal {
+        CalibrationState::Embedded
+    } else {
+        CalibrationState::Uncalibrated
+    };
 
     let spl_offset_db = stream
         .field(obj, "splCalOffset")
@@ -95,6 +104,7 @@ fn extract_measurement(
     let mut ir_start_time_s = 0.0;
     let mut used_timing_ref = false;
     let mut timing_offset_s = 0.0;
+    let mut ir_derived_sr: Option<u32> = None;
 
     if let Some(ir_data) = stream.field(obj, "irData").and_then(|v| stream.as_object(v)) {
         used_timing_ref = stream
@@ -108,6 +118,16 @@ fn extract_measurement(
             .unwrap_or(0.0);
 
         if let Some(sampled) = stream.field(ir_data, "ir").and_then(|v| stream.as_object(v)) {
+            if let Some(dt) = stream
+                .field(sampled, "T")
+                .and_then(|v| stream.as_f64(v))
+                .filter(|&t| t.is_finite() && t > 0.0)
+            {
+                let sr = (1.0 / dt).round();
+                if sr.is_finite() && sr >= 1_000.0 && sr <= 1_000_000.0 {
+                    ir_derived_sr = Some(sr as u32);
+                }
+            }
             if let Some(start_t) = stream
                 .field(sampled, "startTime")
                 .and_then(|v| stream.as_f64(v))
@@ -129,17 +149,18 @@ fn extract_measurement(
                     .and_then(|v| stream.as_i64(v))
                     .and_then(|i| usize::try_from(i).ok())
                     .filter(|&i| i < samples.len())
-                    .or_else(|| {
-                        samples
-                            .iter()
-                            .enumerate()
-                            .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
-                            .map(|(i, _)| i)
-                    });
+                    .or_else(|| argmax_abs(&samples));
                 ir_peak_index = peak_idx;
                 ir = Some(samples);
             }
         }
+    }
+
+    let sample_rate_hz = sample_rate_opt.or(ir_derived_sr);
+    if ir.is_some() && sample_rate_hz.is_none() {
+        return Err(format!(
+            "measurement '{label}' contains an impulse response but has no valid sampleRate"
+        ));
     }
 
     let fr = extract_frequency_response(stream, obj);
@@ -155,9 +176,13 @@ fn extract_measurement(
         used_timing_ref,
         timing_offset_s,
         uses_embedded_cal,
+        cal_state,
         spl_offset_db,
         output_name,
-        mic_name,
+        input_source_name,
+        active_profile_hash: None,
+        mic_angle_deg: None,
+        position_label: None,
         fr,
         distortion,
     })
@@ -204,11 +229,17 @@ fn extract_frequency_response(stream: &JavaStream, obj: &JavaObject) -> Option<F
     }
 
     let spl_db: Vec<f64> = spl_f32.iter().map(|&v| f64::from(v)).collect();
+    // Resolve f32 slice per branch so null `unwPhaseValues` cleanly falls back to `phaseValues` (L2).
     let phase_deg = stream
         .field(obj, "unwPhaseValues")
-        .or_else(|| stream.field(obj, "phaseValues"))
         .and_then(|v| stream.as_f32_slice(v))
         .filter(|p| p.len() == n)
+        .or_else(|| {
+            stream
+                .field(obj, "phaseValues")
+                .and_then(|v| stream.as_f32_slice(v))
+                .filter(|p| p.len() == n)
+        })
         .map(|p| p.iter().map(|&v| f64::from(v)).collect());
 
     Some(FrequencyResponse {

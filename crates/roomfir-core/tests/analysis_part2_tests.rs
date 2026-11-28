@@ -160,6 +160,25 @@ fn bass_analyzer_detects_natural_lf_rolloff_and_primary_bass_resonance() {
 }
 
 #[test]
+fn review1_d4_d8_short_ir_decay_returns_err_and_mismatched_decay_grid_rejected() {
+    let grid = LogFreqGrid::standard_audio();
+    // D4: cropped IR with only 30 post-peak samples must return Err, never panic in Ord::clamp.
+    let mut short_ir = vec![0.0_f64; 100];
+    short_ir[70] = 1.0;
+    assert!(analyze_decay(&short_ir, 48_000, 70, &grid, &DecayConfig::default()).is_err());
+
+    // 100 post-peak samples (< 256, previously panicked in clamp(256, 100)!) must succeed cleanly!
+    let mut medium_ir = vec![0.0_f64; 200];
+    medium_ir[80] = 1.0;
+    let decay = analyze_decay(&medium_ir, 48_000, 80, &grid, &DecayConfig::default()).unwrap();
+
+    // D8: mismatched decay grid must return Err instead of silently mispairing bins.
+    let small_grid = LogFreqGrid::new(20.0, 20_000.0, 12.0).unwrap();
+    let flat = vec![75.0; small_grid.len()];
+    assert!(analyze_bass(&small_grid.freqs_hz, &flat, Some(&decay), &ResonanceConfig::default()).is_err());
+}
+
+#[test]
 #[ignore = "local real-data diagnostic test against rs225_2.mdat"]
 fn local_rs225_2_mdat_detects_bass_resonance_decays_and_harmonics() {
     let path = PathBuf::from(
@@ -170,10 +189,11 @@ fn local_rs225_2_mdat_detects_bass_resonance_decays_and_harmonics() {
 
     for m in [&set.left[0], &set.right[0]] {
         let ir = m.ir.as_ref().unwrap();
+        let sr = m.sample_rate_hz.unwrap();
         let arr = find_direct_arrival(ir, m.ir_peak_index).unwrap();
-        let fdw = compute_fdw_spectrum(ir, m.sample_rate_hz, arr.peak_index, &grid, &FdwConfig::default())
+        let fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, &grid, &FdwConfig::default())
             .unwrap();
-        let decay = analyze_decay(ir, m.sample_rate_hz, arr.peak_index, &grid, &DecayConfig::default())
+        let decay = analyze_decay(ir, sr, arr.peak_index, &grid, &DecayConfig::default())
             .unwrap();
         let bass = analyze_bass(&fdw.freqs_hz, &fdw.mag_db, Some(&decay), &ResonanceConfig::default())
             .unwrap();

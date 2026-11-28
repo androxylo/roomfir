@@ -6,6 +6,7 @@ name = "roomfir-cli"
 description = "CLI and MCP stdio helper for roomfir room-correction FIR filter generation"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true

@@ -9,14 +9,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::decay::DecayConfig;
 use crate::analysis::fdw::FdwConfig;
-use crate::analysis::harmonics::HarmonicConfig;
-use crate::analysis::resonance::ResonanceConfig;
 
 /// Top-level `roomfir` design configuration (serializable to/from TOML).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RoomfirConfig {
     pub fdw: FdwSettings,
     pub target: AdaptiveTargetConfig,
@@ -45,10 +42,20 @@ impl RoomfirConfig {
         toml::to_string_pretty(self).map_err(|e| format!("TOML serialize error: {e}"))
     }
 
-    /// Validate all numerical bounds and invariants.
+    /// Validate all numerical bounds and invariants (M5).
     pub fn validate(&self) -> Result<(), String> {
         if !self.fdw.cycles.is_finite() || self.fdw.cycles <= 0.0 || self.fdw.cycles > 200.0 {
             return Err(format!("fdw.cycles must be in (0, 200], got {}", self.fdw.cycles));
+        }
+        if !self.fdw.min_window_ms.is_finite()
+            || !self.fdw.max_window_ms.is_finite()
+            || self.fdw.min_window_ms <= 0.0
+            || self.fdw.max_window_ms <= self.fdw.min_window_ms
+        {
+            return Err(format!(
+                "invalid fdw window range [{}, {}] ms",
+                self.fdw.min_window_ms, self.fdw.max_window_ms
+            ));
         }
         if !self.target.bass_bump_db.is_finite() || !(-6.0..=12.0).contains(&self.target.bass_bump_db) {
             return Err(format!(
@@ -68,6 +75,22 @@ impl RoomfirConfig {
                 self.target.bass_shelf_width_oct
             ));
         }
+        if !self.target.treble_tilt_db_per_oct.is_finite()
+            || !(-3.0..=3.0).contains(&self.target.treble_tilt_db_per_oct)
+        {
+            return Err(format!(
+                "target.treble_tilt_db_per_oct must be in [-3, 3], got {}",
+                self.target.treble_tilt_db_per_oct
+            ));
+        }
+        if !self.target.treble_tilt_start_hz.is_finite()
+            || !(100.0..=10_000.0).contains(&self.target.treble_tilt_start_hz)
+        {
+            return Err(format!(
+                "target.treble_tilt_start_hz must be in [100, 10000], got {}",
+                self.target.treble_tilt_start_hz
+            ));
+        }
         for (name, v) in [
             ("penalties.max_bass_resonance_penalty_db", self.penalties.max_bass_resonance_penalty_db),
             ("penalties.max_decay_penalty_db", self.penalties.max_decay_penalty_db),
@@ -77,6 +100,25 @@ impl RoomfirConfig {
             if !v.is_finite() || !(0.0..=12.0).contains(&v) {
                 return Err(format!("{name} must be in [0, 12] dB, got {v}"));
             }
+        }
+        let max_individual = self
+            .penalties
+            .max_bass_resonance_penalty_db
+            .max(self.penalties.max_decay_penalty_db)
+            .max(self.penalties.max_harmonic_penalty_db);
+        if self.penalties.max_total_annoyance_penalty_db + 1e-9 < max_individual {
+            return Err(format!(
+                "penalties.max_total_annoyance_penalty_db ({}) must be >= max individual penalty ({max_individual})",
+                self.penalties.max_total_annoyance_penalty_db
+            ));
+        }
+        if !self.penalties.penalty_smoothing_oct.is_finite()
+            || !(0.0..=2.0).contains(&self.penalties.penalty_smoothing_oct)
+        {
+            return Err(format!(
+                "penalties.penalty_smoothing_oct must be in [0, 2], got {}",
+                self.penalties.penalty_smoothing_oct
+            ));
         }
         if !self.penalties.block_boost_above_score.is_finite()
             || !(0.0..=1.0).contains(&self.penalties.block_boost_above_score)
@@ -96,6 +138,14 @@ impl RoomfirConfig {
             return Err(format!(
                 "design.max_cut_db must be in [0, 40], got {}",
                 self.design.max_cut_db
+            ));
+        }
+        if !self.design.spatial_null_spread_db.is_finite()
+            || !(0.5..=30.0).contains(&self.design.spatial_null_spread_db)
+        {
+            return Err(format!(
+                "design.spatial_null_spread_db must be in [0.5, 30], got {}",
+                self.design.spatial_null_spread_db
             ));
         }
         if !self.design.corr_min_hz.is_finite()
@@ -125,23 +175,11 @@ impl RoomfirConfig {
             ..FdwConfig::default()
         }
     }
-
-    pub fn decay_config(&self) -> DecayConfig {
-        DecayConfig::default()
-    }
-
-    pub fn harmonic_config(&self) -> HarmonicConfig {
-        HarmonicConfig::default()
-    }
-
-    pub fn resonance_config(&self) -> ResonanceConfig {
-        ResonanceConfig::default()
-    }
 }
 
 /// Frequency-Dependent Windowing settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct FdwSettings {
     pub cycles: f64,
     pub min_window_ms: f64,
@@ -160,7 +198,7 @@ impl Default for FdwSettings {
 
 /// Base psychoacoustic target curve parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AdaptiveTargetConfig {
     /// Psychoacoustic low-frequency bass shelf boost in dB (default `+3.0` dB).
     pub bass_bump_db: f64,
@@ -194,7 +232,7 @@ impl Default for AdaptiveTargetConfig {
 
 /// Conservative adaptive penalty parameters for bass resonances, slow decays, and harmonic distortion.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct PenaltyConfig {
     /// Max anti-boom attenuation applied to detected bass resonance peaks (dB, default `2.5`).
     pub max_bass_resonance_penalty_db: f64,
@@ -225,7 +263,7 @@ impl Default for PenaltyConfig {
 
 /// FIR filter inversion and 8fS synthesis settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct FilterDesignConfig {
     /// Maximum positive boost allowed anywhere in the filter (dB, default `6.0`, C3).
     pub max_boost_db: f64,

@@ -4,9 +4,10 @@
 //! Pure-Rust reader for the Java Object Serialization Stream Protocol (`0xACED 0x0005`).
 //!
 //! Used by [`crate::io`] to parse native REW `.mdat` measurement archives without requiring
-//! Java or manual REW exports. Uses an explicit handle table (`JavaValue::Ref(usize)`) so shared
-//! large arrays (e.g., `float[131072]` impulse responses) are never duplicated and cyclic object
-//! graphs cannot cause infinite recursion.
+//! Java or manual REW exports. Uses an explicit monotonic handle table (`JavaValue::Ref(usize)`)
+//! with a `handle_base` offset so top-level `TC_RESET` never invalidates earlier references,
+//! nested `TC_RESET` is rejected per spec, large arrays are bounded against remaining input bytes,
+//! and cyclic object graphs cannot cause infinite recursion.
 
 use std::collections::BTreeMap;
 
@@ -32,6 +33,7 @@ const TC_ENUM: u8 = 0x7E;
 const SC_WRITE_METHOD: u8 = 0x01;
 const SC_SERIALIZABLE: u8 = 0x02;
 const SC_EXTERNALIZABLE: u8 = 0x04;
+const SC_BLOCK_DATA: u8 = 0x08;
 
 /// Safety ceiling on primitive/object array elements (`16,777,216` elements).
 pub const MAX_ARRAY_LEN: usize = 1 << 24;
@@ -104,11 +106,11 @@ pub enum JavaValue {
     Class(String),
     Array(JavaArray),
     Object(JavaObject),
-    /// Reference to an entry in [`JavaStream::handles`].
+    /// Monotonic index into [`JavaStream::handles`].
     Ref(usize),
 }
 
-/// Stored entry inside [`JavaStream`]'s wire handle table.
+/// Stored entry inside [`JavaStream`]'s monotonic handle table.
 #[derive(Debug, Clone)]
 pub enum JavaHandle {
     Placeholder,
@@ -116,7 +118,7 @@ pub enum JavaHandle {
     Value(JavaValue),
 }
 
-/// Decoded Java Object Serialization stream with top-level items and wire handle table.
+/// Decoded Java Object Serialization stream with top-level items and monotonic handle table.
 #[derive(Debug, Clone)]
 pub struct JavaStream {
     pub items: Vec<JavaValue>,
@@ -146,7 +148,7 @@ impl JavaStream {
         Some(val)
     }
 
-    /// Number of wire handles registered in the stream.
+    /// Total number of handles allocated across the stream.
     pub fn handle_count(&self) -> usize {
         self.handles.len()
     }
@@ -252,7 +254,7 @@ impl JavaStream {
         obj.fields.get(name).and_then(|v| self.resolve(v))
     }
 
-    /// Iterate over all top-level [`JavaObject`]s matching a given Java class name.
+    /// Collect all top-level [`JavaObject`]s matching a given Java class name.
     pub fn top_level_objects<'a>(&'a self, class_name: &'a str) -> Vec<&'a JavaObject> {
         self.items
             .iter()
@@ -266,6 +268,8 @@ struct StreamReader<'a> {
     data: &'a [u8],
     pos: usize,
     handles: Vec<JavaHandle>,
+    /// Start index in `handles` for the current `TC_RESET` epoch (fixes J2 without ever clearing).
+    handle_base: usize,
     depth: usize,
 }
 
@@ -275,8 +279,13 @@ impl<'a> StreamReader<'a> {
             data,
             pos: 0,
             handles: Vec::new(),
+            handle_base: 0,
             depth: 0,
         }
+    }
+
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.pos)
     }
 
     fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], String> {
@@ -288,7 +297,7 @@ impl<'a> StreamReader<'a> {
             return Err(format!(
                 "unexpected EOF at byte {} (needed {len} bytes, {} remaining)",
                 self.pos,
-                self.data.len().saturating_sub(self.pos)
+                self.remaining()
             ));
         }
         let slice = &self.data[self.pos..end];
@@ -366,9 +375,18 @@ impl<'a> StreamReader<'a> {
         Ok(idx)
     }
 
+    fn set_handle(&mut self, idx: usize, entry: JavaHandle) -> Result<(), String> {
+        let slot = self
+            .handles
+            .get_mut(idx)
+            .ok_or_else(|| format!("internal handle slot {idx} out of bounds"))?;
+        *slot = entry;
+        Ok(())
+    }
+
     fn push_value_handle(&mut self, val: JavaValue) -> Result<JavaValue, String> {
         let idx = self.reserve_handle()?;
-        self.handles[idx] = JavaHandle::Value(val);
+        self.set_handle(idx, JavaHandle::Value(val))?;
         Ok(JavaValue::Ref(idx))
     }
 
@@ -377,13 +395,17 @@ impl<'a> StreamReader<'a> {
             .checked_sub(BASE_WIRE_HANDLE)
             .ok_or_else(|| format!("invalid Java wire handle 0x{raw:08x}"))?
             as usize;
-        if rel >= self.handles.len() {
+        let abs = self
+            .handle_base
+            .checked_add(rel)
+            .ok_or_else(|| format!("Java wire handle overflow for 0x{raw:08x}"))?;
+        if abs >= self.handles.len() {
             return Err(format!(
-                "out-of-bounds Java wire handle index {rel} (have {})",
-                self.handles.len()
+                "out-of-bounds Java wire handle rel={rel} (epoch has {} handles)",
+                self.handles.len().saturating_sub(self.handle_base)
             ));
         }
-        Ok(rel)
+        Ok(abs)
     }
 
     fn enter_depth(&mut self) -> Result<(), String> {
@@ -411,7 +433,8 @@ impl<'a> StreamReader<'a> {
         while self.pos < self.data.len() {
             if self.data[self.pos] == TC_RESET {
                 self.pos += 1;
-                self.handles.clear();
+                // Advance handle epoch without clearing prior handles so earlier Ref(idx) survive (J2).
+                self.handle_base = self.handles.len();
                 continue;
             }
             items.push(self.read_content()?);
@@ -504,18 +527,22 @@ impl<'a> StreamReader<'a> {
                         ));
                     }
                 };
-                self.handles[handle_idx] = JavaHandle::Value(JavaValue::Enum {
-                    class_name,
-                    constant,
-                });
+                self.set_handle(
+                    handle_idx,
+                    JavaHandle::Value(JavaValue::Enum {
+                        class_name,
+                        constant,
+                    }),
+                )?;
                 Ok(JavaValue::Ref(handle_idx))
             }
             TC_ARRAY => self.read_array(),
             TC_OBJECT => self.read_new_object(),
-            TC_RESET => {
-                self.handles.clear();
-                self.read_object_inner()
-            }
+            TC_RESET => Err(format!(
+                "invalid nested TC_RESET inside object/value at byte {} (depth={})",
+                self.pos - 1,
+                self.depth
+            )),
             other => Err(format!(
                 "unsupported Java serialization tag 0x{other:02x} at byte {}",
                 self.pos - 1
@@ -578,7 +605,7 @@ impl<'a> StreamReader<'a> {
         // Wire handle is allocated BEFORE reading field type strings, classAnnotation, and superClass.
         let handle_idx = self.reserve_handle()?;
 
-        let mut fields = Vec::with_capacity(field_count);
+        let mut fields = Vec::with_capacity(field_count.min(self.remaining()));
         for _ in 0..field_count {
             let type_code = self.read_u8()?;
             let field_name = self.read_utf()?;
@@ -599,13 +626,16 @@ impl<'a> StreamReader<'a> {
         self.skip_blockdata_until_end()?;
 
         let super_class = self.read_classdesc()?;
-        self.handles[handle_idx] = JavaHandle::ClassDesc(JavaClassDesc {
-            name,
-            serial_version_uid,
-            flags,
-            fields,
-            super_class,
-        });
+        self.set_handle(
+            handle_idx,
+            JavaHandle::ClassDesc(JavaClassDesc {
+                name,
+                serial_version_uid,
+                flags,
+                fields,
+                super_class,
+            }),
+        )?;
         Ok(handle_idx)
     }
 
@@ -620,13 +650,16 @@ impl<'a> StreamReader<'a> {
         }
         self.skip_blockdata_until_end()?;
         let super_class = self.read_classdesc()?;
-        self.handles[handle_idx] = JavaHandle::ClassDesc(JavaClassDesc {
-            name: "<proxy>".to_string(),
-            serial_version_uid: 0,
-            flags: 0,
-            fields: Vec::new(),
-            super_class,
-        });
+        self.set_handle(
+            handle_idx,
+            JavaHandle::ClassDesc(JavaClassDesc {
+                name: "<proxy>".to_string(),
+                serial_version_uid: 0,
+                flags: 0,
+                fields: Vec::new(),
+                super_class,
+            }),
+        )?;
         Ok(handle_idx)
     }
 
@@ -716,7 +749,15 @@ impl<'a> StreamReader<'a> {
                 JavaArray::Double(out)
             }
             _ => {
-                let mut elements = Vec::with_capacity(len);
+                // Every serialized object array element consumes at least 1 byte (TC_NULL = 0x70).
+                // Reject oversized declarations before allocating (M1).
+                if len > self.remaining() {
+                    return Err(format!(
+                        "Java object array '{class_name}' declares {len} elements, but only {} bytes remain",
+                        self.remaining()
+                    ));
+                }
+                let mut elements = Vec::with_capacity(len.min(self.remaining()));
                 for _ in 0..len {
                     elements.push(self.read_object()?);
                 }
@@ -727,7 +768,7 @@ impl<'a> StreamReader<'a> {
             }
         };
 
-        self.handles[handle_idx] = JavaHandle::Value(JavaValue::Array(arr));
+        self.set_handle(handle_idx, JavaHandle::Value(JavaValue::Array(arr)))?;
         Ok(JavaValue::Ref(handle_idx))
     }
 
@@ -798,6 +839,13 @@ impl<'a> StreamReader<'a> {
                     }
                 }
             } else if (cls.flags & SC_EXTERNALIZABLE) != 0 {
+                // Protocol-2 externalizable sets SC_BLOCK_DATA (0x08); Protocol-1 raw bytes cannot be skipped generically (L4).
+                if (cls.flags & SC_BLOCK_DATA) == 0 {
+                    return Err(format!(
+                        "unsupported Protocol-1 SC_EXTERNALIZABLE without SC_BLOCK_DATA for '{}'",
+                        cls.name
+                    ));
+                }
                 loop {
                     let b = self.read_u8()?;
                     if b == TC_ENDBLOCKDATA {
@@ -809,19 +857,54 @@ impl<'a> StreamReader<'a> {
             }
         }
 
-        self.handles[handle_idx] = JavaHandle::Value(JavaValue::Object(JavaObject {
-            class_name,
-            fields,
-            extra,
-        }));
+        self.set_handle(
+            handle_idx,
+            JavaHandle::Value(JavaValue::Object(JavaObject {
+                class_name,
+                fields,
+                extra,
+            })),
+        )?;
         Ok(JavaValue::Ref(handle_idx))
     }
 }
 
-/// Decode Java's Modified UTF-8 (`0xC0 0x80` represents NUL) lossily into a Rust `String`.
-fn decode_modified_utf8(bytes: &[u8]) -> String {
-    if let Ok(s) = std::str::from_utf8(bytes) {
-        return s.to_string();
+/// Decode Java Modified UTF-8 (`0xC0 0x80` = NUL and CESU-8 6-byte surrogate pairs -> UTF-8 scalar values).
+pub fn decode_modified_utf8(bytes: &[u8]) -> String {
+    let mut utf16: Vec<u16> = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b0 = bytes[i];
+        if b0 < 0x80 {
+            utf16.push(u16::from(b0));
+            i += 1;
+        } else if (b0 & 0xE0) == 0xC0 && i + 1 < bytes.len() {
+            let b1 = bytes[i + 1];
+            if (b1 & 0xC0) == 0x80 {
+                let cp = ((u16::from(b0 & 0x1F)) << 6) | u16::from(b1 & 0x3F);
+                utf16.push(cp);
+                i += 2;
+            } else {
+                utf16.push(0xFFFD);
+                i += 1;
+            }
+        } else if (b0 & 0xF0) == 0xE0 && i + 2 < bytes.len() {
+            let b1 = bytes[i + 1];
+            let b2 = bytes[i + 2];
+            if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 {
+                let cp = ((u16::from(b0 & 0x0F)) << 12)
+                    | ((u16::from(b1 & 0x3F)) << 6)
+                    | u16::from(b2 & 0x3F);
+                utf16.push(cp);
+                i += 3;
+            } else {
+                utf16.push(0xFFFD);
+                i += 1;
+            }
+        } else {
+            utf16.push(0xFFFD);
+            i += 1;
+        }
     }
-    String::from_utf8_lossy(bytes).into_owned()
+    String::from_utf16_lossy(&utf16)
 }

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use roomfir_core::io::cal::{MicCalibration, should_apply_external_cal};
 use roomfir_core::io::fallback::{load_fr_txt, load_ir_wav, parse_fr_txt};
 use roomfir_core::io::mdat::{load_mdat, parse_mdat_bytes};
-use roomfir_core::io::{Channel, FrequencyResponse, classify_channel};
+use roomfir_core::io::{CalibrationState, Channel, FrequencyResponse, Measurement, classify_channel};
 
 /// Synthetic Java ObjectOutputStream builder for testing `.mdat` extraction without private files.
 struct MockMdatBuilder {
@@ -83,7 +83,14 @@ impl MockMdatBuilder {
         }
     }
 
-    fn push_meas(&mut self, desc: &str, output: &str, used_timing_ref: bool, embedded_cal: bool) {
+    fn push_meas_with_rate(
+        &mut self,
+        desc: &str,
+        output: &str,
+        sample_rate_hz: i32,
+        used_timing_ref: bool,
+        embedded_cal: bool,
+    ) {
         self.u8(0x73); // TC_OBJECT
         self.tc_classdesc(
             "roomeqwizard.MeasData",
@@ -102,7 +109,7 @@ impl MockMdatBuilder {
                 (b'L', "distortionData", Some("Lroomeqwizard/DistortionData;")),
             ],
         );
-        self.i32(48_000);
+        self.i32(sample_rate_hz);
         self.f32(100.0);
         self.u8(1); // log spaced
         self.f64(2.0_f64); // 1 octave step
@@ -202,17 +209,41 @@ fn mic_calibration_parses_imm6_and_umik_formats_and_interpolates_log_freq() {
     assert_eq!(cal.gain_db_at(10.0), -2.0);
     assert_eq!(cal.gain_db_at(20_000.0), 2.0);
 
-    let mut fr = FrequencyResponse {
-        freqs_hz: vec![20.0, 200.0, 2000.0],
-        spl_db: vec![60.0, 70.0, 72.0],
-        phase_deg: None,
+    let mut meas = Measurement {
+        label: "L".to_string(),
+        channel: Some(Channel::Left),
+        sample_rate_hz: None,
+        ir: None,
+        ir_peak_index: None,
+        ir_start_time_s: 0.0,
+        used_timing_ref: false,
+        timing_offset_s: 0.0,
+        uses_embedded_cal: false,
+        cal_state: CalibrationState::Uncalibrated,
+        spl_offset_db: 0.0,
+        output_name: None,
+        input_source_name: None,
+        active_profile_hash: None,
+        mic_angle_deg: None,
+        position_label: None,
+        fr: Some(FrequencyResponse {
+            freqs_hz: vec![20.0, 200.0, 2000.0],
+            spl_db: vec![60.0, 70.0, 72.0],
+            phase_deg: None,
+        }),
+        distortion: None,
     };
-    cal.apply_to_fr(&mut fr);
+    assert!(meas.apply_calibration(&cal, false).unwrap());
+    assert_eq!(meas.cal_state, CalibrationState::ExternalApplied);
+    // Second call must be idempotent (never double-apply even with force=true, M3)!
+    assert!(!meas.apply_calibration(&cal, true).unwrap());
+    let fr = meas.fr.as_ref().unwrap();
     assert!((fr.spl_db[0] - 62.0).abs() < 1e-9);
     assert!((fr.spl_db[1] - 70.0).abs() < 1e-9);
     assert!((fr.spl_db[2] - 70.0).abs() < 1e-9);
 
-    let umik = "\"Sens Factor =-0.45dB, SERNO: 7211809\"\n10.0 -3.5 0.0\n1000.0 0.0 0.0\n";
+    // L5: serial number line must NOT be parsed as sensitivity_db.
+    let umik = "\"Sens Factor =-0.45dB, SERNO: 7211809\"\n* iMM-6 S/N 1234567\n10.0 -3.5 0.0\n1000.0 0.0 0.0\n";
     let umik_cal = MicCalibration::parse(umik, "7211809.txt").unwrap();
     assert_eq!(umik_cal.sensitivity_db, Some(-0.45));
     assert!(umik_cal.phase_deg.is_some());
@@ -221,8 +252,9 @@ fn mic_calibration_parses_imm6_and_umik_formats_and_interpolates_log_freq() {
 #[test]
 fn synthetic_mdat_extracts_lr_ir_fr_harmonics_and_guards() {
     let mut b = MockMdatBuilder::new();
-    b.push_meas("L main", "DAC, L, Vol", false, true);
-    b.push_meas("R main", "DAC, R, Vol", true, false);
+    // Use 96 kHz (not 48 kHz!) to verify M2 sampleRate extraction is never a silent default.
+    b.push_meas_with_rate("L main", "DAC, L, Vol", 96_000, false, true);
+    b.push_meas_with_rate("R main", "DAC, R, Vol", 96_000, true, false);
     let set = parse_mdat_bytes(&b.finish()).unwrap();
 
     assert_eq!(set.left.len(), 1);
@@ -231,9 +263,10 @@ fn synthetic_mdat_extracts_lr_ir_fr_harmonics_and_guards() {
 
     let l = &set.left[0];
     assert_eq!(l.label, "L main");
-    assert_eq!(l.sample_rate_hz, 48_000);
+    assert_eq!(l.sample_rate_hz, Some(96_000));
     assert!(!l.used_timing_ref);
     assert!(l.uses_embedded_cal);
+    assert_eq!(l.cal_state, CalibrationState::Embedded);
     assert!(!should_apply_external_cal(l, false));
     assert!(should_apply_external_cal(l, true));
     assert_eq!(l.ir.as_deref(), Some(&[0.0, 0.1_f32 as f64, 1.0, -0.25][..]));
@@ -255,7 +288,27 @@ fn synthetic_mdat_extracts_lr_ir_fr_harmonics_and_guards() {
     let r = &set.right[0];
     assert!(r.used_timing_ref);
     assert!(!r.uses_embedded_cal);
+    assert_eq!(r.cal_state, CalibrationState::Uncalibrated);
     assert!(should_apply_external_cal(r, false));
+
+    // M2: missing/zero sampleRate with an IR present must return Err (no silent 48 kHz fallback).
+    let mut bad = MockMdatBuilder::new();
+    bad.push_meas_with_rate("L bad", "DAC, L", 0, false, false);
+    assert!(parse_mdat_bytes(&bad.finish()).is_err());
+}
+
+#[test]
+fn review1_m4_comma_decimal_and_unknown_cal_state_on_txt_fallback() {
+    // European comma-decimal export: must NOT split on comma into freq=20, spl=5!
+    let eu_txt = "* REW Export\n20,5\t85,3\n100,25\t88,75\n";
+    let fr = parse_fr_txt(eu_txt, "eu.txt").unwrap();
+    assert!((fr.freqs_hz[0] - 20.5).abs() < 1e-9);
+    assert!((fr.spl_db[0] - 85.3).abs() < 1e-9);
+    assert!((fr.freqs_hz[1] - 100.25).abs() < 1e-9);
+    assert!((fr.spl_db[1] - 88.75).abs() < 1e-9);
+
+    // Non-increasing frequencies must be rejected.
+    assert!(parse_fr_txt("100.0 70.0\n50.0 70.0\n", "unsorted.txt").is_err());
 }
 
 #[test]
@@ -288,7 +341,9 @@ fn fallback_mono_wav_and_fr_txt_loaders_work() {
     let meas = load_ir_wav(&wav_path, None, false).unwrap();
     let _ = fs::remove_file(&wav_path);
     assert_eq!(meas.channel, Some(Channel::Left));
-    assert_eq!(meas.sample_rate_hz, 48_000);
+    assert_eq!(meas.sample_rate_hz, Some(48_000));
+    assert_eq!(meas.cal_state, CalibrationState::Unknown);
+    assert!(!should_apply_external_cal(&meas, false));
     assert_eq!(meas.ir_peak_index, Some(2));
     assert_eq!(meas.ir.as_ref().unwrap().len(), 4);
 
@@ -304,6 +359,8 @@ fn fallback_mono_wav_and_fr_txt_loaders_work() {
     let txt_meas = load_fr_txt(&txt_path, None).unwrap();
     let _ = fs::remove_file(&txt_path);
     assert_eq!(txt_meas.channel, Some(Channel::Right));
+    assert_eq!(txt_meas.sample_rate_hz, None);
+    assert_eq!(txt_meas.cal_state, CalibrationState::Unknown);
     assert!(txt_meas.fr.is_some());
 }
 
@@ -320,7 +377,7 @@ fn local_rs225_2_mdat_extracts_lr_ir_and_harmonics() {
 
     for (expected_label, m) in [("L", &set.left[0]), ("R", &set.right[0])] {
         assert_eq!(m.label, expected_label);
-        assert_eq!(m.sample_rate_hz, 48_000);
+        assert_eq!(m.sample_rate_hz, Some(48_000));
         assert!(!m.used_timing_ref);
         assert!(m.uses_embedded_cal);
         assert!(!should_apply_external_cal(m, false));

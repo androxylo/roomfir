@@ -24,10 +24,8 @@ pub fn base_psychoacoustic_curve(
     let half_w = (0.5 * cfg.bass_shelf_width_oct).max(0.05);
     let log2_shelf = cfg.bass_shelf_hz.max(10.0).log2();
     let log2_tilt_start = cfg.treble_tilt_start_hz.max(100.0).log2();
-    // Match natural speaker -6 dB rolloff corner: 2nd-order Butterworth reaches -6 dB at f_c / 1.316.
-    // Setting f_c = lf_rolloff_hz * 1.316 yields -6 dB right at lf_rolloff_hz and ~-1.2 dB one
-    // half-octave above it, transitioning cleanly out of the bass shelf.
-    let lf_corner = (lf_rolloff_hz * 1.19).max(10.0);
+    // Exact 2nd-order Butterworth -6.02 dB corner: 1 + (f_c / f_-6)^4 = 4 => f_c = f_-6 * 3^(1/4) (D3).
+    let lf_corner = (lf_rolloff_hz * 3.0_f64.powf(0.25)).max(10.0);
 
     freqs_hz
         .iter()

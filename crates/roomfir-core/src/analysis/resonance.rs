@@ -75,6 +75,15 @@ pub fn analyze_bass(
     if freqs_hz.len() != mag_db.len() || freqs_hz.len() < 4 {
         return Err("bass analysis requires matching frequency/magnitude arrays (>= 4 bins)".to_string());
     }
+    // Guard mismatched decay grid instead of silently mispairing bins (D8).
+    if let Some(d) = decay {
+        if d.freqs_hz.len() != freqs_hz.len()
+            || (d.freqs_hz[0] - freqs_hz[0]).abs() > 1e-3
+            || (d.freqs_hz[d.freqs_hz.len() - 1] - freqs_hz[freqs_hz.len() - 1]).abs() > 1e-1
+        {
+            return Err("bass analysis decay grid does not match freqs_hz".to_string());
+        }
+    }
 
     // 1. Midband reference SPL (median over [200, 1000] Hz).
     let midband_ref_db = median_in_range(freqs_hz, mag_db, cfg.midband_ref_range_hz.0, cfg.midband_ref_range_hz.1);
@@ -117,19 +126,35 @@ pub fn analyze_bass(
                 .and_then(|d| d.excess_db.get(i).copied())
                 .unwrap_or(0.0);
 
-            // Estimate -3 dB bandwidth around the peak on fine_smooth.
-            let target_3db = fine_smooth[i] - 3.0;
+            // Interpolated -3 dB crossings relative to peak prominence for accurate Q estimation (D9).
+            let target_3db = prominence[i] - 3.0;
             let mut l = i;
-            while l > 0 && fine_smooth[l] > target_3db && (f / freqs_hz[l]).log2() < 0.75 {
+            while l > 0 && prominence[l] > target_3db && (f / freqs_hz[l]).log2() < 0.75 {
                 l -= 1;
             }
+            let f_lo = if l < i && prominence[l] <= target_3db && prominence[l + 1] > target_3db {
+                let frac = ((target_3db - prominence[l]) / (prominence[l + 1] - prominence[l]))
+                    .clamp(0.0, 1.0);
+                freqs_hz[l] * (freqs_hz[l + 1] / freqs_hz[l]).powf(frac)
+            } else {
+                freqs_hz[l]
+            };
+
             let mut r = i;
-            while r + 1 < n && fine_smooth[r] > target_3db && (freqs_hz[r] / f).log2() < 0.75 {
+            while r + 1 < n && prominence[r] > target_3db && (freqs_hz[r] / f).log2() < 0.75 {
                 r += 1;
             }
-            let f_lo = freqs_hz[l];
-            let f_hi = freqs_hz[r].max(f_lo * 1.02);
-            let bandwidth_oct = (f_hi / f_lo).log2().max(1.0 / 24.0);
+            let f_hi = if r > i && prominence[r] <= target_3db && prominence[r - 1] > target_3db {
+                let frac = ((prominence[r - 1] - target_3db)
+                    / (prominence[r - 1] - prominence[r]))
+                    .clamp(0.0, 1.0);
+                freqs_hz[r - 1] * (freqs_hz[r] / freqs_hz[r - 1]).powf(frac)
+            } else {
+                freqs_hz[r]
+            }
+            .max(f_lo * 1.01);
+
+            let bandwidth_oct = (f_hi / f_lo).log2().max(1.0 / 32.0);
             let q_factor = (f / (f_hi - f_lo)).clamp(0.5, 30.0);
 
             // Slow modal decay amplifies severity (up to +0.35 bonus).

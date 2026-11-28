@@ -8,11 +8,27 @@ pub mod fallback;
 pub mod java_ser;
 pub mod mdat;
 
+use crate::io::cal::MicCalibration;
+
 /// Stereo speaker channel assignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Channel {
     Left,
     Right,
+}
+
+/// Explicit calibration-application state on a [`Measurement`] to prevent double calibration (M3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalibrationState {
+    /// Measurement already includes embedded calibration (e.g. REW `usesEmbeddedCalData = true`).
+    Embedded,
+    /// External microphone calibration has been applied by `roomfir`.
+    ExternalApplied,
+    /// Known to be uncalibrated (safe to apply external mic calibration once).
+    Uncalibrated,
+    /// Unknown provenance (e.g. exported WAV / `.txt` without header confirmation); never apply
+    /// external calibration unless the caller explicitly forces it.
+    Unknown,
 }
 
 /// Frequency-domain magnitude (and optional phase) response curve.
@@ -81,22 +97,66 @@ impl HarmonicDistortion {
 }
 
 /// One acoustic measurement (from REW `.mdat`, mono IR WAV, or FR `.txt`).
+///
+/// Includes forward-compatible metadata for `ap.measurement_set/1` (ULTIMATE §12.3):
+/// active room-profile hash, mic angle, position label, and calibration state.
 #[derive(Debug, Clone)]
 pub struct Measurement {
     pub label: String,
     pub channel: Option<Channel>,
-    pub sample_rate_hz: u32,
+    /// Measurement sample rate in Hz (`None` only for FR-only text exports without an IR).
+    pub sample_rate_hz: Option<u32>,
     pub ir: Option<Vec<f64>>,
     pub ir_peak_index: Option<usize>,
     pub ir_start_time_s: f64,
     pub used_timing_ref: bool,
     pub timing_offset_s: f64,
     pub uses_embedded_cal: bool,
+    pub cal_state: CalibrationState,
     pub spl_offset_db: f64,
     pub output_name: Option<String>,
-    pub mic_name: Option<String>,
+    pub input_source_name: Option<String>,
+    /// Optional room profile hash that was active during this sweep (ULTIMATE §12.3).
+    pub active_profile_hash: Option<String>,
+    /// Optional microphone pointing angle in degrees (e.g. `0.0` or `90.0` for Step 1).
+    pub mic_angle_deg: Option<f64>,
+    /// Optional listening-position identifier (e.g. `"main"`, `"left-30cm"`).
+    pub position_label: Option<String>,
     pub fr: Option<FrequencyResponse>,
     pub distortion: Option<HarmonicDistortion>,
+}
+
+impl Measurement {
+    /// Apply an external [`MicCalibration`] curve to this measurement's frequency response,
+    /// strictly enforcing the double-calibration guard (M3).
+    ///
+    /// Returns `Ok(true)` if calibration was applied, `Ok(false)` if skipped because calibration
+    /// is already embedded/applied or unknown (unless `force == true` on `Unknown`).
+    /// Never applies calibration a second time once `CalibrationState::ExternalApplied` is set.
+    pub fn apply_calibration(
+        &mut self,
+        cal: &MicCalibration,
+        force: bool,
+    ) -> Result<bool, String> {
+        match self.cal_state {
+            CalibrationState::ExternalApplied => Ok(false),
+            CalibrationState::Embedded if !force => Ok(false),
+            CalibrationState::Unknown if !force => Ok(false),
+            CalibrationState::Uncalibrated
+            | CalibrationState::Embedded
+            | CalibrationState::Unknown => {
+                let Some(fr) = self.fr.as_mut() else {
+                    return Err(format!(
+                        "cannot apply FR calibration to measurement '{}' without frequency response",
+                        self.label
+                    ));
+                };
+                cal.apply_to_fr_raw(fr);
+                self.cal_state = CalibrationState::ExternalApplied;
+                Ok(true)
+            }
+        }
+    }
 }
 
 /// Collection of parsed measurements grouped by stereo channel.
@@ -158,4 +218,112 @@ fn classify_label(label: &str) -> Option<Channel> {
         "r" | "right" | "ch2" => Some(Channel::Right),
         _ => None,
     }
+}
+
+/// Parse a numeric table of 2 or 3 columns (`freq, value[, phase]`), safely distinguishing
+/// European comma-decimals (`20,5\t85,3`) from CSV comma delimiters (`20.5,85.3`) (M4).
+pub(crate) fn parse_numeric_columns(
+    text: &str,
+    source_name: &str,
+) -> Result<Vec<(f64, f64, Option<f64>)>, String> {
+    // Detect per-file whether commas are decimal separators (whitespace/tab/semicolon-separated
+    // lines where tokens contain digits-comma-digits like `20,5`).
+    let mut decimal_comma_votes = 0usize;
+    let mut csv_comma_votes = 0usize;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty()
+            || line.starts_with('*')
+            || line.starts_with('#')
+            || line.starts_with(';')
+            || line.starts_with('"')
+        {
+            continue;
+        }
+        let ws_parts: Vec<&str> = line.split_whitespace().collect();
+        if ws_parts.len() >= 2 && ws_parts.iter().any(|p| looks_like_decimal_comma(p)) {
+            decimal_comma_votes += 1;
+        } else if line.contains(';') && line.split(';').any(|p| looks_like_decimal_comma(p.trim()))
+        {
+            decimal_comma_votes += 1;
+        } else if ws_parts.len() == 1 && line.contains(',') {
+            csv_comma_votes += 1;
+        }
+    }
+    let use_decimal_comma = decimal_comma_votes > csv_comma_votes;
+
+    let mut rows: Vec<(f64, f64, Option<f64>)> = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty()
+            || line.starts_with('*')
+            || line.starts_with('#')
+            || line.starts_with(';')
+            || line.starts_with('"')
+        {
+            continue;
+        }
+
+        let tokens: Vec<String> = if use_decimal_comma {
+            line.split(|c: char| c.is_whitespace() || c == ';')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.replace(',', "."))
+                .collect()
+        } else {
+            line.split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+
+        if tokens.len() < 2 {
+            continue;
+        }
+        let Ok(freq) = tokens[0].parse::<f64>() else {
+            // Skip non-numeric text headers (e.g. "Freq(Hz) SPL(dB)").
+            continue;
+        };
+        let Ok(val) = tokens[1].parse::<f64>() else {
+            continue;
+        };
+        if !freq.is_finite() || freq <= 0.0 || !val.is_finite() {
+            continue;
+        }
+        if tokens.len() > 3 {
+            return Err(format!(
+                "unexpected extra columns ({} tokens) in numeric row of '{source_name}': '{line}'",
+                tokens.len()
+            ));
+        }
+        let phase = if let Some(t2) = tokens.get(2) {
+            let p = t2.parse::<f64>().map_err(|_| {
+                format!("invalid third column '{t2}' in numeric row of '{source_name}'")
+            })?;
+            if !p.is_finite() {
+                return Err(format!("non-finite phase in '{source_name}'"));
+            }
+            Some(p)
+        } else {
+            None
+        };
+        rows.push((freq, val, phase));
+    }
+
+    if rows.len() < 2 {
+        return Err(format!(
+            "numeric curve '{source_name}' contains fewer than 2 valid data rows"
+        ));
+    }
+
+    Ok(rows)
+}
+
+fn looks_like_decimal_comma(tok: &str) -> bool {
+    let bytes = tok.as_bytes();
+    let comma_count = bytes.iter().filter(|&&b| b == b',').count();
+    if comma_count != 1 || tok.contains('.') {
+        return false;
+    }
+    let replaced = tok.replace(',', ".");
+    replaced.parse::<f64>().is_ok()
 }

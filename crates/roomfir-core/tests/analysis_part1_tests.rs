@@ -168,8 +168,9 @@ fn local_rs225_2_mdat_fdw_and_smoothing_smoke() {
     let grid = LogFreqGrid::standard_audio();
     for m in [&set.left[0], &set.right[0]] {
         let ir = m.ir.as_ref().unwrap();
+        let sr = m.sample_rate_hz.unwrap();
         let arr = find_direct_arrival(ir, m.ir_peak_index).unwrap();
-        let fdw = compute_fdw_spectrum(ir, m.sample_rate_hz, arr.peak_index, &grid, &FdwConfig::default())
+        let fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, &grid, &FdwConfig::default())
             .unwrap();
         let smoothed = smooth_psychoacoustic(&fdw.freqs_hz, &fdw.mag_db).unwrap();
         assert!(smoothed.iter().all(|v| v.is_finite()));

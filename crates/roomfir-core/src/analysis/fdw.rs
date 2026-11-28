@@ -4,12 +4,10 @@
 //! Frequency-Dependent Windowing (FDW): keeps room modes below the Schroeder frequency
 //! and isolates direct sound at high frequencies via an `N`-cycle time window per frequency.
 
-use std::f64::consts::PI;
-
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex;
 
-use crate::analysis::{LogFreqGrid, mag_to_db};
+use crate::analysis::{LogFreqGrid, half_tukey_weight, mag_to_db};
 
 /// Parameters controlling Frequency-Dependent Windowing (FDW).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -91,10 +89,12 @@ pub fn compute_fdw_spectrum(
         .ceil() as usize)
         .min(peak_index);
 
-    // Choose a power-of-two FFT size big enough for pre + post without circular wrap overlap,
-    // and with >= 1.5 Hz bin spacing for smooth bass interpolation.
-    let needed = (max_post_samples + max_pre_samples + 2).max(16_384);
-    let fft_len = needed.next_power_of_two().clamp(16_384, 1 << 18);
+    // Zero-pad >= 4x the active window span (up to 2^18 = 262,144 -> 0.183 Hz bins @ 48 kHz)
+    // so linear complex-bin interpolation on long modal tails stays accurate (< 0.1 dB ripple, D5).
+    let needed = (max_post_samples + max_pre_samples + 2)
+        .saturating_mul(4)
+        .max(32_768);
+    let fft_len = needed.next_power_of_two().clamp(32_768, 1 << 18);
 
     // Build log-spaced bank of post-window durations covering [min_post_s, max_post_s].
     let bank_count = cfg.bank_windows.clamp(2, 128);
@@ -180,24 +180,6 @@ pub fn compute_fdw_spectrum(
         complex: complex_out,
         mag_db,
     })
-}
-
-/// Right-half Tukey weight for distance `k in 1..=len` from the impulse peak (`1.0` flat zone,
-/// smooth cosine fade to `0.0` over the outer `taper_fraction` of the half-window).
-#[inline]
-fn half_tukey_weight(k: usize, len: usize, taper_fraction: f64) -> f64 {
-    if len == 0 {
-        return 1.0;
-    }
-    let frac = taper_fraction.clamp(0.0, 1.0);
-    let x = (k as f64) / (len as f64);
-    let flat_end = 1.0 - frac;
-    if x <= flat_end || frac <= 1e-12 {
-        1.0
-    } else {
-        let t = ((x - flat_end) / frac).clamp(0.0, 1.0);
-        0.5 * (1.0 + (PI * t).cos())
-    }
 }
 
 /// Linearly interpolate a complex RFFT spectrum at arbitrary frequency `f` (Hz).

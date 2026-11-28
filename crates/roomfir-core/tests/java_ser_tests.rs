@@ -251,6 +251,80 @@ fn rejects_bad_magic_and_truncated_streams_cleanly() {
 }
 
 #[test]
+fn review1_j1_nested_tc_reset_returns_err_without_panicking() {
+    let mut w = JavaWriter::new();
+    w.u8(0x73); // TC_OBJECT
+    w.tc_classdesc("Hostile", 0x02, &[(b'L', "x", Some("Ljava/lang/Object;"))]);
+    w.u8(0x79); // TC_RESET inside object field -> forbidden by spec (J1)
+    w.u8(0x70); // TC_NULL
+    assert!(JavaStream::parse(&w.finish()).is_err());
+}
+
+#[test]
+fn review1_j2_top_level_tc_reset_preserves_earlier_handles() {
+    let mut w = JavaWriter::new();
+    w.tc_string("before_reset"); // epoch 0 handle 0
+    w.u8(0x79); // TC_RESET -> starts epoch 1 without wiping epoch 0
+    w.tc_string("after_reset"); // epoch 1 handle 0
+    w.tc_reference(0); // refers to epoch 1 handle 0 ("after_reset")
+
+    let stream = JavaStream::parse(&w.finish()).unwrap();
+    assert_eq!(stream.items.len(), 3);
+    assert_eq!(stream.as_str(&stream.items[0]), Some("before_reset"));
+    assert_eq!(stream.as_str(&stream.items[1]), Some("after_reset"));
+    assert_eq!(stream.as_str(&stream.items[2]), Some("after_reset"));
+}
+
+#[test]
+fn review1_m1_oversized_object_array_rejected_before_allocation() {
+    let mut w = JavaWriter::new();
+    w.u8(0x75); // TC_ARRAY
+    w.tc_classdesc("[Ljava/lang/Object;", 0x02, &[]);
+    w.i32(0x00FF_FFFF); // 16M elements in a ~30-byte stream -> must fail immediately (M1)
+    assert!(JavaStream::parse(&w.finish()).is_err());
+}
+
+#[test]
+fn review1_l3_l4_modified_utf8_longstring_blockdatalong_classdesc_ref_and_ext_proto1() {
+    // L3: Modified UTF-8 NUL (0xC0 0x80) and CESU-8 surrogate pair for U+1F3B5 (musical note)
+    let mut w = JavaWriter::new();
+    // TC_LONGSTRING containing "A\0🎵" (U+1F3B5 = UTF-16 D83C DFB5 = CESU-8 ED A0 BC ED BE B5)
+    let mod_utf8: &[u8] = &[b'A', 0xC0, 0x80, 0xED, 0xA0, 0xBC, 0xED, 0xBE, 0xB5];
+    w.u8(0x7C); // TC_LONGSTRING
+    w.i64(mod_utf8.len() as i64);
+    for &b in mod_utf8 {
+        w.u8(b);
+    }
+    // TC_BLOCKDATALONG
+    w.u8(0x7A);
+    w.i32(3);
+    w.u8(1);
+    w.u8(2);
+    w.u8(3);
+    // Two objects sharing one TC_CLASSDESC via TC_REFERENCE
+    w.u8(0x73); // obj 1
+    w.tc_classdesc("Pair", 0x02, &[(b'I', "v", None)]); // handle 1 (after longstring handle 0)
+    w.i32(10);
+    w.u8(0x73); // obj 2
+    w.tc_reference(1); // classdesc back-reference!
+    w.i32(20);
+
+    let stream = JavaStream::parse(&w.finish()).unwrap();
+    assert_eq!(stream.as_str(&stream.items[0]), Some("A\0\u{1F3B5}"));
+    assert_eq!(stream.items[1], JavaValue::BlockData(vec![1, 2, 3]));
+    let pairs = stream.top_level_objects("Pair");
+    assert_eq!(pairs.len(), 2);
+    assert_eq!(stream.field(pairs[0], "v").and_then(|v| stream.as_i64(v)), Some(10));
+    assert_eq!(stream.field(pairs[1], "v").and_then(|v| stream.as_i64(v)), Some(20));
+
+    // L4: Protocol-1 SC_EXTERNALIZABLE (0x04 without SC_BLOCK_DATA 0x08) must return Err.
+    let mut w2 = JavaWriter::new();
+    w2.u8(0x73);
+    w2.tc_classdesc("Proto1Ext", 0x04, &[]);
+    assert!(JavaStream::parse(&w2.finish()).is_err());
+}
+
+#[test]
 #[ignore = "local real-data smoke test against rs225_2.mdat"]
 fn local_rs225_2_mdat_parses_cleanly() {
     let path = r"C:\Users\andro\OneDrive\Documents\CalibratedMicophoneiMM6\Oct26rs225\rs225_2.mdat";
