@@ -23,11 +23,22 @@ pub struct RoomfirConfig {
 
 impl RoomfirConfig {
     /// Load configuration from a TOML file on disk and validate all parameters.
+    /// Relative `target.custom_curve_path` values are resolved against the config file's directory (IO13).
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path)
             .map_err(|e| format!("failed to read config '{}': {e}", path.display()))?;
-        Self::from_toml_str(&text)
-            .map_err(|e| format!("invalid config '{}': {e}", path.display()))
+        let mut cfg = Self::from_toml_str(&text)
+            .map_err(|e| format!("invalid config '{}': {e}", path.display()))?;
+        if let Some(ref rel) = cfg.target.custom_curve_path {
+            let p = Path::new(rel);
+            if p.is_relative()
+                && let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                cfg.target.custom_curve_path = Some(parent.join(p).to_string_lossy().into_owned());
+            }
+        }
+        Ok(cfg)
     }
 
     /// Parse configuration from a TOML string and validate all parameters.
@@ -69,9 +80,12 @@ impl RoomfirConfig {
                 self.target.bass_shelf_hz
             ));
         }
-        if !self.target.bass_shelf_width_oct.is_finite() || self.target.bass_shelf_width_oct <= 0.0 {
+        if !self.target.bass_shelf_width_oct.is_finite()
+            || self.target.bass_shelf_width_oct <= 0.0
+            || self.target.bass_shelf_width_oct > 4.0
+        {
             return Err(format!(
-                "target.bass_shelf_width_oct must be > 0, got {}",
+                "target.bass_shelf_width_oct must be in (0, 4], got {}",
                 self.target.bass_shelf_width_oct
             ));
         }
@@ -150,11 +164,12 @@ impl RoomfirConfig {
         }
         if !self.design.corr_min_hz.is_finite()
             || !self.design.corr_max_hz.is_finite()
-            || self.design.corr_min_hz <= 0.0
+            || self.design.corr_min_hz < 10.0
+            || self.design.corr_max_hz > 40_000.0
             || self.design.corr_max_hz <= self.design.corr_min_hz
         {
             return Err(format!(
-                "invalid correction band [{}, {}] Hz",
+                "invalid correction band [{}, {}] Hz (must lie within [10, 40000] Hz)",
                 self.design.corr_min_hz, self.design.corr_max_hz
             ));
         }

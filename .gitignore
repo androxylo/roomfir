@@ -3,6 +3,6 @@
 Cargo.lock
 *.wav
 *.mdat
-!tests/fixtures/**
+!crates/*/tests/fixtures/**
 .DS_Store
 Thumbs.db

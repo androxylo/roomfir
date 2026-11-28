@@ -16,7 +16,7 @@ use crate::analysis::decay::{DecayAnalysis, DecayConfig, analyze_decay};
 use crate::analysis::fdw::compute_fdw_spectrum;
 use crate::analysis::harmonics::{HarmonicAnalysis, HarmonicConfig, analyze_harmonics};
 use crate::analysis::resonance::{BassAnalysis, ResonanceConfig, analyze_bass};
-use crate::analysis::smoothing::smooth_psychoacoustic;
+use crate::analysis::smoothing::{smooth_fractional_octave, smooth_psychoacoustic};
 use crate::analysis::spatial::{SpatialAverage, spatial_power_average};
 use crate::analysis::{ArrivalInfo, LogFreqGrid, find_direct_arrival, interp_log_freq};
 use crate::config::{RoomfirConfig, TargetAnchorMode};
@@ -33,9 +33,14 @@ use crate::target::{AdaptiveTarget, build_adaptive_target};
 #[derive(Debug, Clone)]
 pub struct ChannelAnalysis {
     pub channel: Channel,
-    pub sample_rate_hz: u32,
+    /// Measurement IR sample rate in Hz (`None` for FR-only `.txt` inputs, IO10).
+    pub sample_rate_hz: Option<u32>,
     pub primary_label: String,
     pub primary_arrival: Option<ArrivalInfo>,
+    /// Unsmoothed per-position magnitude curves (dB) for non-tautological C1/C2 evaluation (RC2/RC5).
+    pub per_position_raw_db: Vec<Vec<f64>>,
+    /// Distinct mic angles (degrees) present in the input set for evidence-step tracking (AN3/RC17).
+    pub mic_angles_deg: Vec<i32>,
     pub spatial: SpatialAverage,
     pub smoothed_mag_db: Vec<f64>,
     pub decay: Option<DecayAnalysis>,
@@ -85,17 +90,19 @@ pub fn inspect_measurement_set(
     let mut left = analyze_channel(Channel::Left, &set.left, &grid, cfg)?;
     let mut right = analyze_channel(Channel::Right, &set.right, &grid, cfg)?;
 
-    // D6 headroom-aware anchoring: in PreferCuts mode, shift both channels down together by
-    // max(0, bass_bump_db) so a flat speaker with a +3 dB bass shelf needs 0 dB bass boost!
-    let headroom_shift_db = match cfg.target.anchor_mode {
-        TargetAnchorMode::PreferCuts => -(cfg.target.bass_bump_db.max(0.0)),
-        TargetAnchorMode::Midband => 0.0,
-    };
+    // IO10: reject mixed L/R IR sample rates instead of silently taking min(L, R).
+    if let (Some(sr_l), Some(sr_r)) = (left.sample_rate_hz, right.sample_rate_hz)
+        && sr_l != sr_r
+    {
+        return Err(format!(
+            "mixed L/R measurement sample rates ({sr_l} Hz vs {sr_r} Hz) are not supported"
+        ));
+    }
 
-    let alignment = compute_lr_alignment(
+    let mut alignment = compute_lr_alignment(
         left.bass.midband_ref_db,
         right.bass.midband_ref_db,
-        headroom_shift_db,
+        0.0,
         &set.left[0],
         left.primary_arrival,
         &set.right[0],
@@ -108,7 +115,7 @@ pub fn inspect_measurement_set(
     left.bass.midband_ref_db = alignment.common_midband_ref_db;
     right.bass.midband_ref_db = alignment.common_midband_ref_db;
 
-    let left_target = build_adaptive_target(
+    let mut left_target = build_adaptive_target(
         &grid.freqs_hz,
         &left.bass,
         left.decay.as_ref(),
@@ -117,7 +124,7 @@ pub fn inspect_measurement_set(
         &cfg.penalties,
         cfg.design.max_boost_db,
     )?;
-    let right_target = build_adaptive_target(
+    let mut right_target = build_adaptive_target(
         &grid.freqs_hz,
         &right.bass,
         right.decay.as_ref(),
@@ -126,6 +133,34 @@ pub fn inspect_measurement_set(
         &cfg.penalties,
         cfg.design.max_boost_db,
     )?;
+
+    // DS1 + AN6: In PreferCuts mode, shift ONLY the in-band target curves down by the actual peak
+    // above common_midband_ref_db (works for both parametric bass shelves AND custom house curves),
+    // leaving global synthesis gain at 0.0 dB so the ultrasonic band stays at EXACT 1.000 unity (C7)!
+    if cfg.target.anchor_mode == TargetAnchorMode::PreferCuts {
+        let mut max_above = 0.0_f64;
+        for (i, &f) in grid.freqs_hz.iter().enumerate() {
+            if f >= cfg.design.corr_min_hz && f <= cfg.design.corr_max_hz {
+                max_above = max_above
+                    .max(left_target.target_db[i] - alignment.common_midband_ref_db)
+                    .max(right_target.target_db[i] - alignment.common_midband_ref_db);
+            }
+        }
+        let shift = -max_above.max(0.0);
+        alignment.headroom_shift_db = shift;
+        for v in &mut left_target.target_db {
+            *v += shift;
+        }
+        for v in &mut left_target.base_curve_db {
+            *v += shift;
+        }
+        for v in &mut right_target.target_db {
+            *v += shift;
+        }
+        for v in &mut right_target.base_curve_db {
+            *v += shift;
+        }
+    }
 
     Ok(InspectionResult {
         grid,
@@ -145,7 +180,12 @@ pub fn design_stereo_filters(
 ) -> Result<DesignResult, String> {
     let inspection = inspect_measurement_set(set, cfg)?;
     let k_cfg = KirkebyConfig::from(&cfg.design);
-    let meas_sr = inspection.left.sample_rate_hz.min(inspection.right.sample_rate_hz);
+    // For FR-only inputs (no IR sample rate), cap active band to standard audio upper edge (48 kHz Nyquist -> 21.6 kHz).
+    let meas_sr = inspection
+        .left
+        .sample_rate_hz
+        .or(inspection.right.sample_rate_hz)
+        .unwrap_or(48_000);
 
     let left_correction = design_kirkeby_magnitude(
         &inspection.grid.freqs_hz,
@@ -172,7 +212,7 @@ pub fn design_stereo_filters(
         cfg.design.taps,
         inspection.alignment.left_delay_s,
         inspection.alignment.right_delay_s,
-        inspection.alignment.headroom_shift_db,
+        cfg.design.max_boost_db,
     )?;
     let filter_384000 = synthesize_stereo_filter(
         &left_correction,
@@ -182,7 +222,7 @@ pub fn design_stereo_filters(
         cfg.design.taps,
         inspection.alignment.left_delay_s,
         inspection.alignment.right_delay_s,
-        inspection.alignment.headroom_shift_db,
+        cfg.design.max_boost_db,
     )?;
 
     Ok(DesignResult {
@@ -201,30 +241,81 @@ fn analyze_channel(
     cfg: &RoomfirConfig,
 ) -> Result<ChannelAnalysis, String> {
     let fdw_cfg = cfg.fdw_config();
-    let primary = &measurements[0];
-    let sample_rate_hz = primary.sample_rate_hz.unwrap_or(48_000);
 
-    let mut pos_curves: Vec<Vec<f64>> = Vec::with_capacity(measurements.len());
+    // AN3: track distinct mic angles and never blindly pool 0-deg vs 90-deg mic-angle sweeps into
+    // spatial spread (which would misread mic-angle differences as room nulls).
+    let mut mic_angles_deg: Vec<i32> = measurements
+        .iter()
+        .filter_map(|m| m.mic_angle_deg.map(|a| a.round() as i32))
+        .collect();
+    mic_angles_deg.sort_unstable();
+    mic_angles_deg.dedup();
+
+    let target_angle: Option<i32> = if mic_angles_deg.contains(&0) {
+        Some(0)
+    } else {
+        measurements[0].mic_angle_deg.map(|a| a.round() as i32)
+    };
+    let active_measurements: Vec<&Measurement> = if mic_angles_deg.len() > 1 {
+        measurements
+            .iter()
+            .filter(|m| m.mic_angle_deg.map(|a| a.round() as i32) == target_angle)
+            .collect()
+    } else {
+        measurements.iter().collect()
+    };
+
+    let primary = active_measurements[0];
+    let mut channel_ir_sr: Option<u32> = None;
+
+    let mut pos_raw_curves: Vec<Vec<f64>> = Vec::with_capacity(active_measurements.len());
+    let mut pos_smooth6_curves: Vec<Vec<f64>> = Vec::with_capacity(active_measurements.len());
     let mut primary_arrival = None;
     let mut primary_decay = None;
     let mut primary_egd = None;
+    let mut primary_distortion = None;
 
-    for (idx, m) in measurements.iter().enumerate() {
+    for m in &active_measurements {
+        if primary_distortion.is_none() && m.distortion.is_some() {
+            primary_distortion = m.distortion.as_ref();
+        }
         if let Some(ir) = m.ir.as_deref() {
             let sr = m.sample_rate_hz.ok_or_else(|| {
                 format!("measurement '{}' has IR but no sample_rate_hz", m.label)
             })?;
+            if let Some(prev_sr) = channel_ir_sr {
+                if prev_sr != sr {
+                    return Err(format!(
+                        "mixed IR sample rates within {:?} channel ({prev_sr} Hz vs {sr} Hz in '{}')",
+                        channel, m.label
+                    ));
+                }
+            } else {
+                channel_ir_sr = Some(sr);
+            }
             let arr = find_direct_arrival(ir, m.ir_peak_index)?;
-            let fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, grid, &fdw_cfg)?;
-            pos_curves.push(fdw.mag_db);
+            let mut fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, grid, &fdw_cfg)?;
+            // IO1 / AN2: apply external microphone calibration to the IR/FDW spectrum!
+            if let Some(cal) = m.applied_cal.as_ref() {
+                for (mag, &f) in fdw.mag_db.iter_mut().zip(grid.freqs_hz.iter()) {
+                    *mag -= cal.gain_db_at(f);
+                }
+            }
+            let sm6 = smooth_fractional_octave(&grid.freqs_hz, &fdw.mag_db, 1.0 / 6.0)?;
+            pos_raw_curves.push(fdw.mag_db);
+            pos_smooth6_curves.push(sm6);
 
-            if idx == 0 {
+            // DS4: take arrival, decay, and EGD from the first measurement that carries an IR.
+            if primary_arrival.is_none() {
                 primary_arrival = Some(arr);
                 primary_decay = analyze_decay(ir, sr, arr.peak_index, grid, &DecayConfig::default()).ok();
                 primary_egd = Some(compute_excess_group_delay_cycles(ir, sr, arr.peak_index, grid)?);
             }
         } else if let Some(fr) = m.fr.as_ref() {
-            pos_curves.push(interp_log_freq(&fr.freqs_hz, &fr.spl_db, &grid.freqs_hz));
+            let raw = interp_log_freq(&fr.freqs_hz, &fr.spl_db, &grid.freqs_hz);
+            let sm6 = smooth_fractional_octave(&grid.freqs_hz, &raw, 1.0 / 6.0)?;
+            pos_raw_curves.push(raw);
+            pos_smooth6_curves.push(sm6);
         } else {
             return Err(format!(
                 "measurement '{}' contains neither an impulse response nor a frequency response",
@@ -233,8 +324,16 @@ fn analyze_channel(
         }
     }
 
-    let curve_refs: Vec<&[f64]> = pos_curves.iter().map(Vec::as_slice).collect();
-    let spatial = spatial_power_average(&grid.freqs_hz, &curve_refs, cfg.design.spatial_null_spread_db)?;
+    let raw_refs: Vec<&[f64]> = pos_raw_curves.iter().map(Vec::as_slice).collect();
+    let sm6_refs: Vec<&[f64]> = pos_smooth6_curves.iter().map(Vec::as_slice).collect();
+    // Power average raw curves for full modal resolution, but compute spatial spread & C4
+    // position-dependent mask on 1/6-oct smoothed curves so raw HF comb ripple doesn't false-flag (AN3).
+    let mut spatial = spatial_power_average(&grid.freqs_hz, &raw_refs, cfg.design.spatial_null_spread_db)?;
+    let spatial_sm6 = spatial_power_average(&grid.freqs_hz, &sm6_refs, cfg.design.spatial_null_spread_db)?;
+    spatial.spread_db = spatial_sm6.spread_db;
+    spatial.std_db = spatial_sm6.std_db;
+    spatial.position_dependent_mask = spatial_sm6.position_dependent_mask;
+
     let smoothed_mag_db = smooth_psychoacoustic(&grid.freqs_hz, &spatial.power_avg_db)?;
     let bass = analyze_bass(
         &grid.freqs_hz,
@@ -242,9 +341,7 @@ fn analyze_channel(
         primary_decay.as_ref(),
         &ResonanceConfig::default(),
     )?;
-    let harmonics = primary
-        .distortion
-        .as_ref()
+    let harmonics = primary_distortion
         .map(|d| analyze_harmonics(d, grid, &HarmonicConfig::default()))
         .transpose()?;
     let null_guard = build_null_guard(
@@ -257,9 +354,11 @@ fn analyze_channel(
 
     Ok(ChannelAnalysis {
         channel,
-        sample_rate_hz,
+        sample_rate_hz: channel_ir_sr,
         primary_label: primary.label.clone(),
         primary_arrival,
+        per_position_raw_db: pos_raw_curves,
+        mic_angles_deg,
         spatial,
         smoothed_mag_db,
         decay: primary_decay,

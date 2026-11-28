@@ -13,7 +13,9 @@ use roomfir_core::design::align::DelaySource;
 use roomfir_core::design::{ChannelAnalysis, design_stereo_filters, inspect_measurement_set};
 use roomfir_core::io::load_input_paths;
 use roomfir_core::report::peak_expansion::PeakExpansionTable;
-use roomfir_core::report::rew_export::{RoomProfileManifest, export_room_profile};
+use roomfir_core::report::rew_export::{
+    ExportOptions, RoomProfileManifest, export_room_profile_with_options,
+};
 use roomfir_core::report::{WavVerificationReport, verify_filter_wav};
 use serde::Serialize;
 
@@ -33,7 +35,7 @@ pub struct InspectOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct ChannelInspectSummary {
     pub primary_label: String,
-    pub sample_rate_hz: u32,
+    pub sample_rate_hz: Option<u32>,
     pub position_count: usize,
     pub midband_ref_db: f64,
     pub lf_rolloff_hz: f64,
@@ -48,6 +50,7 @@ pub struct ChannelInspectSummary {
 /// JSON-serializable summary emitted by `roomfir design --json`.
 #[derive(Debug, Clone, Serialize)]
 pub struct DesignOutput {
+    pub published: bool,
     pub profile_dir: String,
     pub profile_yaml: String,
     pub wav_352800: String,
@@ -74,6 +77,10 @@ pub struct DesignArgs {
     pub bass_bump_db: Option<f64>,
     pub anchor_mode: Option<TargetAnchorMode>,
     pub override_lr_delay_us: Option<f64>,
+    /// Publish live files even when C1–C7 criteria fail (RC9).
+    pub allow_fail: bool,
+    /// Refuse to overwrite non-roomfir files in `out_dir` (RC10, enabled in MCP).
+    pub guard_existing_dir: bool,
 }
 
 pub fn load_or_default_config(config_path: Option<&Path>) -> Result<RoomfirConfig, String> {
@@ -128,10 +135,14 @@ pub fn format_inspect_human(out: &InspectOutput) -> String {
         out.delay_source, out.left_delay_us, out.right_delay_us
     );
     for (name, ch) in [("Left", &out.left), ("Right", &out.right)] {
+        let sr_str = ch
+            .sample_rate_hz
+            .map(|r| format!("{r} Hz"))
+            .unwrap_or_else(|| "FR-only".to_string());
         let _ = writeln!(
             s,
-            "  {name} ('{}', {} Hz, {} pos):",
-            ch.primary_label, ch.sample_rate_hz, ch.position_count
+            "  {name} ('{}', {}, {} pos):",
+            ch.primary_label, sr_str, ch.position_count
         );
         let _ = writeln!(s, "    LF -6 dB rolloff:   {:.1} Hz", ch.lf_rolloff_hz);
         if let Some(f) = ch.primary_bass_resonance_hz {
@@ -184,16 +195,22 @@ pub fn run_design(args: &DesignArgs) -> Result<DesignOutput, String> {
         .map(|p| p.display().to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    let (manifest, peak_expansion, paths) = export_room_profile(
+    let (manifest, peak_expansion, paths, published) = export_room_profile_with_options(
         &args.out_dir,
         &source_label,
         &design,
         &cfg,
         args.wav_format,
+        ExportOptions {
+            allow_fail: args.allow_fail,
+            guard_existing_dir: args.guard_existing_dir,
+        },
     )?;
 
+    let abs_dir = fs::canonicalize(&paths.dir).unwrap_or_else(|_| paths.dir.clone());
     Ok(DesignOutput {
-        profile_dir: paths.dir.display().to_string(),
+        published,
+        profile_dir: abs_dir.display().to_string(),
         profile_yaml: paths.profile_yaml.display().to_string(),
         wav_352800: paths.wav_352800.display().to_string(),
         wav_384000: paths.wav_384000.display().to_string(),
@@ -207,7 +224,15 @@ pub fn run_design(args: &DesignArgs) -> Result<DesignOutput, String> {
 
 pub fn format_design_human(out: &DesignOutput) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "roomfir design complete -> {}", out.profile_dir);
+    if out.published {
+        let _ = writeln!(s, "roomfir design published -> {}", out.profile_dir);
+    } else {
+        let _ = writeln!(
+            s,
+            "roomfir design NOT published (criteria failed; pass --allow-fail to publish anyway) -> {}",
+            out.profile_dir
+        );
+    }
     let _ = writeln!(
         s,
         "  352,800 Hz WAV: {} (G_c={:.2} dB, L1={:.2} dB, ultra_dev={:.4} dB)",
@@ -248,10 +273,16 @@ pub fn run_verify(wav_path: &Path) -> Result<WavVerificationReport, String> {
 }
 
 pub fn format_verify_human(v: &WavVerificationReport) -> String {
+    let profile_str = match v.profile_parity_ok {
+        Some(true) => "OK",
+        Some(false) => "MISMATCH",
+        None => "none",
+    };
     format!(
-        "roomfir verify: {}\n  rate: {} Hz | taps: {} (active: {})\n  G_c: {:.3} dB (ap-dsp parity err: {:.2e} dB) | L1: {:.2} dB\n  worst 1/3-oct peak expansion: {:+.2} dB\n  UPOLS streaming: {} | hash: {}\n",
+        "roomfir verify: {}\n  rate: {} Hz (8fS: {}) | taps: {} (active: {})\n  G_c: {:.3} dB (ap-dsp parity err: {:.2e} dB) | L1: {:.2} dB\n  worst 1/3-oct peak expansion: {:+.2} dB\n  UPOLS streaming: {} (max err: {:.2e}) | profile parity: {} | hash: {}\n",
         v.path,
         v.sample_rate_hz,
+        if v.rate_supported_8fs { "OK" } else { "UNSUPPORTED" },
         v.taps,
         v.active_taps,
         v.max_boost_db,
@@ -259,13 +290,21 @@ pub fn format_verify_human(v: &WavVerificationReport) -> String {
         v.l1_norm_db,
         v.peak_expansion_worst_db,
         if v.upols_impulse_ok { "OK" } else { "FAIL" },
+        v.upols_max_err,
+        profile_str,
         v.content_hash
     )
 }
 
-pub fn run_config_init(out_path: Option<&Path>) -> Result<String, String> {
+pub fn run_config_init(out_path: Option<&Path>, force: bool) -> Result<String, String> {
     let toml_text = RoomfirConfig::default().to_toml_string()?;
     if let Some(p) = out_path {
+        if p.exists() && !force {
+            return Err(format!(
+                "refusing to overwrite existing config '{}' (pass --force to overwrite)",
+                p.display()
+            ));
+        }
         fs::write(p, &toml_text)
             .map_err(|e| format!("failed to write config '{}': {e}", p.display()))?;
     }

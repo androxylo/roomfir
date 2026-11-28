@@ -3,6 +3,7 @@
 
 //! Bass resonance detection and natural low-frequency `-6 dB` rolloff estimation (C3 + anti-boom).
 
+use crate::analysis::db_to_power;
 use crate::analysis::decay::{DecayAnalysis, local_log_median};
 use crate::analysis::smoothing::smooth_fractional_octave;
 
@@ -99,11 +100,14 @@ pub fn analyze_bass(
 
     let n = freqs_hz.len();
     let mut prominence = vec![0.0_f64; n];
+    // Linear excess power above local baseline for unbiased half-power (-3 dB) Q estimation (AN4/D9).
+    let mut excess_lin = vec![0.0_f64; n];
     for i in 0..n {
         // Also compare against midband_ref_db so a genuine broadband bass peak isn't hidden by its own median.
         let above_local = fine_smooth[i] - baseline[i];
         let above_mid = fine_smooth[i] - midband_ref_db;
         prominence[i] = above_local.max(above_mid * 0.85).max(0.0);
+        excess_lin[i] = (db_to_power(fine_smooth[i]) - db_to_power(baseline[i])).max(0.0);
     }
 
     let mut candidates = Vec::new();
@@ -126,33 +130,40 @@ pub fn analyze_bass(
                 .and_then(|d| d.excess_db.get(i).copied())
                 .unwrap_or(0.0);
 
-            // Interpolated -3 dB crossings relative to peak prominence for accurate Q estimation (D9).
-            let target_3db = prominence[i] - 3.0;
-            let mut l = i;
-            while l > 0 && prominence[l] > target_3db && (f / freqs_hz[l]).log2() < 0.75 {
-                l -= 1;
-            }
-            let f_lo = if l < i && prominence[l] <= target_3db && prominence[l + 1] > target_3db {
-                let frac = ((target_3db - prominence[l]) / (prominence[l + 1] - prominence[l]))
-                    .clamp(0.0, 1.0);
-                freqs_hz[l] * (freqs_hz[l + 1] / freqs_hz[l]).powf(frac)
-            } else {
-                freqs_hz[l]
-            };
+            // Half-power crossings measured on linear excess above local baseline (unbiased Q, AN4/D9).
+            let peak_ex = excess_lin[i];
+            let (f_lo, f_hi) = if peak_ex > 0.0 {
+                let half_ex = 0.5 * peak_ex;
+                let mut l = i;
+                while l > 0 && excess_lin[l] > half_ex && (f / freqs_hz[l]).log2() < 0.75 {
+                    l -= 1;
+                }
+                let f_lo = if l < i && excess_lin[l] <= half_ex && excess_lin[l + 1] > half_ex {
+                    let frac = ((half_ex - excess_lin[l]) / (excess_lin[l + 1] - excess_lin[l]))
+                        .clamp(0.0, 1.0);
+                    freqs_hz[l] * (freqs_hz[l + 1] / freqs_hz[l]).powf(frac)
+                } else {
+                    freqs_hz[l]
+                };
 
-            let mut r = i;
-            while r + 1 < n && prominence[r] > target_3db && (freqs_hz[r] / f).log2() < 0.75 {
-                r += 1;
-            }
-            let f_hi = if r > i && prominence[r] <= target_3db && prominence[r - 1] > target_3db {
-                let frac = ((prominence[r - 1] - target_3db)
-                    / (prominence[r - 1] - prominence[r]))
-                    .clamp(0.0, 1.0);
-                freqs_hz[r - 1] * (freqs_hz[r] / freqs_hz[r - 1]).powf(frac)
+                let mut r = i;
+                while r + 1 < n && excess_lin[r] > half_ex && (freqs_hz[r] / f).log2() < 0.75 {
+                    r += 1;
+                }
+                let f_hi = if r > i && excess_lin[r] <= half_ex && excess_lin[r - 1] > half_ex {
+                    let frac = ((excess_lin[r - 1] - half_ex)
+                        / (excess_lin[r - 1] - excess_lin[r]))
+                        .clamp(0.0, 1.0);
+                    freqs_hz[r - 1] * (freqs_hz[r] / freqs_hz[r - 1]).powf(frac)
+                } else {
+                    freqs_hz[r]
+                }
+                .max(f_lo * 1.01);
+                (f_lo, f_hi)
             } else {
-                freqs_hz[r]
-            }
-            .max(f_lo * 1.01);
+                // Fallback when peak rises only above midband_ref (not local baseline).
+                (f * 2.0_f64.powf(-0.25), f * 2.0_f64.powf(0.25))
+            };
 
             let bandwidth_oct = (f_hi / f_lo).log2().max(1.0 / 32.0);
             let q_factor = (f / (f_hi - f_lo)).clamp(0.5, 30.0);

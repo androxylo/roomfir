@@ -31,11 +31,11 @@ cargo run --release -- verify ./filters/ir_384000.f64.wav
 cargo run --release -- config-init --out roomfir.toml
 ```
 
-All commands accept `--json` for machine-readable headless output.
+`inspect`, `design`, and `verify` accept `--json` for machine-readable headless output. `design` stages and validates C1–C7 before atomically replacing live files (exiting with code `3` without overwriting live filters on criteria failure unless `--allow-fail` is passed); `--out` defaults to `./filters` in the current working directory.
 
 ### Pairing with `audiophile_player`
 
-Because `roomfir design` always writes the latest filters to the same filenames (`ir_352800.f64.wav` and `ir_384000.f64.wav`) in `--out` (default `./filters`), point `%APPDATA%\audiophile-player\config.toml` at your `roomfir\filters` folder once and every rebuild is picked up automatically:
+Because `roomfir design` writes the latest `f64` filters atomically to the same filenames (`ir_352800.f64.wav` and `ir_384000.f64.wav`) in `--out` (run from your `roomfir` directory or pass `--out c:\Users\andro\work\roomfir\filters`), point `%APPDATA%\audiophile-player\config.toml` at your `roomfir\filters` folder once and every passing rebuild is picked up automatically:
 
 ```toml
 [convolution]

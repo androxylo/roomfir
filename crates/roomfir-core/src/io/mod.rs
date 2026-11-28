@@ -117,6 +117,8 @@ pub struct Measurement {
     pub timing_offset_s: f64,
     pub uses_embedded_cal: bool,
     pub cal_state: CalibrationState,
+    /// External microphone calibration applied to this measurement (used on IR/FDW path too, IO1/AN2).
+    pub applied_cal: Option<MicCalibration>,
     pub spl_offset_db: f64,
     pub output_name: Option<String>,
     pub input_source_name: Option<String>,
@@ -131,11 +133,11 @@ pub struct Measurement {
 }
 
 impl Measurement {
-    /// Apply an external [`MicCalibration`] curve to this measurement's frequency response,
-    /// strictly enforcing the double-calibration guard (M3).
+    /// Apply an external [`MicCalibration`] curve to this measurement (both `fr` if present and
+    /// stored for the IR/FDW analysis path, IO1/AN2), strictly enforcing the double-calibration guard (M3).
     ///
     /// Returns `Ok(true)` if calibration was applied, `Ok(false)` if skipped because calibration
-    /// is already embedded/applied or unknown (unless `force == true` on `Unknown`).
+    /// is already embedded/applied or unknown (unless `force == true`).
     /// Never applies calibration a second time once `CalibrationState::ExternalApplied` is set.
     pub fn apply_calibration(
         &mut self,
@@ -149,13 +151,16 @@ impl Measurement {
             CalibrationState::Uncalibrated
             | CalibrationState::Embedded
             | CalibrationState::Unknown => {
-                let Some(fr) = self.fr.as_mut() else {
+                if self.fr.is_none() && self.ir.is_none() {
                     return Err(format!(
-                        "cannot apply FR calibration to measurement '{}' without frequency response",
+                        "cannot apply mic calibration to measurement '{}' without IR or FR data",
                         self.label
                     ));
-                };
-                cal.apply_to_fr_raw(fr);
+                }
+                if let Some(fr) = self.fr.as_mut() {
+                    cal.apply_to_fr_raw(fr);
+                }
+                self.applied_cal = Some(cal.clone());
                 self.cal_state = CalibrationState::ExternalApplied;
                 Ok(true)
             }
@@ -224,15 +229,24 @@ pub fn load_input_paths(
 
     if let Some(cp) = cal_path {
         let cal = MicCalibration::load(cp)?;
+        let mut applied_count = 0usize;
         for m in set
             .left
             .iter_mut()
             .chain(set.right.iter_mut())
             .chain(set.unassigned.iter_mut())
         {
-            if m.fr.is_some() {
-                let _ = m.apply_calibration(&cal, force_cal)?;
+            if m.apply_calibration(&cal, force_cal)? {
+                applied_count += 1;
             }
+        }
+        if applied_count == 0 {
+            return Err(format!(
+                "external mic calibration '{}' was not applied to any measurement because their \
+                 calibration state is Embedded or Unknown (omit --cal, or pass --force-cal if \
+                 you are sure these measurements are uncalibrated)",
+                cp.display()
+            ));
         }
     }
 
@@ -279,13 +293,13 @@ fn classify_label(label: &str) -> Option<Channel> {
 }
 
 /// Parse a numeric table of 2 or 3 columns (`freq, value[, phase]`), safely distinguishing
-/// European comma-decimals (`20,5\t85,3`) from CSV comma delimiters (`20.5,85.3`) (M4).
+/// European comma-decimals (`20,5\t85,3`) from CSV comma delimiters (`20.5,85.3` or `100, 85.31`) (M4/IO4).
 pub(crate) fn parse_numeric_columns(
     text: &str,
     source_name: &str,
 ) -> Result<Vec<(f64, f64, Option<f64>)>, String> {
     // Detect per-file whether commas are decimal separators (whitespace/tab/semicolon-separated
-    // lines where tokens contain digits-comma-digits like `20,5`).
+    // tokens with digits on BOTH sides of the comma like `20,5`, never trailing commas like `100,`).
     let mut decimal_comma_votes = 0usize;
     let mut csv_comma_votes = 0usize;
     for raw_line in text.lines() {
@@ -299,7 +313,9 @@ pub(crate) fn parse_numeric_columns(
             continue;
         }
         let ws_parts: Vec<&str> = line.split_whitespace().collect();
-        if ws_parts.len() >= 2 && ws_parts.iter().any(|p| looks_like_decimal_comma(p)) {
+        if ws_parts.iter().any(|p| p.ends_with(',') || p.starts_with(',')) {
+            csv_comma_votes += 1;
+        } else if ws_parts.len() >= 2 && ws_parts.iter().any(|p| looks_like_decimal_comma(p)) {
             decimal_comma_votes += 1;
         } else if line.contains(';') && line.split(';').any(|p| looks_like_decimal_comma(p.trim()))
         {
@@ -311,7 +327,7 @@ pub(crate) fn parse_numeric_columns(
     let use_decimal_comma = decimal_comma_votes > csv_comma_votes;
 
     let mut rows: Vec<(f64, f64, Option<f64>)> = Vec::new();
-    for raw_line in text.lines() {
+    for (line_idx, raw_line) in text.lines().enumerate() {
         let line = raw_line.trim();
         if line.is_empty()
             || line.starts_with('*')
@@ -337,16 +353,34 @@ pub(crate) fn parse_numeric_columns(
         if tokens.len() < 2 {
             continue;
         }
-        let Ok(freq) = tokens[0].parse::<f64>() else {
-            // Skip non-numeric text headers (e.g. "Freq(Hz) SPL(dB)").
-            continue;
+        let starts_numeric = tokens[0]
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-'));
+        let freq = match tokens[0].parse::<f64>() {
+            Ok(v) if v.is_finite() && v > 0.0 => v,
+            _ if !starts_numeric => {
+                // Skip non-numeric text headers (e.g. "Freq(Hz) SPL(dB)").
+                continue;
+            }
+            _ => {
+                return Err(format!(
+                    "invalid frequency '{}' on line {} of '{source_name}'",
+                    tokens[0],
+                    line_idx + 1
+                ));
+            }
         };
-        let Ok(val) = tokens[1].parse::<f64>() else {
-            continue;
+        let val = match tokens[1].parse::<f64>() {
+            Ok(v) if v.is_finite() => v,
+            _ => {
+                return Err(format!(
+                    "invalid second column '{}' on line {} of '{source_name}'",
+                    tokens[1],
+                    line_idx + 1
+                ));
+            }
         };
-        if !freq.is_finite() || freq <= 0.0 || !val.is_finite() {
-            continue;
-        }
         if tokens.len() > 3 {
             return Err(format!(
                 "unexpected extra columns ({} tokens) in numeric row of '{source_name}': '{line}'",
@@ -377,9 +411,18 @@ pub(crate) fn parse_numeric_columns(
 }
 
 fn looks_like_decimal_comma(tok: &str) -> bool {
-    let bytes = tok.as_bytes();
-    let comma_count = bytes.iter().filter(|&&b| b == b',').count();
-    if comma_count != 1 || tok.contains('.') {
+    if tok.contains('.') {
+        return false;
+    }
+    let Some((left, right)) = tok.split_once(',') else {
+        return false;
+    };
+    if right.contains(',') || left.is_empty() || right.is_empty() {
+        return false;
+    }
+    if !left.as_bytes().last().is_some_and(u8::is_ascii_digit)
+        || !right.as_bytes().first().is_some_and(u8::is_ascii_digit)
+    {
         return false;
     }
     let replaced = tok.replace(',', ".");

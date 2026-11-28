@@ -12,6 +12,7 @@ use roomfir_core::analysis::argmax_abs;
 use roomfir_core::config::{RoomfirConfig, TargetAnchorMode};
 use roomfir_core::design::align::DelaySource;
 use roomfir_core::design::design_stereo_filters;
+use roomfir_core::io::cal::MicCalibration;
 use roomfir_core::io::mdat::load_mdat;
 use roomfir_core::io::{CalibrationState, Channel, Measurement, MeasurementSet};
 
@@ -61,6 +62,7 @@ fn make_meas(
         timing_offset_s: 0.0,
         uses_embedded_cal: true,
         cal_state: CalibrationState::Embedded,
+        applied_cal: None,
         spl_offset_db: 75.0,
         output_name: None,
         input_source_name: None,
@@ -89,13 +91,16 @@ fn review1_d6_prefer_cuts_prevents_broadband_bass_boost_on_flat_speakers() {
     cfg.target.bass_bump_db = 3.0;
 
     let res = design_stereo_filters(&set, &cfg).unwrap();
-    // D6: realized G_c on flat speakers with +3 dB bass shelf must stay near 0 dB (zero bass boost!).
+    // D6 + DS1: realized G_c on flat speakers with +3 dB bass shelf stays near 0 dB AND
+    // ultrasonic band sits strictly at 0.000 dB unity (NOT -3 dB global attenuation)!
+    assert_eq!(res.filter_384000.ultrasonic_ref_db, 0.0);
+    assert_eq!(res.filter_352800.ultrasonic_ref_db, 0.0);
     assert!(
-        res.filter_384000.realized_gains.max_boost_db < 0.25,
-        "D6: expected near-zero realized boost in PreferCuts mode, got {:.3} dB",
+        res.filter_384000.realized_gains.max_boost_db < 0.50,
+        "D6: expected near-zero realized boost in PreferCuts mode (vs +3 dB shelf), got {:.3} dB",
         res.filter_384000.realized_gains.max_boost_db
     );
-    // Ultrasonic band must be flat to < 0.05 dB (C7) and truncation error <= -120 dB.
+    // Ultrasonic band must be flat to < 0.05 dB vs 0.0 dB unity (C7 / DS1).
     assert!(
         res.filter_384000.ultrasonic_max_dev_db < 0.05,
         "C7 ultrasonic dev={:.4} dB",
@@ -106,10 +111,26 @@ fn review1_d6_prefer_cuts_prevents_broadband_bass_boost_on_flat_speakers() {
         "C7 352.8k ultrasonic dev={:.4} dB",
         res.filter_352800.ultrasonic_max_dev_db
     );
-    // At 32,768 taps (85 ms @ 384 kHz = 1.7 cycles of 20 Hz), truncation energy is ~-79 dB
-    // (full 2^19-tap production filters reach <= -120 dB).
+
+    // IO1 / AN2: External mic calibration MUST affect IR-only measurements (not be silently ignored)!
+    let cal = MicCalibration::parse("20.0 0.0\n2000.0 0.0\n10000.0 4.0\n20000.0 4.0\n", "hf.txt")
+        .unwrap();
+    let mut set_cal = set.clone();
+    for m in set_cal.left.iter_mut().chain(set_cal.right.iter_mut()) {
+        assert!(m.apply_calibration(&cal, true).unwrap());
+    }
+    let res_cal = design_stereo_filters(&set_cal, &cfg).unwrap();
+    let i_10k = res.inspection.grid.nearest_index(10_000.0);
+    let delta_10k = res_cal.left_correction.correction_db[i_10k]
+        - res.left_correction.correction_db[i_10k];
     assert!(
-        res.filter_384000.truncation_error_db <= -70.0,
+        (delta_10k - 4.0).abs() < 0.5,
+        "IO1/AN2: +4 dB mic cal at 10 kHz must shift IR correction by ~+4 dB, got {delta_10k:+.2} dB"
+    );
+    // At 32,768 taps (85 ms @ 384 kHz = 1.7 cycles of 20 Hz), truncation + taper energy is ~-69 dB
+    // (full 2^19-tap production filters reach <= -100 to -120 dB).
+    assert!(
+        res.filter_384000.truncation_error_db <= -65.0,
         "truncation_error_db={:.1}",
         res.filter_384000.truncation_error_db
     );

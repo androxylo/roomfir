@@ -220,6 +220,7 @@ fn mic_calibration_parses_imm6_and_umik_formats_and_interpolates_log_freq() {
         timing_offset_s: 0.0,
         uses_embedded_cal: false,
         cal_state: CalibrationState::Uncalibrated,
+        applied_cal: None,
         spl_offset_db: 0.0,
         output_name: None,
         input_source_name: None,
@@ -288,8 +289,10 @@ fn synthetic_mdat_extracts_lr_ir_fr_harmonics_and_guards() {
     let r = &set.right[0];
     assert!(r.used_timing_ref);
     assert!(!r.uses_embedded_cal);
-    assert_eq!(r.cal_state, CalibrationState::Uncalibrated);
-    assert!(should_apply_external_cal(r, false));
+    // IO5: usesEmbeddedCalData == false maps to Unknown so external cal cannot be silently double-applied.
+    assert_eq!(r.cal_state, CalibrationState::Unknown);
+    assert!(!should_apply_external_cal(r, false));
+    assert!(should_apply_external_cal(r, true));
 
     // M2: missing/zero sampleRate with an IR present must return Err (no silent 48 kHz fallback).
     let mut bad = MockMdatBuilder::new();
@@ -309,6 +312,25 @@ fn review1_m4_comma_decimal_and_unknown_cal_state_on_txt_fallback() {
 
     // Non-increasing frequencies must be rejected.
     assert!(parse_fr_txt("100.0 70.0\n50.0 70.0\n", "unsorted.txt").is_err());
+
+    // IO4: ", "-delimited CSV with integer first row must NOT misclassify as comma-decimal!
+    let csv_3col = "100, 85.31, -45.2\n200.5, 86.10, -30.5\n1000, 87.25, 0.0\n";
+    let fr_csv = parse_fr_txt(csv_3col, "csv3.txt").unwrap();
+    assert_eq!(fr_csv.freqs_hz.len(), 3);
+    assert!((fr_csv.freqs_hz[1] - 200.5).abs() < 1e-9);
+    assert!((fr_csv.spl_db[0] - 85.31).abs() < 1e-9);
+    assert_eq!(fr_csv.phase_deg.as_ref().unwrap().len(), 3);
+
+    // IO12: "* Vertical: none" must NOT be mistaken for a mic calibration header!
+    let mut tmp = PathBuf::from(std::env::temp_dir());
+    tmp.push(format!("R_vertical_note_{}.txt", std::process::id()));
+    fs::write(&tmp, "* Vertical: none\n20.0 70.0\n1000.0 75.0\n").unwrap();
+    let m_vert = load_fr_txt(&tmp, None).unwrap();
+    assert_eq!(m_vert.cal_state, CalibrationState::Unknown);
+    fs::write(&tmp, "* Calibration: none\n20.0 70.0\n1000.0 75.0\n").unwrap();
+    let m_none = load_fr_txt(&tmp, None).unwrap();
+    assert_eq!(m_none.cal_state, CalibrationState::Uncalibrated);
+    let _ = fs::remove_file(&tmp);
 }
 
 #[test]

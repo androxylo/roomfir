@@ -100,6 +100,9 @@ enum Commands {
         /// Explicit L/R delay override in microseconds (>0 delays Left, <0 delays Right).
         #[arg(long)]
         delay_us: Option<f64>,
+        /// Publish filters even if one or more C1-C7 criteria fail (default: refuse to overwrite live filters and exit 3).
+        #[arg(long)]
+        allow_fail: bool,
         /// Emit machine-readable JSON to stdout.
         #[arg(long)]
         json: bool,
@@ -117,6 +120,9 @@ enum Commands {
         /// Optional output path (prints to stdout when omitted).
         #[arg(short, long)]
         out: Option<PathBuf>,
+        /// Overwrite existing config file when --out already exists.
+        #[arg(long)]
+        force: bool,
     },
     /// Run the JSON-RPC 2.0 MCP stdio server so an AI assistant can execute roomfir directly.
     Mcp,
@@ -172,6 +178,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             bass_bump,
             anchor,
             delay_us,
+            allow_fail,
             json,
         } => {
             let wav_format = match format {
@@ -195,6 +202,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 bass_bump_db: bass_bump,
                 anchor_mode,
                 override_lr_delay_us: delay_us,
+                allow_fail,
+                guard_existing_dir: false,
             })?;
             if json {
                 let s = serde_json::to_string_pretty(&res)
@@ -203,7 +212,12 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             } else {
                 print!("{}", format_design_human(&res));
             }
-            Ok(ExitCode::SUCCESS)
+            if res.manifest.criteria.all_passed || allow_fail {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                // Distinct exit code 3 on criteria failure without publishing (RC9).
+                Ok(ExitCode::from(3))
+            }
         }
         Commands::Verify { wav, json } => {
             let rep = run_verify(&wav)?;
@@ -214,14 +228,18 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             } else {
                 print!("{}", format_verify_human(&rep));
             }
-            if rep.upols_impulse_ok && rep.gc_parity_err_db < 1e-6 {
+            if rep.upols_impulse_ok
+                && rep.rate_supported_8fs
+                && rep.gc_parity_err_db < 1e-6
+                && rep.profile_parity_ok != Some(false)
+            {
                 Ok(ExitCode::SUCCESS)
             } else {
                 Ok(ExitCode::FAILURE)
             }
         }
-        Commands::ConfigInit { out } => {
-            let text = run_config_init(out.as_deref())?;
+        Commands::ConfigInit { out, force } => {
+            let text = run_config_init(out.as_deref(), force)?;
             if out.is_none() {
                 print!("{text}");
             } else {

@@ -38,7 +38,9 @@ impl Default for KirkebyConfig {
         Self {
             beta_inband: 1e-4,
             beta_null: 1.0,
-            edge_transition_oct: 0.33,
+            // 0.15-octave smooth raised-cosine edge taper keeps 22.2 Hz - 18.0 kHz at full 1.0 weight
+            // while still transitioning smoothly to exact 0.0 dB unity at 20 Hz and 20 kHz (C7/RC13).
+            edge_transition_oct: 0.15,
             max_boost_db: 6.0,
             max_cut_db: 20.0,
             corr_min_hz: 20.0,
@@ -108,10 +110,13 @@ pub fn design_kirkeby_magnitude(
         return Err("meas_sample_rate_hz must be > 0".to_string());
     }
 
-    // Never attempt active correction past 90% of measurement Nyquist so we transition cleanly to unity (C7).
+    // Clamp effective correction edges strictly inside the log grid and <= 0.45 * meas_fs so the
+    // raised-cosine band window always tapers smoothly to exact 0.0 dB at grid ends (C7 / DS5).
+    let grid_min = freqs_hz[0];
+    let grid_max = freqs_hz[n - 1];
     let meas_edge_hz = 0.45 * f64::from(meas_sample_rate_hz);
-    let eff_high_hz = cfg.corr_max_hz.min(meas_edge_hz);
-    let eff_low_hz = cfg.corr_min_hz.min(eff_high_hz * 0.5).max(1.0);
+    let eff_high_hz = cfg.corr_max_hz.min(meas_edge_hz).min(grid_max);
+    let eff_low_hz = cfg.corr_min_hz.max(grid_min).min(eff_high_hz * 0.5).max(1.0);
     let trans_oct = cfg.edge_transition_oct.max(0.05);
 
     let ref_db = target.midband_ref_db;

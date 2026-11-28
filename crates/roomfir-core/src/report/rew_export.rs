@@ -8,19 +8,24 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use ap_dsp::convolution::{WavOutputFormat, write_stereo_wav};
+use ap_dsp::convolution::{WavOutputFormat, measure_stereo_ir_gains, write_stereo_wav};
 use realfft::RealFftPlanner;
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::analysis::{LogFreqGrid, mag_to_db};
 use crate::config::RoomfirConfig;
 use crate::design::DesignResult;
+use crate::design::align::DelaySource;
 use crate::design::synthesize::SynthesizedStereoFilter;
-use crate::report::criteria::{CriteriaReport, evaluate_criteria};
+use crate::report::criteria::{CriteriaReport, evaluate_criteria, realized_response_db_on_grid};
 use crate::report::peak_expansion::{
     PeakExpansionTable, compute_peak_expansion, format_peak_expansion_csv,
 };
+
+static STAGING_NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// Schema identifier for the suite room-profile manifest (ULTIMATE §2).
 pub const ROOM_PROFILE_SCHEMA: &str = "ap.room_profile/1";
@@ -106,8 +111,26 @@ pub fn stereo_ir_fingerprint(sample_rate_hz: u32, left: &[f64], right: &[f64]) -
     format!("fnv1a128:{h:032x}")
 }
 
-/// Export a complete versioned `ap.room_profile/1` directory (WAVs, `profile.yaml`, `curve.csv`,
-/// `peak_expansion.csv`, `report.md`, and REW-importable `.txt` overlays).
+/// Options controlling safe atomic profile publishing (RC1 / RC8 / RC9 / RC10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExportOptions {
+    /// When `false` (default), refuse to publish staged files over `out_dir` if `criteria.all_passed == false`.
+    pub allow_fail: bool,
+    /// When `true`, refuse to overwrite an existing `profile.yaml` or `report.md` that does not
+    /// belong to a `roomfir` profile (`schema: ap.room_profile/1`) (RC10).
+    pub guard_existing_dir: bool,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            allow_fail: true,
+            guard_existing_dir: false,
+        }
+    }
+}
+
+/// Export a complete versioned `ap.room_profile/1` directory atomically (stage -> verify -> atomic rename).
 pub fn export_room_profile(
     out_dir: &Path,
     input_source: &str,
@@ -115,11 +138,69 @@ pub fn export_room_profile(
     cfg: &RoomfirConfig,
     wav_format: WavOutputFormat,
 ) -> Result<(RoomProfileManifest, PeakExpansionTable, ExportedProfilePaths), String> {
-    fs::create_dir_all(out_dir)
-        .map_err(|e| format!("failed to create profile dir '{}': {e}", out_dir.display()))?;
-    let rew_dir = out_dir.join("rew");
-    fs::create_dir_all(&rew_dir)
-        .map_err(|e| format!("failed to create rew export dir '{}': {e}", rew_dir.display()))?;
+    let (manifest, peak, paths, _published) = export_room_profile_with_options(
+        out_dir,
+        input_source,
+        design,
+        cfg,
+        wav_format,
+        ExportOptions::default(),
+    )?;
+    Ok((manifest, peak, paths))
+}
+
+/// Export a complete versioned `ap.room_profile/1` directory using atomic staging:
+/// 1. Quantize taps first if `wav_format == Float32` so `content_hash`, `G_c`, criteria, and
+///    `peak_expansion.csv` match the exact on-disk WAV bit-for-bit (RC7).
+/// 2. Evaluate C1–C7 criteria BEFORE touching any live file in `out_dir` (RC1/RC8/RC9).
+/// 3. Write all artifacts into a sibling staging dir, sync WAVs, and atomically rename into `out_dir`
+///    ONLY when `criteria.all_passed || opts.allow_fail` (returns `published: bool`).
+pub fn export_room_profile_with_options(
+    out_dir: &Path,
+    input_source: &str,
+    design: &DesignResult,
+    cfg: &RoomfirConfig,
+    wav_format: WavOutputFormat,
+    opts: ExportOptions,
+) -> Result<(RoomProfileManifest, PeakExpansionTable, ExportedProfilePaths, bool), String> {
+    // RC10: optionally refuse to clobber a directory containing unrelated non-roomfir files.
+    if opts.guard_existing_dir && out_dir.exists() {
+        let existing_yaml = out_dir.join("profile.yaml");
+        if existing_yaml.exists() {
+            let content = fs::read_to_string(&existing_yaml).unwrap_or_default();
+            if !content.contains(ROOM_PROFILE_SCHEMA) {
+                return Err(format!(
+                    "refusing to overwrite '{}' which is not an {} manifest",
+                    existing_yaml.display(),
+                    ROOM_PROFILE_SCHEMA
+                ));
+            }
+        } else if out_dir.join("report.md").exists() {
+            let content = fs::read_to_string(out_dir.join("report.md")).unwrap_or_default();
+            if !content.contains("roomfir Room Profile Report") {
+                return Err(format!(
+                    "refusing to overwrite unrelated '{}' in '{}'",
+                    out_dir.join("report.md").display(),
+                    out_dir.display()
+                ));
+            }
+        }
+    }
+
+    // RC7: quantize taps to exact on-disk precision before computing hash, G_c, criteria, and peak table.
+    let mut effective_design = design.clone();
+    if wav_format == WavOutputFormat::Float32 {
+        quantize_filter_f32(&mut effective_design.filter_352800)?;
+        quantize_filter_f32(&mut effective_design.filter_384000)?;
+    }
+
+    // 1. Evaluate C1-C7 on the exact taps that will hit disk, BEFORE touching live files (RC1/RC8/RC9).
+    let criteria = evaluate_criteria(&effective_design, cfg)?;
+    let peak_table = compute_peak_expansion(
+        &effective_design.filter_384000.left,
+        &effective_design.filter_384000.right,
+        effective_design.filter_384000.sample_rate_hz,
+    )?;
 
     let ext = match wav_format {
         WavOutputFormat::Float64 => "f64.wav",
@@ -127,69 +208,31 @@ pub fn export_room_profile(
     };
     let name_352 = format!("ir_352800.{ext}");
     let name_384 = format!("ir_384000.{ext}");
-    let wav_352800 = out_dir.join(&name_352);
-    let wav_384000 = out_dir.join(&name_384);
 
-    // 1. Write 352.8 kHz and 384 kHz stereo WAVs via ap-dsp.
-    write_stereo_wav(
-        &wav_352800,
-        design.filter_352800.sample_rate_hz,
-        &design.filter_352800.left,
-        &design.filter_352800.right,
-        wav_format,
-    )?;
-    write_stereo_wav(
-        &wav_384000,
-        design.filter_384000.sample_rate_hz,
-        &design.filter_384000.left,
-        &design.filter_384000.right,
-        wav_format,
-    )?;
-
-    // 2. Evaluate C1-C7 on realized FIRs and compute per-band peak expansion.
-    let criteria = evaluate_criteria(design, cfg)?;
-    let peak_table = compute_peak_expansion(
-        &design.filter_384000.left,
-        &design.filter_384000.right,
-        design.filter_384000.sample_rate_hz,
-    )?;
-
-    // 3. Write curve.csv (0 Hz - 192 kHz magnitude & group delay on 384k filter) and peak_expansion.csv.
-    let curve_csv_path = out_dir.join("curve.csv");
-    let curve_csv_str = build_curve_csv(&design.filter_384000)?;
-    fs::write(&curve_csv_path, curve_csv_str)
-        .map_err(|e| format!("failed to write '{}': {e}", curve_csv_path.display()))?;
-
-    let peak_csv_path = out_dir.join("peak_expansion.csv");
-    fs::write(&peak_csv_path, format_peak_expansion_csv(&peak_table))
-        .map_err(|e| format!("failed to write '{}': {e}", peak_csv_path.display()))?;
-
-    // 4. Write REW-importable .txt overlays.
-    let freqs = &design.inspection.grid.freqs_hz;
-    write_rew_fr_txt(&rew_dir.join("L_target.txt"), "Left adaptive target", freqs, &design.inspection.left_target.target_db)?;
-    write_rew_fr_txt(&rew_dir.join("R_target.txt"), "Right adaptive target", freqs, &design.inspection.right_target.target_db)?;
-    write_rew_fr_txt(&rew_dir.join("L_predicted.txt"), "Left predicted response", freqs, &design.left_correction.predicted_db)?;
-    write_rew_fr_txt(&rew_dir.join("R_predicted.txt"), "Right predicted response", freqs, &design.right_correction.predicted_db)?;
-    write_rew_fr_txt(&rew_dir.join("L_correction.txt"), "Left correction curve", freqs, &design.left_correction.correction_db)?;
-    write_rew_fr_txt(&rew_dir.join("R_correction.txt"), "Right correction curve", freqs, &design.right_correction.correction_db)?;
-
-    // 5. Build manifest (`profile.yaml`) and human-readable `report.md`.
-    let pos_count = design
+    // RC17: derive evidence step accurately from actual positions, timing ref, and mic angles.
+    let pos_count = effective_design
         .inspection
         .left
         .spatial
         .position_count
-        .min(design.inspection.right.spatial.position_count);
+        .min(effective_design.inspection.right.spatial.position_count);
+    let has_timing_ref =
+        effective_design.inspection.alignment.delay_source == DelaySource::TimingReference;
+    let has_dual_angle = effective_design.inspection.left.mic_angles_deg.len() >= 2
+        && effective_design.inspection.right.mic_angles_deg.len() >= 2;
     let evidence_step: u8 = if pos_count >= 5 {
         3
-    } else if pos_count >= 2 {
+    } else if pos_count >= 3 {
         2
+    } else if has_timing_ref || has_dual_angle {
+        1
     } else {
         0
     };
     let next_measurement_guidance = match evidence_step {
         0 => "Step 1: measure L and R at the main seat with the mic pointed vertically (90 deg cal) plus an L+R sum sweep, with REW acoustic timing reference enabled, to unlock top-octave trust and L/R delay alignment.".to_string(),
-        2 => "Step 3: add front/back and +/-15 cm height positions to sharpen spatial variance trust and modal null guards.".to_string(),
+        1 => "Step 2: add left/right offset seats (+/-30 cm around the main seat, >= 3 positions total) with the same timing reference to separate speaker response from room nulls.".to_string(),
+        2 => "Step 3: add front/back and +/-15 cm height positions (>= 5 positions total) to sharpen spatial variance trust and modal null guards.".to_string(),
         _ => "Run closed-loop acoustic verification (REW file-playback sweep through audiophile_player) to confirm C8.".to_string(),
     };
 
@@ -199,39 +242,215 @@ pub fn export_room_profile(
         input_source: input_source.to_string(),
         parent_profile: None,
         config: cfg.clone(),
-        lr_level_mismatch_db: design.inspection.alignment.lr_level_mismatch_db,
-        headroom_shift_db: design.inspection.alignment.headroom_shift_db,
-        left: summarize_channel(&design.inspection.left),
-        right: summarize_channel(&design.inspection.right),
-        filter_352800: summarize_filter(&name_352, &design.filter_352800),
-        filter_384000: summarize_filter(&name_384, &design.filter_384000),
+        lr_level_mismatch_db: effective_design.inspection.alignment.lr_level_mismatch_db,
+        headroom_shift_db: effective_design.inspection.alignment.headroom_shift_db,
+        left: summarize_channel(&effective_design.inspection.left),
+        right: summarize_channel(&effective_design.inspection.right),
+        filter_352800: summarize_filter(&name_352, &effective_design.filter_352800),
+        filter_384000: summarize_filter(&name_384, &effective_design.filter_384000),
         peak_expansion_worst_db: peak_table.overall_worst_db,
         criteria,
         next_measurement_guidance,
     };
 
-    let profile_yaml = out_dir.join("profile.yaml");
-    let yaml_str = serde_yaml::to_string(&manifest)
-        .map_err(|e| format!("failed to serialize profile.yaml: {e}"))?;
-    fs::write(&profile_yaml, yaml_str)
-        .map_err(|e| format!("failed to write '{}': {e}", profile_yaml.display()))?;
-
-    let report_md = out_dir.join("report.md");
-    fs::write(&report_md, render_report_markdown(&manifest, &peak_table))
-        .map_err(|e| format!("failed to write '{}': {e}", report_md.display()))?;
-
     let paths = ExportedProfilePaths {
         dir: out_dir.to_path_buf(),
-        profile_yaml,
-        wav_352800,
-        wav_384000,
-        curve_csv: curve_csv_path,
-        peak_expansion_csv: peak_csv_path,
-        report_md,
-        rew_dir,
+        profile_yaml: out_dir.join("profile.yaml"),
+        wav_352800: out_dir.join(&name_352),
+        wav_384000: out_dir.join(&name_384),
+        curve_csv: out_dir.join("curve.csv"),
+        peak_expansion_csv: out_dir.join("peak_expansion.csv"),
+        report_md: out_dir.join("report.md"),
+        rew_dir: out_dir.join("rew"),
     };
 
-    Ok((manifest, peak_table, paths))
+    // RC9: refuse to publish failing design over live files unless allow_fail is set.
+    if !manifest.criteria.all_passed && !opts.allow_fail {
+        return Ok((manifest, peak_table, paths, false));
+    }
+
+    // 2. Stage entire bundle into a sibling temporary directory inside out_dir, then atomically rename (RC1/RC8).
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("failed to create profile dir '{}': {e}", out_dir.display()))?;
+    fs::create_dir_all(&paths.rew_dir)
+        .map_err(|e| format!("failed to create rew export dir '{}': {e}", paths.rew_dir.display()))?;
+
+    let nonce = STAGING_NONCE.fetch_add(1, Ordering::Relaxed);
+    let stage_dir = out_dir.join(format!(".roomfir_staging_{}_{}", std::process::id(), nonce));
+    let stage_rew = stage_dir.join("rew");
+    fs::create_dir_all(&stage_rew)
+        .map_err(|e| format!("failed to create staging dir '{}': {e}", stage_dir.display()))?;
+
+    let stage_result: Result<(), String> = (|| {
+        // Write WAVs into staging dir and fsync before publish.
+        let st_352 = stage_dir.join(&name_352);
+        let st_384 = stage_dir.join(&name_384);
+        write_stereo_wav(
+            &st_352,
+            effective_design.filter_352800.sample_rate_hz,
+            &effective_design.filter_352800.left,
+            &effective_design.filter_352800.right,
+            wav_format,
+        )?;
+        sync_file_path(&st_352)?;
+        write_stereo_wav(
+            &st_384,
+            effective_design.filter_384000.sample_rate_hz,
+            &effective_design.filter_384000.left,
+            &effective_design.filter_384000.right,
+            wav_format,
+        )?;
+        sync_file_path(&st_384)?;
+
+        // Write curve.csv and peak_expansion.csv.
+        let curve_csv_str = build_curve_csv(&effective_design.filter_384000)?;
+        fs::write(stage_dir.join("curve.csv"), curve_csv_str)
+            .map_err(|e| format!("failed to stage curve.csv: {e}"))?;
+        fs::write(
+            stage_dir.join("peak_expansion.csv"),
+            format_peak_expansion_csv(&peak_table),
+        )
+        .map_err(|e| format!("failed to stage peak_expansion.csv: {e}"))?;
+
+        // RC18: Export realized FIR ⊛ measurement predictions (matching report.md/C1) to REW .txt overlays.
+        let freqs = &effective_design.inspection.grid.freqs_hz;
+        let real_l = realized_response_db_on_grid(
+            &effective_design.filter_384000.left,
+            effective_design.filter_384000.sample_rate_hz,
+            freqs,
+        )?;
+        let real_r = realized_response_db_on_grid(
+            &effective_design.filter_384000.right,
+            effective_design.filter_384000.sample_rate_hz,
+            freqs,
+        )?;
+        let raw_pred_l: Vec<f64> = effective_design
+            .inspection
+            .left
+            .spatial
+            .power_avg_db
+            .iter()
+            .zip(real_l.iter())
+            .map(|(&m, &c)| m + c)
+            .collect();
+        let raw_pred_r: Vec<f64> = effective_design
+            .inspection
+            .right
+            .spatial
+            .power_avg_db
+            .iter()
+            .zip(real_r.iter())
+            .map(|(&m, &c)| m + c)
+            .collect();
+        let pred_l_oct6 = smooth_fractional_octave(freqs, &raw_pred_l, 1.0 / 6.0)?;
+        let pred_r_oct6 = smooth_fractional_octave(freqs, &raw_pred_r, 1.0 / 6.0)?;
+
+        write_rew_fr_txt(
+            &stage_rew.join("L_target.txt"),
+            "Left adaptive target",
+            freqs,
+            &effective_design.inspection.left_target.target_db,
+        )?;
+        write_rew_fr_txt(
+            &stage_rew.join("R_target.txt"),
+            "Right adaptive target",
+            freqs,
+            &effective_design.inspection.right_target.target_db,
+        )?;
+        write_rew_fr_txt(
+            &stage_rew.join("L_predicted.txt"),
+            "Left realized predicted response (1/6-oct)",
+            freqs,
+            &pred_l_oct6,
+        )?;
+        write_rew_fr_txt(
+            &stage_rew.join("R_predicted.txt"),
+            "Right realized predicted response (1/6-oct)",
+            freqs,
+            &pred_r_oct6,
+        )?;
+        write_rew_fr_txt(
+            &stage_rew.join("L_correction.txt"),
+            "Left realized correction curve",
+            freqs,
+            &real_l,
+        )?;
+        write_rew_fr_txt(
+            &stage_rew.join("R_correction.txt"),
+            "Right realized correction curve",
+            freqs,
+            &real_r,
+        )?;
+
+        let yaml_str = serde_yaml::to_string(&manifest)
+            .map_err(|e| format!("failed to serialize profile.yaml: {e}"))?;
+        fs::write(stage_dir.join("profile.yaml"), yaml_str)
+            .map_err(|e| format!("failed to stage profile.yaml: {e}"))?;
+        fs::write(
+            stage_dir.join("report.md"),
+            render_report_markdown(&manifest, &peak_table),
+        )
+        .map_err(|e| format!("failed to stage report.md: {e}"))?;
+
+        // Atomically replace live files on the same filesystem (RC1/RC8).
+        for fname in [
+            name_352.as_str(),
+            name_384.as_str(),
+            "curve.csv",
+            "peak_expansion.csv",
+            "profile.yaml",
+            "report.md",
+        ] {
+            fs::rename(stage_dir.join(fname), out_dir.join(fname)).map_err(|e| {
+                format!(
+                    "atomic publish rename failed for '{}': {e}",
+                    out_dir.join(fname).display()
+                )
+            })?;
+        }
+        for rname in [
+            "L_target.txt",
+            "R_target.txt",
+            "L_predicted.txt",
+            "R_predicted.txt",
+            "L_correction.txt",
+            "R_correction.txt",
+        ] {
+            fs::rename(stage_rew.join(rname), paths.rew_dir.join(rname)).map_err(|e| {
+                format!(
+                    "atomic publish rename failed for '{}': {e}",
+                    paths.rew_dir.join(rname).display()
+                )
+            })?;
+        }
+        Ok(())
+    })();
+
+    let _ = fs::remove_dir_all(&stage_dir);
+    stage_result?;
+
+    Ok((manifest, peak_table, paths, true))
+}
+
+fn quantize_filter_f32(f: &mut SynthesizedStereoFilter) -> Result<(), String> {
+    for v in &mut f.left {
+        *v = f64::from(*v as f32);
+    }
+    for v in &mut f.right {
+        *v = f64::from(*v as f32);
+    }
+    f.realized_gains = measure_stereo_ir_gains(&f.left, &f.right)?;
+    Ok(())
+}
+
+fn sync_file_path(path: &Path) -> Result<(), String> {
+    // On Windows, FlushFileBuffers (sync_all) requires GENERIC_WRITE access.
+    let f = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("failed to open '{}' for sync: {e}", path.display()))?;
+    f.sync_all()
+        .map_err(|e| format!("failed to sync '{}': {e}", path.display()))
 }
 
 /// Render a human-readable Markdown design report (`report.md`, ULTIMATE §9).
@@ -374,8 +593,8 @@ fn write_rew_fr_txt(path: &Path, title: &str, freqs: &[f64], db: &[f64]) -> Resu
     fs::write(path, s).map_err(|e| format!("failed to write REW export '{}': {e}", path.display()))
 }
 
-/// Build `curve.csv` (`freq_hz,left_mag_db,right_mag_db,left_gd_ms,right_gd_ms`) from `10 Hz` up to
-/// `192 kHz` (Nyquist of `384 kHz`, ULTIMATE §2 / §8.2).
+/// Build `curve.csv` (`freq_hz,left_mag_db,right_mag_db,left_gd_ms,right_gd_ms`) from `0 Hz` up to
+/// Nyquist using wrap-free group delay `tau(w) = Re(FFT(n * h[n]) / FFT(h[n])) / fs` (RC19).
 fn build_curve_csv(filter: &SynthesizedStereoFilter) -> Result<String, String> {
     let fft_len = filter.left.len().next_power_of_two();
     let mut planner = RealFftPlanner::<f64>::new();
@@ -389,10 +608,26 @@ fn build_curve_csv(filter: &SynthesizedStereoFilter) -> Result<String, String> {
         .map_err(|e| format!("curve.csv L FFT failed: {e}"))?;
 
     buf.fill(0.0);
+    for (n, &h) in filter.left.iter().enumerate() {
+        buf[n] = (n as f64) * h;
+    }
+    let mut nspec_l = r2c.make_output_vec();
+    r2c.process_with_scratch(&mut buf, &mut nspec_l, &mut scratch)
+        .map_err(|e| format!("curve.csv n*L FFT failed: {e}"))?;
+
+    buf.fill(0.0);
     buf[..filter.right.len()].copy_from_slice(&filter.right);
     let mut spec_r = r2c.make_output_vec();
     r2c.process_with_scratch(&mut buf, &mut spec_r, &mut scratch)
         .map_err(|e| format!("curve.csv R FFT failed: {e}"))?;
+
+    buf.fill(0.0);
+    for (n, &h) in filter.right.iter().enumerate() {
+        buf[n] = (n as f64) * h;
+    }
+    let mut nspec_r = r2c.make_output_vec();
+    r2c.process_with_scratch(&mut buf, &mut nspec_r, &mut scratch)
+        .map_err(|e| format!("curve.csv n*R FFT failed: {e}"))?;
 
     let fs = f64::from(filter.sample_rate_hz);
     let bin_hz = fs / (fft_len as f64);
@@ -400,22 +635,33 @@ fn build_curve_csv(filter: &SynthesizedStereoFilter) -> Result<String, String> {
     let nyq = fs * 0.5;
     let grid = LogFreqGrid::new(10.0, nyq, 24.0)?;
 
+    let gd_ms = |h: realfft::num_complex::Complex<f64>,
+                 nh: realfft::num_complex::Complex<f64>|
+     -> f64 {
+        let denom = h.norm_sqr();
+        if denom > 1e-30 {
+            ((nh.re * h.re + nh.im * h.im) / denom) / fs * 1_000.0
+        } else {
+            0.0
+        }
+    };
+
     let mut out = String::from("freq_hz,left_mag_db,right_mag_db,left_gd_ms,right_gd_ms\n");
-    // Include DC row (0 Hz).
     let _ = writeln!(
         out,
-        "0.0,{:.4},{:.4},0.0000,0.0000",
+        "0.0,{:.4},{:.4},{:.4},{:.4}",
         mag_to_db(spec_l[0].norm()),
-        mag_to_db(spec_r[0].norm())
+        mag_to_db(spec_r[0].norm()),
+        gd_ms(spec_l[0], nspec_l[0]),
+        gd_ms(spec_r[0], nspec_r[0])
     );
 
-    let two_pi_df = 2.0 * std::f64::consts::PI * bin_hz;
     for &f in &grid.freqs_hz {
-        let k = ((f / bin_hz).round() as usize).clamp(1, max_bin - 1);
+        let k = ((f / bin_hz).round() as usize).clamp(1, max_bin);
         let ml = mag_to_db(spec_l[k].norm());
         let mr = mag_to_db(spec_r[k].norm());
-        let gdl = -((spec_l[k + 1] * spec_l[k].conj()).arg()) / two_pi_df * 1_000.0;
-        let gdr = -((spec_r[k + 1] * spec_r[k].conj()).arg()) / two_pi_df * 1_000.0;
+        let gdl = gd_ms(spec_l[k], nspec_l[k]);
+        let gdr = gd_ms(spec_r[k], nspec_r[k]);
         let _ = writeln!(out, "{f:.2},{ml:.4},{mr:.4},{gdl:.4},{gdr:.4}");
     }
     Ok(out)

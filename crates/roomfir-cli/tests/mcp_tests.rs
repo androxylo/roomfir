@@ -222,6 +222,42 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     let tool_err = recv();
     assert_eq!(tool_err["result"]["isError"], true);
 
+    // RC10: relative out_dir rejected; RC11: mistyped arguments rejected; RC21: batch array rejected with -32600.
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": {
+            "name": "design_filters",
+            "arguments": {
+                "inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                "out_dir": "relative_dir_forbidden"
+            }
+        }
+    })).unwrap());
+    let rel_err = recv();
+    assert_eq!(rel_err["result"]["isError"], true);
+
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/call",
+        "params": {
+            "name": "design_filters",
+            "arguments": {
+                "inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                "out_dir": prof_dir.to_str().unwrap(),
+                "max_boost_db": "12"
+            }
+        }
+    })).unwrap());
+    let type_err = recv();
+    assert_eq!(type_err["result"]["isError"], true);
+
+    send_raw("[{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"ping\"}]");
+    let batch_err = recv();
+    assert_eq!(batch_err["error"]["code"], -32600);
+
     drop(send_raw);
     drop(stdin);
     let status = child.wait().unwrap();

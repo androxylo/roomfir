@@ -280,8 +280,27 @@ fn review1_m1_oversized_object_array_rejected_before_allocation() {
     let mut w = JavaWriter::new();
     w.u8(0x75); // TC_ARRAY
     w.tc_classdesc("[Ljava/lang/Object;", 0x02, &[]);
-    w.i32(0x00FF_FFFF); // 16M elements in a ~30-byte stream -> must fail immediately (M1)
-    assert!(JavaStream::parse(&w.finish()).is_err());
+    w.i32(0x00FF_FFFF); // 16M elements in a ~30-byte stream -> must fail immediately (M1/IO6)
+    let err = JavaStream::parse(&w.finish()).unwrap_err();
+    assert!(
+        err.contains("bytes remain"),
+        "expected pre-allocation bounds error (IO6), got: {err}"
+    );
+}
+
+#[test]
+fn review2_io2_io3_deep_proxy_chain_and_amplification_rejected() {
+    // IO2: 1,000-deep TC_PROXYCLASSDESC superClassDesc chain must return Err (never stack overflow!).
+    let mut w = JavaWriter::new();
+    w.u8(0x73); // TC_OBJECT
+    for _ in 0..1_000 {
+        w.u8(0x7D); // TC_PROXYCLASSDESC
+        w.i32(0); // 0 interfaces
+        w.u8(0x78); // TC_ENDBLOCKDATA (classAnnotation)
+    }
+    w.u8(0x70); // TC_NULL terminator
+    let err = JavaStream::parse(&w.finish()).unwrap_err();
+    assert!(err.contains("depth"), "expected max depth error (IO2), got: {err}");
 }
 
 #[test]
@@ -317,11 +336,14 @@ fn review1_l3_l4_modified_utf8_longstring_blockdatalong_classdesc_ref_and_ext_pr
     assert_eq!(stream.field(pairs[0], "v").and_then(|v| stream.as_i64(v)), Some(10));
     assert_eq!(stream.field(pairs[1], "v").and_then(|v| stream.as_i64(v)), Some(20));
 
-    // L4: Protocol-1 SC_EXTERNALIZABLE (0x04 without SC_BLOCK_DATA 0x08) must return Err.
+    // L4/IO6: Protocol-1 SC_EXTERNALIZABLE (0x04 without SC_BLOCK_DATA 0x08) must return Err
+    // even when followed by TC_ENDBLOCKDATA (0x78) which would have fooled the old code into Ok!
     let mut w2 = JavaWriter::new();
     w2.u8(0x73);
     w2.tc_classdesc("Proto1Ext", 0x04, &[]);
-    assert!(JavaStream::parse(&w2.finish()).is_err());
+    w2.u8(0x78); // TC_ENDBLOCKDATA
+    let err = JavaStream::parse(&w2.finish()).unwrap_err();
+    assert!(err.contains("Protocol-1"), "expected Protocol-1 error (IO6), got: {err}");
 }
 
 #[test]

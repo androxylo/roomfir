@@ -42,6 +42,7 @@ pub fn load_ir_wav(
         timing_offset_s: 0.0,
         uses_embedded_cal: false,
         cal_state: CalibrationState::Unknown,
+        applied_cal: None,
         spl_offset_db: 0.0,
         output_name: None,
         input_source_name: None,
@@ -82,6 +83,7 @@ pub fn load_fr_txt(
         timing_offset_s: 0.0,
         uses_embedded_cal: cal_state == CalibrationState::Embedded,
         cal_state,
+        applied_cal: None,
         spl_offset_db: 0.0,
         output_name: None,
         input_source_name: None,
@@ -128,9 +130,18 @@ fn detect_rew_txt_cal_state(text: &str) -> CalibrationState {
         if !line.starts_with('*') {
             continue;
         }
-        let lower = line.to_ascii_lowercase();
-        if lower.contains("cal:") || lower.contains("calibration:") {
-            if lower.contains("none") || lower.contains("no cal") {
+        // Match anchored REW header keys only so notes like "* Vertical: none" don't false-match (IO12).
+        let body = line.trim_start_matches('*').trim().to_ascii_lowercase();
+        let is_cal_key = body.starts_with("cal:")
+            || body.starts_with("calibration:")
+            || body.starts_with("mic cal:")
+            || body.starts_with("mic calibration:")
+            || body.starts_with("cal file:")
+            || body.starts_with("calibration file:")
+            || body.starts_with("mic cal file:");
+        if is_cal_key {
+            let val = body.split_once(':').map(|(_, v)| v.trim()).unwrap_or("");
+            if val.is_empty() || val == "none" || val.starts_with("no cal") || val.starts_with("none ") {
                 return CalibrationState::Uncalibrated;
             }
             return CalibrationState::Embedded;

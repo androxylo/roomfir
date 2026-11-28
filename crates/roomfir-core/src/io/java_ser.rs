@@ -10,6 +10,7 @@
 //! and cyclic object graphs cannot cause infinite recursion.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 const STREAM_MAGIC: u16 = 0xACED;
 const STREAM_VERSION: u16 = 0x0005;
@@ -46,14 +47,14 @@ pub const MAX_DEPTH: usize = 64;
 #[derive(Debug, Clone)]
 pub struct JavaFieldDesc {
     pub type_code: u8,
-    pub name: String,
+    pub name: Arc<str>,
     pub class_name: Option<String>,
 }
 
 /// Serialized Java class descriptor (`TC_CLASSDESC`).
 #[derive(Debug, Clone)]
 pub struct JavaClassDesc {
-    pub name: String,
+    pub name: Arc<str>,
     pub serial_version_uid: i64,
     pub flags: u8,
     pub fields: Vec<JavaFieldDesc>,
@@ -81,7 +82,7 @@ pub enum JavaArray {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JavaObject {
     pub class_name: String,
-    pub fields: BTreeMap<String, JavaValue>,
+    pub fields: BTreeMap<Arc<str>, JavaValue>,
     pub extra: Vec<JavaValue>,
 }
 
@@ -114,7 +115,7 @@ pub enum JavaValue {
 #[derive(Debug, Clone)]
 pub enum JavaHandle {
     Placeholder,
-    ClassDesc(JavaClassDesc),
+    ClassDesc(Arc<JavaClassDesc>),
     Value(JavaValue),
 }
 
@@ -271,17 +272,37 @@ struct StreamReader<'a> {
     /// Start index in `handles` for the current `TC_RESET` epoch (fixes J2 without ever clearing).
     handle_base: usize,
     depth: usize,
+    /// Cumulative memory amplification budget in bytes (IO3).
+    mem_used_bytes: usize,
+    mem_budget_bytes: usize,
 }
 
 impl<'a> StreamReader<'a> {
     fn new(data: &'a [u8]) -> Self {
+        let budget = data
+            .len()
+            .saturating_mul(16)
+            .clamp(8 * 1024 * 1024, 512 * 1024 * 1024);
         Self {
             data,
             pos: 0,
             handles: Vec::new(),
             handle_base: 0,
             depth: 0,
+            mem_used_bytes: 0,
+            mem_budget_bytes: budget,
         }
+    }
+
+    fn charge_mem(&mut self, bytes: usize) -> Result<(), String> {
+        self.mem_used_bytes = self.mem_used_bytes.saturating_add(bytes);
+        if self.mem_used_bytes > self.mem_budget_bytes {
+            return Err(format!(
+                "Java stream memory amplification budget exceeded ({} > {} bytes)",
+                self.mem_used_bytes, self.mem_budget_bytes
+            ));
+        }
+        Ok(())
     }
 
     fn remaining(&self) -> usize {
@@ -370,6 +391,7 @@ impl<'a> StreamReader<'a> {
                 "Java stream wire handle count exceeds safety cap ({MAX_HANDLES})"
             ));
         }
+        self.charge_mem(64)?;
         let idx = self.handles.len();
         self.handles.push(JavaHandle::Placeholder);
         Ok(idx)
@@ -563,7 +585,7 @@ impl<'a> StreamReader<'a> {
 
     fn classdesc_name(&self, idx: usize) -> Result<&str, String> {
         match self.handles.get(idx) {
-            Some(JavaHandle::ClassDesc(cd)) => Ok(cd.name.as_str()),
+            Some(JavaHandle::ClassDesc(cd)) => Ok(cd.name.as_ref()),
             _ => Err(format!("handle {idx} is not a JavaClassDesc")),
         }
     }
@@ -609,6 +631,7 @@ impl<'a> StreamReader<'a> {
         for _ in 0..field_count {
             let type_code = self.read_u8()?;
             let field_name = self.read_utf()?;
+            self.charge_mem(field_name.len().saturating_add(48))?;
             let class_name = if type_code == b'L' || type_code == b'[' {
                 let type_obj = self.read_object()?;
                 self.resolve_string_inline(&type_obj).map(str::to_string)
@@ -617,7 +640,7 @@ impl<'a> StreamReader<'a> {
             };
             fields.push(JavaFieldDesc {
                 type_code,
-                name: field_name,
+                name: Arc::from(field_name),
                 class_name,
             });
         }
@@ -628,18 +651,26 @@ impl<'a> StreamReader<'a> {
         let super_class = self.read_classdesc()?;
         self.set_handle(
             handle_idx,
-            JavaHandle::ClassDesc(JavaClassDesc {
-                name,
+            JavaHandle::ClassDesc(Arc::new(JavaClassDesc {
+                name: Arc::from(name),
                 serial_version_uid,
                 flags,
                 fields,
                 super_class,
-            }),
+            })),
         )?;
         Ok(handle_idx)
     }
 
     fn read_proxy_classdesc_body(&mut self) -> Result<usize, String> {
+        // Bound TC_PROXYCLASSDESC superClassDesc recursion against stack overflow (IO2).
+        self.enter_depth()?;
+        let res = self.read_proxy_classdesc_body_inner();
+        self.leave_depth();
+        res
+    }
+
+    fn read_proxy_classdesc_body_inner(&mut self) -> Result<usize, String> {
         let handle_idx = self.reserve_handle()?;
         let iface_count = self.read_i32()?;
         if iface_count < 0 || (iface_count as usize) > 1024 {
@@ -652,13 +683,13 @@ impl<'a> StreamReader<'a> {
         let super_class = self.read_classdesc()?;
         self.set_handle(
             handle_idx,
-            JavaHandle::ClassDesc(JavaClassDesc {
-                name: "<proxy>".to_string(),
+            JavaHandle::ClassDesc(Arc::new(JavaClassDesc {
+                name: Arc::from("<proxy>"),
                 serial_version_uid: 0,
                 flags: 0,
                 fields: Vec::new(),
                 super_class,
-            }),
+            })),
         )?;
         Ok(handle_idx)
     }
@@ -750,13 +781,14 @@ impl<'a> StreamReader<'a> {
             }
             _ => {
                 // Every serialized object array element consumes at least 1 byte (TC_NULL = 0x70).
-                // Reject oversized declarations before allocating (M1).
+                // Reject oversized declarations before allocating (M1) and charge per-element memory (IO3).
                 if len > self.remaining() {
                     return Err(format!(
                         "Java object array '{class_name}' declares {len} elements, but only {} bytes remain",
                         self.remaining()
                     ));
                 }
+                self.charge_mem(len.saturating_mul(std::mem::size_of::<JavaValue>()))?;
                 let mut elements = Vec::with_capacity(len.min(self.remaining()));
                 for _ in 0..len {
                     elements.push(self.read_object()?);
@@ -777,8 +809,8 @@ impl<'a> StreamReader<'a> {
             .read_classdesc()?
             .ok_or_else(|| format!("TC_OBJECT with null classdesc at byte {}", self.pos))?;
 
-        // Build inheritance chain super -> sub before reading field values.
-        let mut chain = Vec::new();
+        // Build inheritance chain super -> sub using Arc handles (zero field-table cloning, IO3).
+        let mut chain: Vec<Arc<JavaClassDesc>> = Vec::new();
         let mut cur = Some(cd_idx);
         let mut hops = 0usize;
         while let Some(idx) = cur {
@@ -787,7 +819,7 @@ impl<'a> StreamReader<'a> {
             }
             hops += 1;
             let cd = match self.handles.get(idx) {
-                Some(JavaHandle::ClassDesc(cd)) => cd.clone(),
+                Some(JavaHandle::ClassDesc(cd)) => Arc::clone(cd),
                 _ => return Err(format!("handle {idx} is not a JavaClassDesc")),
             };
             cur = cd.super_class;
@@ -797,18 +829,19 @@ impl<'a> StreamReader<'a> {
 
         let class_name = chain
             .last()
-            .map(|c| c.name.clone())
+            .map(|c| c.name.as_ref().to_string())
             .unwrap_or_default();
 
         // Reserve handle BEFORE reading field values so cyclic self-references resolve cleanly.
         let handle_idx = self.reserve_handle()?;
 
-        let mut fields = BTreeMap::new();
+        let mut fields: BTreeMap<Arc<str>, JavaValue> = BTreeMap::new();
         let mut extra = Vec::new();
 
         for cls in &chain {
             if (cls.flags & SC_SERIALIZABLE) != 0 {
                 for f in &cls.fields {
+                    self.charge_mem(64)?;
                     let val = match f.type_code {
                         b'B' => JavaValue::Byte(self.read_u8()? as i8),
                         b'C' => JavaValue::Char(self.read_u16()?),
@@ -826,7 +859,7 @@ impl<'a> StreamReader<'a> {
                             ));
                         }
                     };
-                    fields.insert(f.name.clone(), val);
+                    fields.insert(Arc::clone(&f.name), val);
                 }
                 if (cls.flags & SC_WRITE_METHOD) != 0 {
                     loop {

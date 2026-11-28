@@ -28,6 +28,9 @@ pub struct NullGuardConfig {
     pub excess_gd_full_cycles: f64,
     /// Fractional-octave smoothing applied to the null severity mask for smooth filter transitions (default `1/12`).
     pub guard_smoothing_oct: f64,
+    /// When `excess_gd_cycles` is unavailable (FR-only `.txt` inputs without IR phase), conservatively
+    /// guard dips >= `min_dip_db` instead of silently disabling the non-min-phase guard (DS4, default `true`).
+    pub guard_dips_without_phase: bool,
 }
 
 impl Default for NullGuardConfig {
@@ -37,6 +40,7 @@ impl Default for NullGuardConfig {
             excess_gd_threshold_cycles: 0.35,
             excess_gd_full_cycles: 1.2,
             guard_smoothing_oct: 1.0 / 12.0,
+            guard_dips_without_phase: true,
         }
     }
 }
@@ -57,9 +61,14 @@ pub struct NullGuardMap {
     pub null_severity_01: Vec<f64>,
 }
 
-/// Compute excess group delay magnitude `|tau_ex(f) * f|` (in acoustic cycles) across `grid`
-/// by comparing the measured IR spectrum `H(f)` against its exact cepstral minimum-phase
-/// counterpart `H_min(f)` from [`ap_dsp::phase::min_phase_spectrum_from_mag`].
+/// Compute robust frequency-gated excess group delay magnitude `|tau_ex(f) * f|` (in acoustic cycles)
+/// across `grid` by comparing cycle-matched gated IR spectra `H(f)` against their exact cepstral
+/// minimum-phase counterparts `H_min(f)` from [`ap_dsp::phase::min_phase_spectrum_from_mag`].
+///
+/// Uses FDW-aligned band windows (gating out late diffuse reverberation at mid/high frequencies)
+/// and takes the local **median** over `±1/12` octave so isolated reverberant unit-circle zeros
+/// never false-flag minimum-phase speaker dips (DS2), while maintaining `>= 4x` cepstral padding
+/// so deep minimum-phase notches never alias (D7/DS6).
 pub fn compute_excess_group_delay_cycles(
     ir: &[f64],
     sample_rate_hz: u32,
@@ -80,83 +89,98 @@ pub fn compute_excess_group_delay_cycles(
     }
 
     let fs = f64::from(sample_rate_hz);
-    // Use up to 250 ms post-peak + 15 ms pre-peak, zero-padded >= 4x (up to 131,072 <= MAX_CEPSTRUM_K)
-    // so deep minimum-phase notches never cepstrally alias into false non-min-phase flags (D7).
-    let post_n = ((0.250 * fs).round() as usize)
-        .min(ir.len() - 1 - peak_index)
-        .min(16_000);
-    let pre_n = ((0.015 * fs).round() as usize)
-        .min(peak_index)
-        .min(2_048);
-    let fft_len = (post_n + pre_n + 2)
-        .saturating_mul(4)
-        .next_power_of_two()
-        .clamp(16_384, 131_072);
-    let half_k = fft_len / 2;
+    let max_avail_post = ir.len() - 1 - peak_index;
+    let max_avail_pre = peak_index;
 
-    // Circularly shift so peak_index sits at t = 0 with smooth Tukey taper at edges.
-    let mut time_buf = vec![0.0_f64; fft_len];
-    time_buf[0] = ir[peak_index];
-    for k in 1..=post_n {
-        let w = half_tukey_weight(k, post_n, 0.25);
-        time_buf[k] = ir[peak_index + k] * w;
-    }
-    for k in 1..=pre_n {
-        let w = half_tukey_weight(k, pre_n, 0.5);
-        time_buf[fft_len - k] = ir[peak_index - k] * w;
-    }
+    // 4 cycle-matched post-peak windows (matching FDW physics across bass -> treble) so late
+    // diffuse room RT60 tails do not flood 100% of mid/high bins with unit-circle zeros (DS2).
+    // (band_max_hz, post_s, pre_s)
+    const BANDS: [(f64, f64, f64); 4] = [
+        (250.0, 0.200, 0.015),
+        (1_000.0, 0.035, 0.008),
+        (4_000.0, 0.010, 0.003),
+        (f64::INFINITY, 0.0035, 0.0015),
+    ];
 
     let mut planner = RealFftPlanner::<f64>::new();
-    let r2c = planner.plan_fft_forward(fft_len);
-    let mut scratch = r2c.make_scratch_vec();
-    let mut spec = r2c.make_output_vec();
-    r2c.process_with_scratch(&mut time_buf, &mut spec, &mut scratch)
-        .map_err(|e| format!("excess-phase forward FFT failed: {e}"))?;
+    let mut band_egd: Vec<(f64, Vec<f64>)> = Vec::with_capacity(BANDS.len());
 
-    // Compute exact cepstral minimum-phase spectrum H_min(f) via ap-dsp.
-    let mag: Vec<f64> = spec.iter().map(|c| c.norm()).collect();
-    let h_min = min_phase_spectrum_from_mag(&mag)?;
+    for &(_f_hi, post_s, pre_s) in &BANDS {
+        let post_n = ((post_s * fs).round() as usize).min(max_avail_post).min(16_000);
+        let pre_n = ((pre_s * fs).round() as usize).min(max_avail_pre).min(2_048);
+        // Zero-pad >= 4x (up to 131,072) so deep narrow min-phase notches (Q=30, -40 dB) never alias (D7/DS6).
+        let fft_len = (post_n + pre_n + 2)
+            .saturating_mul(4)
+            .next_power_of_two()
+            .clamp(16_384, 131_072);
+        let half_k = fft_len / 2;
 
-    // Unit-magnitude excess-phase spectrum: H_ex[k] = normalize(H[k] * conj(H_min[k])).
-    let mut h_ex = Vec::with_capacity(spec.len());
-    for (&h, &hm) in spec.iter().zip(h_min.iter()) {
-        let prod = h * hm.conj();
-        let norm = prod.norm();
-        if norm > 1e-30 {
-            h_ex.push(Complex::new(prod.re / norm, prod.im / norm));
-        } else {
-            h_ex.push(Complex::new(1.0, 0.0));
+        let mut time_buf = vec![0.0_f64; fft_len];
+        time_buf[0] = ir[peak_index];
+        for k in 1..=post_n {
+            let w = half_tukey_weight(k, post_n, 0.25);
+            time_buf[k] = ir[peak_index + k] * w;
         }
-    }
+        for k in 1..=pre_n {
+            let w = half_tukey_weight(k, pre_n, 0.5);
+            time_buf[fft_len - k] = ir[peak_index - k] * w;
+        }
 
-    // Wrap-free excess group delay per FFT bin:
-    // tau_ex[k] = -arg(H_ex[k+1] * conj(H_ex[k])) / (2 * pi * df)
-    // In cycles: |tau_ex[k] * f_k| = |arg(H_ex[k+1] * conj(H_ex[k]))| * k / (2 * pi)
-    let mut bin_gd_cycles = vec![0.0_f64; spec.len()];
-    for k in 1..half_k {
-        let d_hi = h_ex[k + 1] * h_ex[k].conj();
-        let d_lo = h_ex[k] * h_ex[k - 1].conj();
-        let dphi = 0.5 * (d_hi.arg() + d_lo.arg());
-        // Excess group delay magnitude in cycles at bin k (f_k = k * df -> tau * f_k = -dphi * k / (2*pi)).
-        bin_gd_cycles[k] = (dphi.abs() * (k as f64)) / (2.0 * PI);
-    }
+        let r2c = planner.plan_fft_forward(fft_len);
+        let mut scratch = r2c.make_scratch_vec();
+        let mut spec = r2c.make_output_vec();
+        r2c.process_with_scratch(&mut time_buf, &mut spec, &mut scratch)
+            .map_err(|e| format!("excess-phase forward FFT failed: {e}"))?;
 
-    // Map onto LogFreqGrid taking local maximum within ±1/24-octave so sharp narrow null spikes
-    // are not missed between FFT bins.
-    let bin_hz = fs / (fft_len as f64);
-    let mut out = Vec::with_capacity(grid.len());
-    for &f in &grid.freqs_hz {
-        let f_lo = f * 2.0_f64.powf(-1.0 / 24.0);
-        let f_hi = f * 2.0_f64.powf(1.0 / 24.0);
-        let b0 = ((f_lo / bin_hz).floor() as usize).clamp(1, half_k - 1);
-        let b1 = ((f_hi / bin_hz).ceil() as usize).clamp(b0, half_k - 1);
-        let mut peak_gd = 0.0_f64;
-        for &val in &bin_gd_cycles[b0..=b1] {
-            if val > peak_gd {
-                peak_gd = val;
+        let mag: Vec<f64> = spec.iter().map(|c| c.norm()).collect();
+        let h_min = min_phase_spectrum_from_mag(&mag)?;
+
+        // Unit-magnitude excess-phase spectrum: H_ex[k] = normalize(H[k] * conj(H_min[k])).
+        let mut h_ex = Vec::with_capacity(spec.len());
+        for (&h, &hm) in spec.iter().zip(h_min.iter()) {
+            let prod = h * hm.conj();
+            let norm = prod.norm();
+            if norm > 1e-30 {
+                h_ex.push(Complex::new(prod.re / norm, prod.im / norm));
+            } else {
+                h_ex.push(Complex::new(1.0, 0.0));
             }
         }
-        out.push(peak_gd);
+
+        // Wrap-free excess group delay in acoustic cycles per FFT bin.
+        let mut bin_gd_cycles = vec![0.0_f64; spec.len()];
+        for k in 1..half_k {
+            let d_hi = h_ex[k + 1] * h_ex[k].conj();
+            let d_lo = h_ex[k] * h_ex[k - 1].conj();
+            let dphi = 0.5 * (d_hi.arg() + d_lo.arg());
+            bin_gd_cycles[k] = (dphi.abs() * (k as f64)) / (2.0 * PI);
+        }
+
+        band_egd.push((fs / (fft_len as f64), bin_gd_cycles));
+    }
+
+    // Map onto LogFreqGrid taking the robust **median** over ±1/12 octave within the matching
+    // cycle-gated band (rejects isolated unit-circle zero spikes while catching true NMP nulls, DS2).
+    let mut out = Vec::with_capacity(grid.len());
+    let mut window_vals: Vec<f64> = Vec::new();
+    for &f in &grid.freqs_hz {
+        let band_idx = BANDS
+            .iter()
+            .position(|&(f_hi, _, _)| f <= f_hi)
+            .unwrap_or(BANDS.len() - 1);
+        let (bin_hz, ref bin_gd_cycles) = band_egd[band_idx];
+        let half_k = bin_gd_cycles.len() - 1;
+
+        let f_lo = f * 2.0_f64.powf(-1.0 / 12.0);
+        let f_hi = f * 2.0_f64.powf(1.0 / 12.0);
+        let b0 = ((f_lo / bin_hz).floor() as usize).clamp(1, half_k - 1);
+        let b1 = ((f_hi / bin_hz).ceil() as usize).clamp(b0, half_k - 1);
+
+        window_vals.clear();
+        window_vals.extend_from_slice(&bin_gd_cycles[b0..=b1]);
+        window_vals.sort_by(f64::total_cmp);
+        let med = window_vals[window_vals.len() / 2];
+        out.push(med);
     }
 
     Ok(out)
@@ -187,6 +211,7 @@ pub fn build_null_guard(
     }
 
     let baseline = local_log_median(freqs_hz, unsmoothed_mag_db, 0.5);
+    let has_phase_egd = excess_gd_cycles.is_some();
     let egd_vec = excess_gd_cycles
         .map(|s| s.to_vec())
         .unwrap_or_else(|| vec![0.0; n]);
@@ -204,13 +229,18 @@ pub fn build_null_guard(
 
         let is_dip = dip >= cfg.min_dip_db;
         let egd = egd_vec[i];
-        let nmp = is_dip && egd >= cfg.excess_gd_threshold_cycles;
+        // DS4: when IR phase/EGD is absent (FR-only input), conservatively guard dips >= min_dip_db.
+        let nmp = if has_phase_egd {
+            is_dip && egd >= cfg.excess_gd_threshold_cycles
+        } else {
+            is_dip && cfg.guard_dips_without_phase
+        };
         let pos = is_dip && position_dependent_mask.and_then(|m| m.get(i).copied()).unwrap_or(false);
 
         is_non_min_phase_null.push(nmp);
         is_position_null.push(pos);
 
-        let sev = if pos {
+        let sev = if pos || (!has_phase_egd && nmp) {
             1.0
         } else if nmp {
             let egd_frac = ((egd - cfg.excess_gd_threshold_cycles) / egd_span).clamp(0.0, 1.0);

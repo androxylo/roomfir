@@ -16,7 +16,8 @@ use roomfir_core::io::{CalibrationState, Channel, Measurement, MeasurementSet};
 use roomfir_core::report::criteria::evaluate_criteria;
 use roomfir_core::report::peak_expansion::{band_stress_signals, compute_peak_expansion};
 use roomfir_core::report::rew_export::{
-    ROOM_PROFILE_SCHEMA, RoomProfileManifest, export_room_profile,
+    ExportOptions, ROOM_PROFILE_SCHEMA, RoomProfileManifest, export_room_profile,
+    export_room_profile_with_options,
 };
 use roomfir_core::report::verify_filter_wav;
 
@@ -59,6 +60,7 @@ fn make_meas(label: &str, ch: Channel, sr: u32, ir: Vec<f64>, timing_ref: bool) 
         timing_offset_s: 0.0,
         uses_embedded_cal: true,
         cal_state: CalibrationState::Embedded,
+        applied_cal: None,
         spl_offset_db: 75.0,
         output_name: None,
         input_source_name: None,
@@ -116,7 +118,8 @@ fn synthetic_multi_position_room_passes_c1_through_c7_and_exports_valid_profile(
     .unwrap();
 
     assert_eq!(manifest.schema, ROOM_PROFILE_SCHEMA);
-    assert_eq!(manifest.evidence_step, 2); // 2 positions per speaker -> Step 2!
+    // RC17: 2 positions with timing ref = Step 1 (Step 2 requires >= 3 seats).
+    assert_eq!(manifest.evidence_step, 1);
     assert!(paths.profile_yaml.exists());
     assert!(paths.wav_352800.exists());
     assert!(paths.wav_384000.exists());
@@ -135,12 +138,35 @@ fn synthetic_multi_position_room_passes_c1_through_c7_and_exports_valid_profile(
     let fr = parse_fr_txt(&rew_pred, "L_predicted.txt").unwrap();
     assert_eq!(fr.freqs_hz.len(), design.inspection.grid.len());
 
-    // Standalone WAV verification via ap-dsp UPOLS confirms exact G_c parity & finite streaming!
+    // Standalone WAV verification via ap-dsp UPOLS confirms exact G_c parity, profile parity & streaming!
     let verify_384 = verify_filter_wav(&paths.wav_384000).unwrap();
     assert!(verify_384.upols_impulse_ok);
+    assert!(verify_384.rate_supported_8fs);
+    assert_eq!(verify_384.profile_parity_ok, Some(true));
     assert!(verify_384.gc_parity_err_db < 1e-12);
     assert_eq!(verify_384.sample_rate_hz, 384_000);
     assert!((verify_384.peak_expansion_worst_db - peak_table.overall_worst_db).abs() < 1e-6);
+
+    // RC7: Float32 export must quantize before hashing/measuring so profile.yaml matches on-disk f32 WAV!
+    let mut out_f32 = PathBuf::from(std::env::temp_dir());
+    out_f32.push(format!("roomfir_profile_f32_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_f32);
+    let (_m32, _p32, paths32, published32) = export_room_profile_with_options(
+        &out_f32,
+        "synthetic_f32",
+        &design,
+        &cfg,
+        WavOutputFormat::Float32,
+        ExportOptions {
+            allow_fail: false,
+            guard_existing_dir: true,
+        },
+    )
+    .unwrap();
+    assert!(published32);
+    let verify_f32 = verify_filter_wav(&paths32.wav_384000).unwrap();
+    assert_eq!(verify_f32.profile_parity_ok, Some(true), "RC7: f32 WAV hash/G_c must match profile.yaml");
+    let _ = fs::remove_dir_all(&out_f32);
 
     let _ = fs::remove_dir_all(&out_dir);
 }
@@ -167,14 +193,18 @@ fn ultimate_8_4_peak_expansion_matches_independent_ap_verify_convolution() {
         ref_worst_l = ref_worst_l.max(pk);
     }
 
+    // RC3: row must be >= every stress signal AND >= steady-state |H(1 kHz)| = 10^(4/20) ~= 1.5849!
+    let steady_1k = 10.0_f64.powf(4.0 / 20.0);
     assert!(
-        (row_1k.left_ratio - ref_worst_l).abs() < 1e-6,
-        "ULTIMATE §8.4 mismatch: roomfir={:.6} vs ap-verify={:.6}",
+        row_1k.left_ratio >= ref_worst_l - 1e-6 && row_1k.left_ratio >= steady_1k - 1e-3,
+        "RC3/§8.4 bound violated: roomfir={:.6}, ref={:.6}, |H(1k)|={:.6}",
         row_1k.left_ratio,
-        ref_worst_l
+        ref_worst_l,
+        steady_1k
     );
-    // +4 dB peaking boost at 1 kHz MUST produce peak expansion > 1.2x (> +1.5 dB).
-    assert!(row_1k.left_ratio > 1.2, "got left_ratio={:.3}", row_1k.left_ratio);
+    // RC4: 20 Hz burst at 384 kHz must fit >= 5 full cycles (>= 96,000 samples)!
+    let sigs_20 = band_stress_signals(20.0, 384_000.0);
+    assert!(sigs_20[0].len() >= 96_000, "RC4: got 20 Hz burst len={}", sigs_20[0].len());
 }
 
 #[test]

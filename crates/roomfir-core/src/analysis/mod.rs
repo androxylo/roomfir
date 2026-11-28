@@ -147,33 +147,41 @@ impl LogFreqGrid {
 }
 
 /// Interpolate a sorted `(freqs, values)` curve onto `target_freqs` in log-frequency space
-/// (clamping safely at endpoints).
+/// (clamping safely at endpoints without panicking on malformed inputs, AN11).
 pub fn interp_log_freq(src_freqs: &[f64], src_vals: &[f64], target_freqs: &[f64]) -> Vec<f64> {
-    assert_eq!(src_freqs.len(), src_vals.len());
-    if src_freqs.is_empty() {
+    let n = src_freqs.len().min(src_vals.len());
+    if n == 0 {
         return vec![0.0; target_freqs.len()];
     }
-    let last = src_freqs.len() - 1;
+    let sf = &src_freqs[..n];
+    let sv = &src_vals[..n];
+    let last = n - 1;
     let mut out = Vec::with_capacity(target_freqs.len());
     for &f in target_freqs {
-        if !f.is_finite() || f <= src_freqs[0] {
-            out.push(src_vals[0]);
+        if !f.is_finite() || f <= 0.0 || !sf[0].is_finite() || f <= sf[0] {
+            out.push(if sv[0].is_finite() { sv[0] } else { 0.0 });
             continue;
         }
-        if f >= src_freqs[last] {
-            out.push(src_vals[last]);
+        if !sf[last].is_finite() || f >= sf[last] {
+            out.push(if sv[last].is_finite() { sv[last] } else { 0.0 });
             continue;
         }
-        let idx = src_freqs.partition_point(|&sf| sf < f).clamp(1, last);
-        let f0 = src_freqs[idx - 1];
-        let f1 = src_freqs[idx];
-        let denom = (f1 / f0).ln();
-        let t = if denom.abs() < 1e-12 {
-            0.0
+        let idx = sf.partition_point(|&x| x < f).clamp(1, last);
+        let f0 = sf[idx - 1];
+        let f1 = sf[idx];
+        let v0 = if sv[idx - 1].is_finite() { sv[idx - 1] } else { 0.0 };
+        let v1 = if sv[idx].is_finite() { sv[idx] } else { v0 };
+        let t = if f0.is_finite() && f1.is_finite() && f0 > 0.0 && f1 > f0 {
+            let denom = (f1 / f0).ln();
+            if denom.abs() < 1e-12 {
+                0.0
+            } else {
+                ((f / f0).ln() / denom).clamp(0.0, 1.0)
+            }
         } else {
-            ((f / f0).ln() / denom).clamp(0.0, 1.0)
+            0.0
         };
-        out.push(src_vals[idx - 1] + t * (src_vals[idx] - src_vals[idx - 1]));
+        out.push(v0 + t * (v1 - v0));
     }
     out
 }

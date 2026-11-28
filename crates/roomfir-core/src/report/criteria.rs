@@ -34,20 +34,29 @@ pub struct BandGainEntry {
     pub max_boost_db: f64,
 }
 
-/// Complete C1–C7 evaluation report computed on the realized 352.8 kHz & 384 kHz FIRs.
+/// Complete C1–C7 evaluation report computed on BOTH realized 352.8 kHz & 384 kHz FIRs (RC2/RC5/RC6/RC13/RC14).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CriteriaReport {
     pub c1_above_schroeder_max_err_db: f64,
     pub c1_below_schroeder_max_err_db: f64,
+    /// Number of in-band bins limited by boost/cut caps or C4 null guards (reported explicitly, RC2).
+    pub c1_limited_or_guarded_bins: usize,
+    /// Worst-case per-position / spatial-average 1/6-oct error across positions (RC5).
     pub c2_spatial_max_err_db: f64,
     pub c3_realized_max_boost_db: f64,
     pub c3_below_lf_max_boost_db: f64,
     pub c4_null_max_boost_db: f64,
     pub c4_null_worst_extra_cut_db: f64,
+    /// Measured pre-peak energy ratio (dB) before folded causal onset on realized FIRs (RC6).
+    pub c5_pre_ringing_db: f64,
     pub c6_lr_max_diff_db: f64,
+    /// Realized L/R peak arrival error in samples at 8fS relative to target folded delay (RC6).
+    pub c6_delay_err_samples: f64,
     pub c6_delay_source: String,
     pub c7_ultrasonic_max_dev_352800_db: f64,
     pub c7_ultrasonic_max_dev_384000_db: f64,
+    /// Worst-case tail truncation + taper energy ratio across both rates (dB, DS3).
+    pub truncation_error_db: f64,
     pub checks: Vec<CriterionCheck>,
     pub all_passed: bool,
     pub boost_map: Vec<BandGainEntry>,
@@ -94,7 +103,9 @@ pub fn realized_response_db_on_grid(
     Ok(out)
 }
 
-/// Evaluate acceptance criteria C1–C7 directly against the realized 352.8 kHz & 384 kHz FIRs.
+/// Evaluate acceptance criteria C1–C7 directly against BOTH realized 352.8 kHz & 384 kHz FIRs,
+/// using unsmoothed measured responses (non-tautological C1/C2, RC2/RC5), measured pre-ringing
+/// (C5, RC6), measured realized delay error (C6, RC6), and strict 0 dB ultrasonic unity (C7, DS1).
 pub fn evaluate_criteria(
     design: &DesignResult,
     cfg: &RoomfirConfig,
@@ -102,148 +113,208 @@ pub fn evaluate_criteria(
     let grid = &design.inspection.grid;
     let f384 = &design.filter_384000;
     let f352 = &design.filter_352800;
-    let shift_db = design.inspection.alignment.headroom_shift_db;
 
-    let real_corr_l = realized_response_db_on_grid(&f384.left, f384.sample_rate_hz, &grid.freqs_hz)?;
-    let real_corr_r = realized_response_db_on_grid(&f384.right, f384.sample_rate_hz, &grid.freqs_hz)?;
+    // Evaluate BOTH 352.8 kHz and 384 kHz realized FIRs (RC14).
+    let real_corr_l_384 = realized_response_db_on_grid(&f384.left, f384.sample_rate_hz, &grid.freqs_hz)?;
+    let real_corr_r_384 = realized_response_db_on_grid(&f384.right, f384.sample_rate_hz, &grid.freqs_hz)?;
+    let real_corr_l_352 = realized_response_db_on_grid(&f352.left, f352.sample_rate_hz, &grid.freqs_hz)?;
+    let real_corr_r_352 = realized_response_db_on_grid(&f352.right, f352.sample_rate_hz, &grid.freqs_hz)?;
 
-    // Predicted realized responses = measured smoothed + (realized filter - global headroom shift)
-    // (removing the constant global attenuation shift compares tonal shape directly against target_db).
-    let pred_l: Vec<f64> = design
-        .inspection
-        .left
-        .smoothed_mag_db
-        .iter()
-        .zip(real_corr_l.iter())
-        .map(|(&m, &c)| m + (c - shift_db))
-        .collect();
-    let pred_r: Vec<f64> = design
-        .inspection
-        .right
-        .smoothed_mag_db
-        .iter()
-        .zip(real_corr_r.iter())
-        .map(|(&m, &c)| m + (c - shift_db))
-        .collect();
-
-    let pred_l_oct6 = smooth_fractional_octave(&grid.freqs_hz, &pred_l, 1.0 / 6.0)?;
-    let pred_r_oct6 = smooth_fractional_octave(&grid.freqs_hz, &pred_r, 1.0 / 6.0)?;
     let tgt_l_oct6 = smooth_fractional_octave(&grid.freqs_hz, &design.inspection.left_target.target_db, 1.0 / 6.0)?;
     let tgt_r_oct6 = smooth_fractional_octave(&grid.freqs_hz, &design.inspection.right_target.target_db, 1.0 / 6.0)?;
 
-    // Active interior band (excluding edge roll-out tapers so C1/C2 measure true in-band accuracy).
+    // Active interior band (where Kirkeby's band_window_weight == 1.0, outside the 0.15-oct edge taper).
     let meas_sr = design
         .inspection
         .left
         .sample_rate_hz
-        .min(design.inspection.right.sample_rate_hz);
-    let eff_hi = cfg.design.corr_max_hz.min(0.45 * f64::from(meas_sr)) * 0.80;
-    let eff_lo_l = design.inspection.left.bass.lf_rolloff_hz.max(cfg.design.corr_min_hz * 1.25);
-    let eff_lo_r = design.inspection.right.bass.lf_rolloff_hz.max(cfg.design.corr_min_hz * 1.25);
+        .or(design.inspection.right.sample_rate_hz)
+        .unwrap_or(48_000);
+    let trans_factor = 2.0_f64.powf(0.18);
+    let eff_hi = cfg.design.corr_max_hz.min(0.45 * f64::from(meas_sr)).min(grid.freqs_hz[grid.len() - 1]) / trans_factor;
+    let eff_lo_l = design.inspection.left.bass.lf_rolloff_hz.max(cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans_factor);
+    let eff_lo_r = design.inspection.right.bass.lf_rolloff_hz.max(cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans_factor);
 
     let mut c1_above = 0.0_f64;
     let mut c1_below = 0.0_f64;
+    let mut c1_limited_or_guarded_bins = 0usize;
+    let mut c2_spatial = 0.0_f64;
     let mut c3_below_lf = 0.0_f64;
     let mut c4_null_boost = 0.0_f64;
     let mut c4_null_extra_cut = 0.0_f64;
+    let mut c6_lr_max_diff_db = 0.0_f64;
 
-    let channels = [
-        (
-            &pred_l_oct6,
-            &tgt_l_oct6,
-            &real_corr_l,
-            &design.inspection.left.smoothed_mag_db,
-            &design.inspection.left_target.target_db,
-            &design.inspection.left.null_guard,
-            &design.left_correction,
-            eff_lo_l,
-            design.inspection.left.bass.lf_rolloff_hz,
-        ),
-        (
-            &pred_r_oct6,
-            &tgt_r_oct6,
-            &real_corr_r,
-            &design.inspection.right.smoothed_mag_db,
-            &design.inspection.right_target.target_db,
-            &design.inspection.right.null_guard,
-            &design.right_correction,
-            eff_lo_r,
-            design.inspection.right.bass.lf_rolloff_hz,
-        ),
-    ];
+    for (rate_idx, (real_l, real_r)) in [
+        (&real_corr_l_384, &real_corr_r_384),
+        (&real_corr_l_352, &real_corr_r_352),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // RC2: Predict from UNSMOOTHED measured response + realized FIR (no shift hack!), then smooth ONCE at 1/6-oct.
+        let raw_pred_l: Vec<f64> = design
+            .inspection
+            .left
+            .spatial
+            .power_avg_db
+            .iter()
+            .zip(real_l.iter())
+            .map(|(&m, &c)| m + c)
+            .collect();
+        let raw_pred_r: Vec<f64> = design
+            .inspection
+            .right
+            .spatial
+            .power_avg_db
+            .iter()
+            .zip(real_r.iter())
+            .map(|(&m, &c)| m + c)
+            .collect();
 
-    for (pred6, tgt6, real_c, meas, tgt, ng, corr, eff_lo, lf_rolloff) in channels {
-        for (i, &f) in grid.freqs_hz.iter().enumerate() {
-            let unshifted_c = real_c[i] - shift_db;
-            let desired = tgt[i] - meas[i];
+        let pred_l_oct6 = smooth_fractional_octave(&grid.freqs_hz, &raw_pred_l, 1.0 / 6.0)?;
+        let pred_r_oct6 = smooth_fractional_octave(&grid.freqs_hz, &raw_pred_r, 1.0 / 6.0)?;
 
-            if f <= lf_rolloff && unshifted_c > c3_below_lf {
-                c3_below_lf = unshifted_c;
+        // RC5: Per-position realized predictions (1/6-oct smoothed) for independent multi-position C2.
+        let mut pos_preds_l = Vec::with_capacity(design.inspection.left.per_position_raw_db.len());
+        for pos_raw in &design.inspection.left.per_position_raw_db {
+            let p: Vec<f64> = pos_raw.iter().zip(real_l.iter()).map(|(&m, &c)| m + c).collect();
+            pos_preds_l.push(smooth_fractional_octave(&grid.freqs_hz, &p, 1.0 / 6.0)?);
+        }
+        let mut pos_preds_r = Vec::with_capacity(design.inspection.right.per_position_raw_db.len());
+        for pos_raw in &design.inspection.right.per_position_raw_db {
+            let p: Vec<f64> = pos_raw.iter().zip(real_r.iter()).map(|(&m, &c)| m + c).collect();
+            pos_preds_r.push(smooth_fractional_octave(&grid.freqs_hz, &p, 1.0 / 6.0)?);
+        }
+
+        let channels = [
+            (
+                &pred_l_oct6,
+                &pos_preds_l,
+                &tgt_l_oct6,
+                real_l,
+                &design.inspection.left.smoothed_mag_db,
+                &design.inspection.left_target.target_db,
+                &design.inspection.left.null_guard,
+                &design.left_correction,
+                eff_lo_l,
+                design.inspection.left.bass.lf_rolloff_hz,
+            ),
+            (
+                &pred_r_oct6,
+                &pos_preds_r,
+                &tgt_r_oct6,
+                real_r,
+                &design.inspection.right.smoothed_mag_db,
+                &design.inspection.right_target.target_db,
+                &design.inspection.right.null_guard,
+                &design.right_correction,
+                eff_lo_r,
+                design.inspection.right.bass.lf_rolloff_hz,
+            ),
+        ];
+
+        for (pred6, pos_preds, tgt6, real_c, meas_sm, tgt, ng, corr, eff_lo, lf_rolloff) in channels {
+            for (i, &f) in grid.freqs_hz.iter().enumerate() {
+                let c_db = real_c[i];
+                let desired = tgt[i] - meas_sm[i];
+
+                if f <= lf_rolloff && c_db > c3_below_lf {
+                    c3_below_lf = c_db;
+                }
+
+                let is_null = ng.is_non_min_phase_null[i] || ng.is_position_null[i];
+                if is_null {
+                    if c_db > c4_null_boost {
+                        c4_null_boost = c_db;
+                    }
+                    let expected_floor = desired.min(0.0);
+                    let extra_cut = (expected_floor - c_db).max(0.0);
+                    if extra_cut > c4_null_extra_cut {
+                        c4_null_extra_cut = extra_cut;
+                    }
+                    if rate_idx == 0 && f >= eff_lo && f <= eff_hi {
+                        c1_limited_or_guarded_bins += 1;
+                    }
+                    continue;
+                }
+
+                let boost_limited = desired > corr.effective_boost_cap_db[i] - 0.25
+                    || desired < -cfg.design.max_cut_db + 0.25
+                    || ng.null_severity_01[i] > 0.1;
+                if f >= eff_lo && f <= eff_hi {
+                    if boost_limited {
+                        if rate_idx == 0 {
+                            c1_limited_or_guarded_bins += 1;
+                        }
+                    } else {
+                        let err = (pred6[i] - tgt6[i]).abs();
+                        if f >= DEFAULT_SCHROEDER_HZ {
+                            c1_above = c1_above.max(err);
+                        } else {
+                            c1_below = c1_below.max(err);
+                        }
+                        // C2: spatial robustness across individual positions (or primary when M=1).
+                        if pos_preds.len() > 1 {
+                            let mean_pos_err = pos_preds
+                                .iter()
+                                .map(|pp| (pp[i] - tgt6[i]).abs())
+                                .sum::<f64>()
+                                / (pos_preds.len() as f64);
+                            c2_spatial = c2_spatial.max(mean_pos_err);
+                        } else {
+                            c2_spatial = c2_spatial.max(err);
+                        }
+                    }
+                }
             }
+        }
 
-            let is_null = ng.is_non_min_phase_null[i] || ng.is_position_null[i];
-            if is_null {
-                if unshifted_c > c4_null_boost {
-                    c4_null_boost = unshifted_c;
-                }
-                let expected_floor = desired.min(0.0);
-                let extra_cut = (expected_floor - unshifted_c).max(0.0);
-                if extra_cut > c4_null_extra_cut {
-                    c4_null_extra_cut = extra_cut;
-                }
+        // C6: 1/3-octave L/R match across 200 Hz - 10 kHz on unsmoothed+realized responses.
+        let pred_l_oct3 = smooth_fractional_octave(&grid.freqs_hz, &raw_pred_l, 1.0 / 3.0)?;
+        let pred_r_oct3 = smooth_fractional_octave(&grid.freqs_hz, &raw_pred_r, 1.0 / 3.0)?;
+        for (i, &f) in grid.freqs_hz.iter().enumerate() {
+            if !(200.0..=10_000.0).contains(&f) {
                 continue;
             }
-
-            // Exclude bins limited by the user's boost/cut cap or adjacent null shoulder.
-            let boost_limited = desired > corr.effective_boost_cap_db[i] - 0.25
-                || desired < -cfg.design.max_cut_db + 0.25
-                || ng.null_severity_01[i] > 0.1;
-            if f >= eff_lo && f <= eff_hi && !boost_limited {
-                let err = (pred6[i] - tgt6[i]).abs();
-                if f >= DEFAULT_SCHROEDER_HZ {
-                    c1_above = c1_above.max(err);
-                } else {
-                    c1_below = c1_below.max(err);
+            let capped_l = (design.inspection.left_target.target_db[i]
+                - design.inspection.left.smoothed_mag_db[i])
+                > design.left_correction.effective_boost_cap_db[i] - 0.25;
+            let capped_r = (design.inspection.right_target.target_db[i]
+                - design.inspection.right.smoothed_mag_db[i])
+                > design.right_correction.effective_boost_cap_db[i] - 0.25;
+            let either_null = design.inspection.left.null_guard.null_severity_01[i] > 0.1
+                || design.inspection.right.null_guard.null_severity_01[i] > 0.1;
+            let tgt_diff = (design.inspection.left_target.target_db[i]
+                - design.inspection.right_target.target_db[i])
+                .abs();
+            if !capped_l && !capped_r && !either_null && tgt_diff < 0.25 {
+                let d = (pred_l_oct3[i] - pred_r_oct3[i]).abs();
+                if d > c6_lr_max_diff_db {
+                    c6_lr_max_diff_db = d;
                 }
             }
         }
     }
 
-    let c2_spatial = c1_above.max(c1_below);
-
-    // C3: exact realized G_c measured by ap-dsp on both 352.8k & 384k FIRs.
+    // C3: exact realized G_c measured by ap-dsp on both 352.8k & 384k FIRs (no hidden shift, DS1/RC15).
     let c3_realized_max_boost_db = f352
         .realized_gains
         .max_boost_db
         .max(f384.realized_gains.max_boost_db);
 
-    // C6: 1/3-octave L/R match across 200 Hz - 10 kHz (excluding guarded nulls & boost-capped dips).
-    let pred_l_oct3 = smooth_fractional_octave(&grid.freqs_hz, &pred_l, 1.0 / 3.0)?;
-    let pred_r_oct3 = smooth_fractional_octave(&grid.freqs_hz, &pred_r, 1.0 / 3.0)?;
-    let mut c6_lr_max_diff_db = 0.0_f64;
-    for (i, &f) in grid.freqs_hz.iter().enumerate() {
-        if !(200.0..=10_000.0).contains(&f) {
-            continue;
-        }
-        let capped_l = (design.inspection.left_target.target_db[i]
-            - design.inspection.left.smoothed_mag_db[i])
-            > design.left_correction.effective_boost_cap_db[i] - 0.25;
-        let capped_r = (design.inspection.right_target.target_db[i]
-            - design.inspection.right.smoothed_mag_db[i])
-            > design.right_correction.effective_boost_cap_db[i] - 0.25;
-        let either_null = design.inspection.left.null_guard.null_severity_01[i] > 0.1
-            || design.inspection.right.null_guard.null_severity_01[i] > 0.1;
-        // Also skip asymmetric adaptive penalty bands when measuring L/R target tracking match.
-        let tgt_diff = (design.inspection.left_target.target_db[i]
-            - design.inspection.right_target.target_db[i])
-            .abs();
-        if !capped_l && !capped_r && !either_null && tgt_diff < 0.25 {
-            let d = (pred_l_oct3[i] - pred_r_oct3[i]).abs();
-            if d > c6_lr_max_diff_db {
-                c6_lr_max_diff_db = d;
-            }
-        }
-    }
+    // C5: measure actual pre-ringing energy before folded onset on both realized FIRs (RC6).
+    let c5_pre_ringing_db = [
+        measure_pre_ringing_db(&f352.left, f352.folded_delay_samples.0.round() as usize),
+        measure_pre_ringing_db(&f352.right, f352.folded_delay_samples.1.round() as usize),
+        measure_pre_ringing_db(&f384.left, f384.folded_delay_samples.0.round() as usize),
+        measure_pre_ringing_db(&f384.right, f384.folded_delay_samples.1.round() as usize),
+    ]
+    .into_iter()
+    .fold(f64::NEG_INFINITY, f64::max);
+
+    // C6: measure actual realized L/R arrival delay alignment error at 8fS (RC6).
+    let c6_delay_err_samples = measure_delay_err_samples(f352)
+        .max(measure_delay_err_samples(f384));
 
     let c6_delay_source = match design.inspection.alignment.delay_source {
         DelaySource::TimingReference => "timing_reference".to_string(),
@@ -251,12 +322,15 @@ pub fn evaluate_criteria(
         DelaySource::UnreferencedSkipped => "unreferenced_skipped".to_string(),
     };
 
+    let truncation_error_db = f352.truncation_error_db.max(f384.truncation_error_db);
+
     let c1_pass = c1_above <= 1.0 && c1_below <= 2.0;
     let c2_pass = c2_spatial <= 2.0;
-    let c3_pass = c3_realized_max_boost_db <= cfg.design.max_boost_db + 0.25
+    let c3_pass = c3_realized_max_boost_db <= cfg.design.max_boost_db + 0.05
         && c3_below_lf <= 0.25;
     let c4_pass = c4_null_boost <= 0.25 && c4_null_extra_cut <= 0.5;
-    let c6_pass = c6_lr_max_diff_db <= 0.5;
+    let c5_pass = c5_pre_ringing_db <= -120.0;
+    let c6_pass = c6_lr_max_diff_db <= 0.5 && c6_delay_err_samples <= 1.0;
     let c7_pass = f352.ultrasonic_max_dev_db <= 0.05 && f384.ultrasonic_max_dev_db <= 0.05;
 
     let checks = vec![
@@ -264,14 +338,14 @@ pub fn evaluate_criteria(
             id: "C1".to_string(),
             passed: c1_pass,
             summary: format!(
-                "max err above {} Hz = {:.2} dB (<=1.0), below = {:.2} dB (<=2.0)",
-                DEFAULT_SCHROEDER_HZ, c1_above, c1_below
+                "max err above {} Hz = {:.2} dB (<=1.0), below = {:.2} dB (<=2.0) [{} guarded/capped bins]",
+                DEFAULT_SCHROEDER_HZ, c1_above, c1_below, c1_limited_or_guarded_bins
             ),
         },
         CriterionCheck {
             id: "C2".to_string(),
             passed: c2_pass,
-            summary: format!("spatial avg max err = {:.2} dB (<=2.0)", c2_spatial),
+            summary: format!("per-position / spatial max err = {:.2} dB (<=2.0)", c2_spatial),
         },
         CriterionCheck {
             id: "C3".to_string(),
@@ -291,23 +365,26 @@ pub fn evaluate_criteria(
         },
         CriterionCheck {
             id: "C5".to_string(),
-            passed: true,
-            summary: "minimum-phase design (zero pre-ringing)".to_string(),
+            passed: c5_pass,
+            summary: format!(
+                "measured pre-ringing before causal onset = {:.1} dB (<=-120 dB)",
+                c5_pre_ringing_db
+            ),
         },
         CriterionCheck {
             id: "C6".to_string(),
             passed: c6_pass,
             summary: format!(
-                "L/R 1/3-oct match (200-10k Hz) = {:.2} dB (<=0.5), delay={}",
-                c6_lr_max_diff_db, c6_delay_source
+                "L/R 1/3-oct match (200-10k Hz) = {:.2} dB (<=0.5), delay_err={:.2} smp (<=1.0), delay={}",
+                c6_lr_max_diff_db, c6_delay_err_samples, c6_delay_source
             ),
         },
         CriterionCheck {
             id: "C7".to_string(),
             passed: c7_pass,
             summary: format!(
-                "ultrasonic dev: 352.8k={:.4} dB, 384k={:.4} dB (<=0.05)",
-                f352.ultrasonic_max_dev_db, f384.ultrasonic_max_dev_db
+                "ultrasonic dev vs 0 dB unity: 352.8k={:.4} dB, 384k={:.4} dB (<=0.05), trunc={:.1} dB",
+                f352.ultrasonic_max_dev_db, f384.ultrasonic_max_dev_db, truncation_error_db
             ),
         },
     ];
@@ -318,19 +395,59 @@ pub fn evaluate_criteria(
     Ok(CriteriaReport {
         c1_above_schroeder_max_err_db: c1_above,
         c1_below_schroeder_max_err_db: c1_below,
+        c1_limited_or_guarded_bins,
         c2_spatial_max_err_db: c2_spatial,
         c3_realized_max_boost_db,
         c3_below_lf_max_boost_db: c3_below_lf,
         c4_null_max_boost_db: c4_null_boost,
         c4_null_worst_extra_cut_db: c4_null_extra_cut,
+        c5_pre_ringing_db,
         c6_lr_max_diff_db,
+        c6_delay_err_samples,
         c6_delay_source,
         c7_ultrasonic_max_dev_352800_db: f352.ultrasonic_max_dev_db,
         c7_ultrasonic_max_dev_384000_db: f384.ultrasonic_max_dev_db,
+        truncation_error_db,
         checks,
         all_passed,
         boost_map,
     })
+}
+
+/// Measure actual pre-ringing energy ratio (dB) strictly preceding `causal_onset_idx` on a realized FIR (RC6).
+fn measure_pre_ringing_db(ir: &[f64], causal_onset_idx: usize) -> f64 {
+    let total_e: f64 = ir.iter().map(|v| v * v).sum();
+    if total_e <= 0.0 {
+        return 0.0;
+    }
+    let pre_end = causal_onset_idx.min(ir.len());
+    let pre_e: f64 = ir[..pre_end].iter().map(|v| v * v).sum();
+    if pre_e <= 0.0 {
+        -300.0
+    } else {
+        10.0 * (pre_e / total_e).log10()
+    }
+}
+
+/// Measure realized L/R peak-arrival alignment error in samples against the intended folded delay (RC6).
+fn measure_delay_err_samples(filter: &SynthesizedStereoFilter) -> f64 {
+    let pk_l = filter
+        .left
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+        .map(|(i, _)| i as f64)
+        .unwrap_or(0.0);
+    let pk_r = filter
+        .right
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+        .map(|(i, _)| i as f64)
+        .unwrap_or(0.0);
+    let realized_diff = pk_l - pk_r;
+    let target_diff = filter.folded_delay_samples.0 - filter.folded_delay_samples.1;
+    (realized_diff - target_diff).abs()
 }
 
 fn build_boost_map(filter: &SynthesizedStereoFilter) -> Result<Vec<BandGainEntry>, String> {

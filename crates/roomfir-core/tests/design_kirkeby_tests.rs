@@ -157,10 +157,12 @@ fn kirkeby_enforces_c3_boost_caps_lf_rolloff_and_c4_null_guard() {
     )
     .unwrap();
 
+    // Pass explicit zero EGD (known minimum-phase dip at 400 Hz) + position null mask at 1200 Hz.
+    let zero_egd = vec![0.0_f64; n];
     let null_guard = build_null_guard(
         &grid.freqs_hz,
         &meas_db,
-        None,
+        Some(&zero_egd),
         Some(&pos_null_mask),
         &NullGuardConfig::default(),
     )
@@ -236,8 +238,9 @@ fn review1_d2_d7_deep_min_phase_notch_not_guarded_and_nmp_null_strictly_zero_boo
     let fs_f = f64::from(fs);
     let grid = LogFreqGrid::standard_audio();
 
-    // D7: deep -24 dB minimum-phase notch must NOT cepstrally alias into a false non-min-phase flag.
-    let deep_mp_ir = synth_min_phase_dip_ir(fs_f, 500.0, -24.0, 5.0, 16_384);
+    // D7 / DS6: deep -40 dB Q=30 minimum-phase notch at 500 Hz (zeros at r ~= 0.99989, fully
+    // decayed over 8192 samples = ~9 time constants) must NOT cepstrally alias into a false NMP flag.
+    let deep_mp_ir = synth_min_phase_dip_ir(fs_f, 500.0, -40.0, 30.0, 8_192);
     let arr = find_direct_arrival(&deep_mp_ir, None).unwrap();
     let fdw = compute_fdw_spectrum(&deep_mp_ir, fs, arr.peak_index, &grid, &FdwConfig::default()).unwrap();
     let egd = compute_excess_group_delay_cycles(&deep_mp_ir, fs, arr.peak_index, &grid).unwrap();
@@ -252,9 +255,46 @@ fn review1_d2_d7_deep_min_phase_notch_not_guarded_and_nmp_null_strictly_zero_boo
     let i_500 = grid.nearest_index(500.0);
     assert!(
         !guard.is_non_min_phase_null[i_500],
-        "D7: deep min-phase notch falsely flagged (egd={:.3} cycles)",
+        "DS6/D7: deep -40 dB Q=30 min-phase notch falsely flagged (egd={:.3} cycles)",
         guard.excess_gd_cycles[i_500]
     );
+
+    // DS2: reverberant IR with a min-phase -8 dB dip at 2 kHz + late 0.4 s RT60 tail must NOT
+    // false-flag 100% of bins above 1 kHz!
+    let mut rev_ir = synth_min_phase_dip_ir(fs_f, 2_000.0, -8.0, 4.0, 24_000);
+    let mut lcg = 0x1234_5678_u64;
+    for k in 600..rev_ir.len() {
+        // Late diffuse tail starting at 12.5 ms (~0.35 s RT60 decay)
+        lcg = lcg.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let noise = ((lcg >> 33) as f64) / (u32::MAX as f64) * 2.0 - 1.0;
+        let t_s = (k as f64) / fs_f;
+        rev_ir[k] += 0.04 * (-t_s / 0.06).exp() * noise;
+    }
+    let rev_arr = find_direct_arrival(&rev_ir, None).unwrap();
+    let rev_fdw = compute_fdw_spectrum(&rev_ir, fs, rev_arr.peak_index, &grid, &FdwConfig::default()).unwrap();
+    let rev_egd = compute_excess_group_delay_cycles(&rev_ir, fs, rev_arr.peak_index, &grid).unwrap();
+    let rev_guard = build_null_guard(
+        &grid.freqs_hz,
+        &rev_fdw.mag_db,
+        Some(&rev_egd),
+        None,
+        &NullGuardConfig::default(),
+    )
+    .unwrap();
+    let i_2k = grid.nearest_index(2_000.0);
+    assert!(
+        !rev_guard.is_non_min_phase_null[i_2k],
+        "DS2: min-phase 2 kHz dip in reverberant IR was falsely flagged (egd={:.3} cycles)",
+        rev_guard.excess_gd_cycles[i_2k]
+    );
+
+    // DS4: FR-only (excess_gd_cycles = None) conservatively guards deep dips >= 3.5 dB by default.
+    let mut fr_only_mag = vec![75.0_f64; grid.len()];
+    let i_600 = grid.nearest_index(600.0);
+    fr_only_mag[i_600] = 65.0; // -10 dB unverified dip
+    let fr_guard = build_null_guard(&grid.freqs_hz, &fr_only_mag, None, None, &NullGuardConfig::default())
+        .unwrap();
+    assert!(fr_guard.is_non_min_phase_null[i_600], "DS4: FR-only deep dip must be conservatively guarded");
 
     // D2: a non-min-phase null right at threshold (egd = 0.40 -> severity 0.76) must still get
     // strictly 0.0 dB boost (NOT +1.5 dB!) AND must NOT be cut deeper (D1).

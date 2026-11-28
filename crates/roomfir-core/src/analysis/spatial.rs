@@ -75,6 +75,7 @@ pub fn spatial_power_average(
         let avg_db = power_to_db(sum_power * inv_m);
         let spread = if m > 1 { max_db - min_db } else { 0.0 };
         let mean_db = sum_db * inv_m;
+        // Unbiased sample standard deviation (divide by M - 1, AN12).
         let variance = if m > 1 {
             position_mags_db
                 .iter()
@@ -83,7 +84,7 @@ pub fn spatial_power_average(
                     d * d
                 })
                 .sum::<f64>()
-                * inv_m
+                / ((m - 1) as f64)
         } else {
             0.0
         };

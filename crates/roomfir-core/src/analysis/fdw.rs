@@ -89,12 +89,12 @@ pub fn compute_fdw_spectrum(
         .ceil() as usize)
         .min(peak_index);
 
-    // Zero-pad >= 4x the active window span (up to 2^18 = 262,144 -> 0.183 Hz bins @ 48 kHz)
-    // so linear complex-bin interpolation on long modal tails stays accurate (< 0.1 dB ripple, D5).
+    // Zero-pad >= 8x the active window span (up to 2^19 = 524,288 -> 0.092 Hz bins @ 48 kHz)
+    // so linear complex-bin interpolation on long modal tails stays < 0.1 dB ripple (D5/AN5).
     let needed = (max_post_samples + max_pre_samples + 2)
-        .saturating_mul(4)
-        .max(32_768);
-    let fft_len = needed.next_power_of_two().clamp(32_768, 1 << 18);
+        .saturating_mul(8)
+        .max(65_536);
+    let fft_len = needed.next_power_of_two().clamp(65_536, 1 << 19);
 
     // Build log-spaced bank of post-window durations covering [min_post_s, max_post_s].
     let bank_count = cfg.bank_windows.clamp(2, 128);

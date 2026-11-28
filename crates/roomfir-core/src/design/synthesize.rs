@@ -37,9 +37,9 @@ pub struct SynthesizedStereoFilter {
     pub ultrasonic_ref_db: f64,
 }
 
-/// Synthesize one channel's minimum-phase FIR directly at `target_rate_hz` with optional
-/// integer + exact frequency-domain fractional delay `delay_s >= 0.0` and global passband gain
-/// offset `global_gain_db <= 0.0`.
+/// Synthesize one channel's minimum-phase FIR directly at `target_rate_hz` with pure integer-sample
+/// delay at `8fS` (`delay_s >= 0.0`) and exact magnitude unity (`0.0 dB` = `1.0`) above the
+/// measurement band up to `8fS / 2` (C7 / DS1 / DS9).
 pub fn synthesize_channel_min_phase(
     corr: &CorrectionCurve,
     meas_sample_rate_hz: u32,
@@ -48,6 +48,13 @@ pub fn synthesize_channel_min_phase(
     delay_s: f64,
     global_gain_db: f64,
 ) -> Result<(Vec<f64>, f64, f64), String> {
+    if corr.freqs_hz.len() != corr.correction_db.len() || corr.freqs_hz.len() < 2 {
+        return Err(format!(
+            "synthesize_channel_min_phase requires matching CorrectionCurve arrays (>= 2 bins, got {}/{})",
+            corr.freqs_hz.len(),
+            corr.correction_db.len()
+        ));
+    }
     if taps < 4_096 || !taps.is_power_of_two() || taps > MAX_CEPSTRUM_K {
         return Err(format!(
             "synthesize taps must be a power of two in [4096, {MAX_CEPSTRUM_K}], got {taps}"
@@ -58,6 +65,9 @@ pub fn synthesize_channel_min_phase(
     }
     if !delay_s.is_finite() || delay_s < 0.0 {
         return Err(format!("invalid channel delay_s={delay_s}"));
+    }
+    if !global_gain_db.is_finite() || global_gain_db > 0.0 {
+        return Err(format!("invalid global_gain_db={global_gain_db}"));
     }
 
     // Use 2x FFT oversampling when it fits within ap-dsp's MAX_CEPSTRUM_K (2^20) to keep
@@ -125,35 +135,43 @@ pub fn synthesize_channel_min_phase(
         *v *= inv_k;
     }
 
-    // Measure truncation error (energy past kept `taps - d_int` samples relative to total energy).
+    // 5. Assemble final `taps`-length FIR with `d_int` leading zeros and gentle 2% tail cosine taper,
+    //    counting BOTH dropped tail energy and taper-removed energy in truncation_error_db (DS3).
     let keep = taps - d_int;
     let total_energy: f64 = time_full.iter().map(|v| v * v).sum();
     let dropped_energy: f64 = time_full[keep..].iter().map(|v| v * v).sum();
-    let truncation_error_db = if total_energy > 0.0 && dropped_energy > 0.0 {
-        10.0 * (dropped_energy / total_energy).log10()
-    } else {
-        -300.0
-    };
 
-    // 5. Assemble final `taps`-length FIR with `d_int` leading zeros and gentle 2% tail cosine taper.
     let mut ir = vec![0.0_f64; taps];
     ir[d_int..].copy_from_slice(&time_full[..keep]);
     let taper_len = (keep / 50).clamp(64, 4_096).min(keep);
     let taper_start = taps - taper_len;
+    let mut taper_removed_energy = 0.0_f64;
     for i in 0..taper_len {
         let t = (i as f64) / ((taper_len - 1).max(1) as f64);
-        ir[taper_start + i] *= 0.5 * (1.0 + (PI * t).cos());
+        let w = 0.5 * (1.0 + (PI * t).cos());
+        let orig = ir[taper_start + i];
+        let diff = orig * (1.0 - w);
+        taper_removed_energy += diff * diff;
+        ir[taper_start + i] = orig * w;
     }
 
-    // 6. Measure actual ultrasonic flatness on the realized truncated FIR (C7 verification!).
+    let err_energy = dropped_energy + taper_removed_energy;
+    let truncation_error_db = if total_energy > 0.0 && err_energy > 0.0 {
+        10.0 * (err_energy / total_energy).log10()
+    } else {
+        -300.0
+    };
+
+    // 6. Measure actual ultrasonic flatness strictly against 0.0 dB unity (C7 / DS1 / RC13).
     let ultrasonic_max_dev_db =
-        measure_ultrasonic_deviation_db(&ir, target_rate_hz, meas_sample_rate_hz, global_gain_db)?;
+        measure_ultrasonic_deviation_db(&ir, target_rate_hz, meas_sample_rate_hz, 0.0)?;
 
     Ok((ir, truncation_error_db, ultrasonic_max_dev_db))
 }
 
-/// Synthesize a paired stereo FIR at `target_rate_hz` and measure exact realized `G_c` / `L1`
-/// using [`ap_dsp::convolution::measure_stereo_ir_gains`].
+/// Synthesize a paired stereo FIR at `target_rate_hz`, enforce exact realized `G_c <= max_boost_cap_db`
+/// via iterative positive-boost damping when finite-length ripple slightly overshoots (DS8), and
+/// measure exact realized `G_c` / `L1` using [`ap_dsp::convolution::measure_stereo_ir_gains`].
 pub fn synthesize_stereo_filter(
     left_corr: &CorrectionCurve,
     right_corr: &CorrectionCurve,
@@ -162,42 +180,68 @@ pub fn synthesize_stereo_filter(
     taps: usize,
     left_delay_s: f64,
     right_delay_s: f64,
-    global_gain_db: f64,
+    max_boost_cap_db: f64,
 ) -> Result<SynthesizedStereoFilter, String> {
-    let (left, trunc_l, ultra_l) = synthesize_channel_min_phase(
-        left_corr,
-        meas_sample_rate_hz,
-        target_rate_hz,
-        taps,
-        left_delay_s,
-        global_gain_db,
-    )?;
-    let (right, trunc_r, ultra_r) = synthesize_channel_min_phase(
-        right_corr,
-        meas_sample_rate_hz,
-        target_rate_hz,
-        taps,
-        right_delay_s,
-        global_gain_db,
-    )?;
-
-    let realized_gains = measure_stereo_ir_gains(&left, &right)?;
+    let mut cur_l = left_corr.clone();
+    let mut cur_r = right_corr.clone();
     let fs = f64::from(target_rate_hz);
 
-    Ok(SynthesizedStereoFilter {
-        sample_rate_hz: target_rate_hz,
-        taps,
-        left,
-        right,
-        realized_gains,
-        truncation_error_db: trunc_l.max(trunc_r),
-        ultrasonic_max_dev_db: ultra_l.max(ultra_r),
-        folded_delay_samples: ((left_delay_s * fs).round(), (right_delay_s * fs).round()),
-        ultrasonic_ref_db: global_gain_db,
-    })
+    let mut last_result = None;
+    for pass in 0..4 {
+        let (left, trunc_l, ultra_l) = synthesize_channel_min_phase(
+            &cur_l,
+            meas_sample_rate_hz,
+            target_rate_hz,
+            taps,
+            left_delay_s,
+            0.0,
+        )?;
+        let (right, trunc_r, ultra_r) = synthesize_channel_min_phase(
+            &cur_r,
+            meas_sample_rate_hz,
+            target_rate_hz,
+            taps,
+            right_delay_s,
+            0.0,
+        )?;
+
+        let realized_gains = measure_stereo_ir_gains(&left, &right)?;
+        let overshoot = realized_gains.max_boost_db - max_boost_cap_db;
+        last_result = Some(SynthesizedStereoFilter {
+            sample_rate_hz: target_rate_hz,
+            taps,
+            left,
+            right,
+            realized_gains,
+            truncation_error_db: trunc_l.max(trunc_r),
+            ultrasonic_max_dev_db: ultra_l.max(ultra_r),
+            folded_delay_samples: ((left_delay_s * fs).round(), (right_delay_s * fs).round()),
+            ultrasonic_ref_db: 0.0,
+        });
+
+        if overshoot <= 1e-4 || pass == 3 {
+            break;
+        }
+        // DS8: gently trim only positive boost bins so realized FIR strictly satisfies G_c <= cap
+        // without adding any global pad or disturbing ultrasonic unity (0.0 dB).
+        let trim = overshoot * 1.15;
+        for g in &mut cur_l.correction_db {
+            if *g > 0.0 {
+                *g = (*g - trim).max(0.0);
+            }
+        }
+        for g in &mut cur_r.correction_db {
+            if *g > 0.0 {
+                *g = (*g - trim).max(0.0);
+            }
+        }
+    }
+
+    Ok(last_result.expect("at least one synthesis pass"))
 }
 
-/// Verify ultrasonic response flatness of the realized FIR between `0.5 * meas_fs` and `0.45 * target_fs` (C7).
+/// Verify ultrasonic magnitude flatness of the realized FIR from `0.5 * meas_fs` up to `0.49 * target_fs`
+/// strictly against `expected_ref_db` (`0.0 dB` = exact unity, C7 / DS1 / RC13).
 fn measure_ultrasonic_deviation_db(
     ir: &[f64],
     target_rate_hz: u32,
@@ -216,8 +260,8 @@ fn measure_ultrasonic_deviation_db(
 
     let fs_out = f64::from(target_rate_hz);
     let bin_hz = fs_out / (fft_len as f64);
-    let f_start = (0.55 * f64::from(meas_sample_rate_hz)).max(24_000.0);
-    let f_end = 0.45 * fs_out;
+    let f_start = (0.50 * f64::from(meas_sample_rate_hz)).max(21_000.0);
+    let f_end = 0.49 * fs_out;
     let b0 = ((f_start / bin_hz).ceil() as usize).clamp(1, spec.len() - 1);
     let b1 = ((f_end / bin_hz).floor() as usize).clamp(b0, spec.len() - 1);
 

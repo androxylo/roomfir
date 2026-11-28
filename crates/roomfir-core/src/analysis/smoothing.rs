@@ -116,33 +116,74 @@ where
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut out = Vec::with_capacity(n);
+    let first_lf = log2_f[0];
+    let last_lf = log2_f[n - 1];
     for i in 0..n {
         let center_log2 = log2_f[i];
-        let half_width = (0.5 * width_oct_fn(freqs_hz[i])).max(1e-6);
+        // Hann window on [-half_width, +half_width] has FWHM and equivalent rectangular width
+        // equal to `half_width`, so `half_width = width` gives true 1/N-octave smoothing (AN1/D10).
+        let half_width = width_oct_fn(freqs_hz[i]).max(1e-6);
 
-        // Two-pointer window bounds on monotonic log2_f.
         let lo = log2_f.partition_point(|&lf| lf < center_log2 - half_width);
         let hi = log2_f.partition_point(|&lf| lf <= center_log2 + half_width);
 
         let mut num = 0.0_f64;
         let mut den = 0.0_f64;
+        let bin_df = |idx: usize| -> f64 {
+            if n == 1 {
+                1.0
+            } else if idx == 0 {
+                (log2_f[1] - log2_f[0]).abs().max(1e-9)
+            } else if idx + 1 == n {
+                (log2_f[n - 1] - log2_f[n - 2]).abs().max(1e-9)
+            } else {
+                0.5 * (log2_f[idx + 1] - log2_f[idx - 1]).abs().max(1e-9)
+            }
+        };
+
         for j in lo..hi {
             let d = ((log2_f[j] - center_log2) / half_width).clamp(-1.0, 1.0);
             let w = 0.5 * (1.0 + (PI * d).cos());
-            // Weight by local log-frequency bin width so non-uniform grids remain unbiased.
-            let df = if n == 1 {
-                1.0
-            } else if j == 0 {
-                (log2_f[1] - log2_f[0]).abs().max(1e-9)
-            } else if j + 1 == n {
-                (log2_f[n - 1] - log2_f[n - 2]).abs().max(1e-9)
-            } else {
-                0.5 * (log2_f[j + 1] - log2_f[j - 1]).abs().max(1e-9)
-            };
-            let wt = w * df;
+            let wt = w * bin_df(j);
             num += wt * power[j];
             den += wt;
         }
+
+        // Mirror-reflect grid edges so steep roll-offs near 20 Hz / 20 kHz are not biased one-sided (AN1).
+        if n > 1 && center_log2 - half_width < first_lf {
+            let mut j = 1usize;
+            while j < n {
+                let lf_ref = 2.0 * first_lf - log2_f[j];
+                if lf_ref < center_log2 - half_width {
+                    break;
+                }
+                let d = ((lf_ref - center_log2) / half_width).clamp(-1.0, 1.0);
+                let w = 0.5 * (1.0 + (PI * d).cos());
+                let wt = w * bin_df(j);
+                num += wt * power[j];
+                den += wt;
+                j += 1;
+            }
+        }
+        if n > 1 && center_log2 + half_width > last_lf {
+            let mut j = n - 2;
+            loop {
+                let lf_ref = 2.0 * last_lf - log2_f[j];
+                if lf_ref > center_log2 + half_width {
+                    break;
+                }
+                let d = ((lf_ref - center_log2) / half_width).clamp(-1.0, 1.0);
+                let w = 0.5 * (1.0 + (PI * d).cos());
+                let wt = w * bin_df(j);
+                num += wt * power[j];
+                den += wt;
+                if j == 0 {
+                    break;
+                }
+                j -= 1;
+            }
+        }
+
         if den > 0.0 {
             out.push(power_to_db(num / den));
         } else {
