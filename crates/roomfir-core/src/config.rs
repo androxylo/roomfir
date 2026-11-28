@@ -196,6 +196,18 @@ impl Default for FdwSettings {
     }
 }
 
+/// Target level anchoring strategy (Review #1 D6 / ULTIMATE §8.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetAnchorMode {
+    /// Shift both L & R target curves down together by `max(0, bass_bump_db)` so a flat speaker
+    /// with a `+3 dB` bass shelf needs `0 dB` bass boost (cuts mids/treble instead, saving headroom).
+    #[default]
+    PreferCuts,
+    /// Anchor flat mids/treble directly to `0 dB` gain (ultrasonic band sits at exact `1.000`).
+    Midband,
+}
+
 /// Base psychoacoustic target curve parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -212,6 +224,8 @@ pub struct AdaptiveTargetConfig {
     pub treble_tilt_start_hz: f64,
     /// Roll target off smoothly below the speaker's detected natural `-6 dB` LF rolloff (C3).
     pub respect_lf_rolloff: bool,
+    /// Level-anchoring strategy (`prefer_cuts` saves bass headroom per D6 / ULTIMATE §8.2).
+    pub anchor_mode: TargetAnchorMode,
     /// Optional path to a custom REW-format target `.txt` curve overriding the parametric base curve.
     pub custom_curve_path: Option<String>,
 }
@@ -225,6 +239,7 @@ impl Default for AdaptiveTargetConfig {
             treble_tilt_db_per_oct: 0.0,
             treble_tilt_start_hz: 1_000.0,
             respect_lf_rolloff: true,
+            anchor_mode: TargetAnchorMode::PreferCuts,
             custom_curve_path: None,
         }
     }
@@ -277,6 +292,9 @@ pub struct FilterDesignConfig {
     pub taps: usize,
     /// Spatial spread threshold (dB) flagging position-dependent nulls (default `6.0`, C4).
     pub spatial_null_spread_db: f64,
+    /// Optional explicit inter-channel delay override in microseconds (`> 0` delays Left, `< 0` delays Right).
+    /// When `None`, inter-channel delay is folded automatically only if both L and R used a timing reference.
+    pub override_lr_delay_us: Option<f64>,
 }
 
 impl Default for FilterDesignConfig {
@@ -288,6 +306,7 @@ impl Default for FilterDesignConfig {
             corr_max_hz: 20_000.0,
             taps: 1 << 19,
             spatial_null_spread_db: 6.0,
+            override_lr_delay_us: None,
         }
     }
 }
