@@ -130,15 +130,12 @@ fn cli_inspect_design_and_verify_end_to_end_json() {
 }
 
 #[test]
-fn cli_rejects_missing_files_and_unimplemented_mcp_exits_nonzero() {
+fn cli_rejects_missing_files_cleanly() {
     let bad = Command::new(bin_path())
         .args(["inspect", "does_not_exist_12345.mdat"])
         .output()
         .unwrap();
     assert!(!bad.status.success());
-
-    let mcp = Command::new(bin_path()).arg("mcp").output().unwrap();
-    assert_eq!(mcp.status.code(), Some(2));
 }
 
 #[test]

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 androxylo
 
 mod commands;
+mod mcp;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -229,8 +230,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Mcp => {
-            eprintln!("roomfir mcp: not yet implemented (scheduled for Step 11)");
-            Ok(ExitCode::from(2))
+            mcp::run_stdio_server()?;
+            Ok(ExitCode::SUCCESS)
         }
     }
 }

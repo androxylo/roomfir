@@ -2,19 +2,56 @@
 
 Measurement-driven room-correction FIR filter generator in Rust, built to pair directly with [`audiophile_player`](https://github.com/androxylo/audiophile_player).
 
-## Goals
-- **Native REW `.mdat` input** (plus exported mono IR WAV and `.txt` fallback) — reads impulse responses, harmonic distortion (`H2`–`H9` / THD), calibration state, and timing-reference metadata directly.
-- **Measurement-driven adaptive target curve:** flat mids and treble, **+3 dB psychoacoustic bass bump**, automatic **bass resonance** anti-boom penalty, and **decay (CSD) + harmonic distortion** annoyance penalties (configurable via TOML/CLI).
-- **Minimum-phase Kirkeby inversion** with boost caps, natural LF rolloff protection, non-minimum-phase & position-dependent null guards, and L/R matching with conditional `8fS` delay folding.
-- **Direct independent synthesis at 352,800 Hz and 384,000 Hz** (`8fS`) with exact unity above the measurement band and bit-exact `G_c` parity with `ap-dsp`.
-- **CLI + MCP stdio server (`roomfir mcp`)** so AI assistants can inspect measurements, design filters, and verify outputs directly.
+## Features
+- **Native REW `.mdat` parser in pure Rust** (plus mono IR `.wav` and REW FR `.txt` fallbacks) — extracts impulse responses, harmonic distortion (`H2`–`H9` / THD), embedded calibration state (`CalibrationState` double-cal guard), and timing-reference metadata directly.
+- **Measurement-driven adaptive target curve:** flat mids and treble, **+3 dB psychoacoustic bass shelf** (with headroom-saving `prefer_cuts` anchoring), automatic **bass resonance** anti-boom attenuation, and **CSD decay + perceptually weighted harmonic distortion** penalties + boost locks.
+- **Minimum-phase Kirkeby inversion** with C3 boost/cut caps, natural LF `−6 dB` rolloff guard, C4 non-minimum-phase & position-dependent null guard, and C6 L/R level matching + conditional `8fS` integer-sample delay folding.
+- **Independent direct `352,800 Hz` and `384,000 Hz` (`8fS`) synthesis** using `ap-dsp`'s audited cepstrum, exact ultrasonic flatness above the measurement band (C7), and exact realized `G_c` / `L1` parity with `ap-dsp`.
+- **Suite room-profile bundle (`ap.room_profile/1`):** exports `profile.yaml`, `ir_352800.f64.wav`, `ir_384000.f64.wav`, `curve.csv`, `peak_expansion.csv` (31-band transient peak-expansion stress contract), `report.md`, and REW-importable `rew/*.txt` overlays.
+- **Headless CLI (`--json`) & MCP stdio server (`roomfir mcp`)** so AI assistants can inspect measurements, design filters, and verify outputs directly.
 
-## Development Setup
+## Quick Start
 
 `roomfir` expects [`audiophile_player`](https://github.com/androxylo/audiophile_player) checked out as a sibling directory (`../audiophile_player`) during local development so it reuses `ap-core`, `ap-dsp`, and `ap-verify` with zero DSP duplication.
 
 ```bash
+# Build and test
 cargo test --workspace
+
+# Inspect a REW .mdat file (or L/R mono IR WAVs)
+cargo run --release -- inspect path/to/rs225_2.mdat
+
+# Design paired 352.8 kHz and 384 kHz filters into an ap.room_profile/1 folder
+cargo run --release -- design path/to/rs225_2.mdat --out ./out_profile
+
+# Verify a generated stereo FIR WAV through ap-dsp's UPOLS engine
+cargo run --release -- verify ./out_profile/ir_384000.f64.wav
+
+# Generate a customizable TOML config
+cargo run --release -- config-init --out roomfir.toml
+```
+
+All commands accept `--json` for machine-readable headless output.
+
+## MCP Server Setup (`roomfir mcp`)
+
+`roomfir mcp` speaks newline-delimited JSON-RPC 2.0 over stdio and exposes four tools:
+- `inspect_measurements`
+- `design_filters`
+- `verify_filter`
+- `default_config`
+
+Build the release binary (`cargo build --release`) and add it to your MCP client configuration:
+
+```json
+{
+  "mcpServers": {
+    "roomfir": {
+      "command": "/path/to/roomfir/target/release/roomfir",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
 ## License

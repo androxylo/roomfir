@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 androxylo
+
+use std::f64::consts::PI;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+
+fn bin_path() -> &'static str {
+    env!("CARGO_BIN_EXE_roomfir")
+}
+
+fn write_mono_f32_wav(path: &Path, sample_rate_hz: u32, samples: &[f64]) {
+    let data_bytes = (samples.len() * 4) as u32;
+    let riff_size = 4 + 24 + 8 + data_bytes;
+    let mut f = File::create(path).unwrap();
+    f.write_all(b"RIFF").unwrap();
+    f.write_all(&riff_size.to_le_bytes()).unwrap();
+    f.write_all(b"WAVE").unwrap();
+    f.write_all(b"fmt ").unwrap();
+    f.write_all(&16u32.to_le_bytes()).unwrap();
+    f.write_all(&3u16.to_le_bytes()).unwrap();
+    f.write_all(&1u16.to_le_bytes()).unwrap();
+    f.write_all(&sample_rate_hz.to_le_bytes()).unwrap();
+    f.write_all(&(sample_rate_hz * 4).to_le_bytes()).unwrap();
+    f.write_all(&4u16.to_le_bytes()).unwrap();
+    f.write_all(&32u16.to_le_bytes()).unwrap();
+    f.write_all(b"data").unwrap();
+    f.write_all(&data_bytes.to_le_bytes()).unwrap();
+    for &s in samples {
+        f.write_all(&(s as f32).to_le_bytes()).unwrap();
+    }
+}
+
+fn synth_peaking_ir(fs: f64, f0_hz: f64, gain_db: f64, q: f64, len: usize, lead: usize) -> Vec<f64> {
+    let a = 10.0_f64.powf(gain_db / 40.0);
+    let w0 = 2.0 * PI * f0_hz / fs;
+    let alpha = w0.sin() / (2.0 * q);
+    let b0 = 1.0 + alpha * a;
+    let b1 = -2.0 * w0.cos();
+    let b2 = 1.0 - alpha * a;
+    let a0 = 1.0 + alpha / a;
+    let a1 = -2.0 * w0.cos();
+    let a2 = 1.0 - alpha / a;
+    let (b0, b1, b2, a1, a2) = (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+    let mut ir = vec![0.0_f64; len];
+    let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+    for (n, dst) in ir[lead..].iter_mut().enumerate() {
+        let x0 = if n == 0 { 1.0 } else { 0.0 };
+        let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        *dst = y0;
+        x2 = x1;
+        x1 = x0;
+        y2 = y1;
+        y1 = y0;
+    }
+    ir
+}
+
+#[test]
+fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
+    let mut tmp = PathBuf::from(std::env::temp_dir());
+    tmp.push(format!("roomfir_mcp_e2e_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let l_wav = tmp.join("L_seat.wav");
+    let r_wav = tmp.join("R_seat.wav");
+    write_mono_f32_wav(&l_wav, 48_000, &synth_peaking_ir(48_000.0, 75.0, 6.0, 4.0, 16_384, 2_050));
+    write_mono_f32_wav(&r_wav, 48_000, &synth_peaking_ir(48_000.0, 75.0, 5.0, 4.0, 16_384, 2_048));
+    let prof_dir = tmp.join("mcp_profile");
+    let wav_384 = prof_dir.join("ir_384000.f64.wav");
+
+    let mut child = Command::new(bin_path())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn roomfir mcp");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let mut send_raw = |line: &str| {
+        writeln!(stdin, "{line}").unwrap();
+        stdin.flush().unwrap();
+    };
+    let mut recv = || -> Value {
+        let mut line = String::new();
+        let n = stdout.read_line(&mut line).unwrap();
+        assert!(n > 0, "unexpected EOF from MCP server");
+        serde_json::from_str(&line).unwrap()
+    };
+
+    // 1. initialize + notification + ping
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2024-11-05" }
+    })).unwrap());
+    let init_resp = recv();
+    assert_eq!(init_resp["id"], 1);
+    assert_eq!(init_resp["result"]["serverInfo"]["name"], "roomfir");
+    assert_eq!(init_resp["result"]["protocolVersion"], "2024-11-05");
+
+    // Notification must not emit a response.
+    send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).unwrap());
+    send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" })).unwrap());
+    let ping_resp = recv();
+    assert_eq!(ping_resp["id"], 2);
+
+    // 2. tools/list
+    send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" })).unwrap());
+    let list_resp = recv();
+    let tools = list_resp["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "inspect_measurements",
+            "design_filters",
+            "verify_filter",
+            "default_config"
+        ]
+    );
+
+    // 3. default_config
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": { "name": "default_config", "arguments": {} }
+    })).unwrap());
+    let cfg_resp = recv();
+    assert_eq!(cfg_resp["result"]["isError"], false);
+    let cfg_payload: Value =
+        serde_json::from_str(cfg_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(cfg_payload["toml"].as_str().unwrap().contains("bass_bump_db"));
+
+    // 4. inspect_measurements
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {
+            "name": "inspect_measurements",
+            "arguments": {
+                "inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                "timing_ref": true
+            }
+        }
+    })).unwrap());
+    let insp_resp = recv();
+    assert_eq!(insp_resp["result"]["isError"], false);
+    let insp_json: Value =
+        serde_json::from_str(insp_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(insp_json["delay_source"], "timing_reference");
+
+    // 5. design_filters
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": {
+            "name": "design_filters",
+            "arguments": {
+                "inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                "out_dir": prof_dir.to_str().unwrap(),
+                "timing_ref": true,
+                "taps": 32768,
+                "format": "f64"
+            }
+        }
+    })).unwrap());
+    let des_resp = recv();
+    assert_eq!(des_resp["result"]["isError"], false);
+    let des_json: Value =
+        serde_json::from_str(des_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(des_json["manifest"]["schema"], "ap.room_profile/1");
+    assert!(wav_384.exists());
+
+    // 6. verify_filter
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+            "name": "verify_filter",
+            "arguments": { "wav_path": wav_384.to_str().unwrap() }
+        }
+    })).unwrap());
+    let ver_resp = recv();
+    assert_eq!(ver_resp["result"]["isError"], false);
+    let ver_json: Value =
+        serde_json::from_str(ver_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ver_json["upols_impulse_ok"], true);
+    assert!(ver_json["gc_parity_err_db"].as_f64().unwrap() < 1e-9);
+
+    // 7. Protocol & tool error handling without crashing the server loop.
+    send_raw("{not valid json");
+    let parse_err = recv();
+    assert_eq!(parse_err["error"]["code"], -32700);
+
+    send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 8, "method": "unknown/method" })).unwrap());
+    let meth_err = recv();
+    assert_eq!(meth_err["error"]["code"], -32601);
+
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": { "name": "verify_filter", "arguments": { "wav_path": "missing_file.wav" } }
+    })).unwrap());
+    let tool_err = recv();
+    assert_eq!(tool_err["result"]["isError"], true);
+
+    drop(send_raw);
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    let _ = fs::remove_dir_all(&tmp);
+}
