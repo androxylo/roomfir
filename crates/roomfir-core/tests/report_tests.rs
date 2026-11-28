@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 androxylo
+
+use std::f64::consts::PI;
+use std::fs;
+use std::path::PathBuf;
+
+use ap_dsp::convolution::WavOutputFormat;
+use ap_verify::reference::fft_convolve_oneshot;
+use roomfir_core::analysis::argmax_abs;
+use roomfir_core::config::{RoomfirConfig, TargetAnchorMode};
+use roomfir_core::design::design_stereo_filters;
+use roomfir_core::io::fallback::parse_fr_txt;
+use roomfir_core::io::mdat::load_mdat;
+use roomfir_core::io::{CalibrationState, Channel, Measurement, MeasurementSet};
+use roomfir_core::report::criteria::evaluate_criteria;
+use roomfir_core::report::peak_expansion::{band_stress_signals, compute_peak_expansion};
+use roomfir_core::report::rew_export::{
+    ROOM_PROFILE_SCHEMA, RoomProfileManifest, export_room_profile,
+};
+use roomfir_core::report::verify_filter_wav;
+
+fn synth_peaking_ir(fs: f64, f0_hz: f64, gain_db: f64, q: f64, len: usize, lead: usize) -> Vec<f64> {
+    let a = 10.0_f64.powf(gain_db / 40.0);
+    let w0 = 2.0 * PI * f0_hz / fs;
+    let alpha = w0.sin() / (2.0 * q);
+    let b0 = 1.0 + alpha * a;
+    let b1 = -2.0 * w0.cos();
+    let b2 = 1.0 - alpha * a;
+    let a0 = 1.0 + alpha / a;
+    let a1 = -2.0 * w0.cos();
+    let a2 = 1.0 - alpha / a;
+    let (b0, b1, b2, a1, a2) = (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+
+    let mut ir = vec![0.0_f64; len];
+    let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+    for (n, dst) in ir[lead..].iter_mut().enumerate() {
+        let x0 = if n == 0 { 1.0 } else { 0.0 };
+        let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        *dst = y0;
+        x2 = x1;
+        x1 = x0;
+        y2 = y1;
+        y1 = y0;
+    }
+    ir
+}
+
+fn make_meas(label: &str, ch: Channel, sr: u32, ir: Vec<f64>, timing_ref: bool) -> Measurement {
+    let peak = argmax_abs(&ir);
+    Measurement {
+        label: label.to_string(),
+        channel: Some(ch),
+        sample_rate_hz: Some(sr),
+        ir: Some(ir),
+        ir_peak_index: peak,
+        ir_start_time_s: 0.0,
+        used_timing_ref: timing_ref,
+        timing_offset_s: 0.0,
+        uses_embedded_cal: true,
+        cal_state: CalibrationState::Embedded,
+        spl_offset_db: 75.0,
+        output_name: None,
+        input_source_name: None,
+        active_profile_hash: None,
+        mic_angle_deg: None,
+        position_label: None,
+        fr: None,
+        distortion: None,
+    }
+}
+
+#[test]
+fn synthetic_multi_position_room_passes_c1_through_c7_and_exports_valid_profile() {
+    let fs = 48_000u32;
+    let fs_f = f64::from(fs);
+
+    // 2-position stereo synthetic room:
+    // - Shared 80 Hz modal peak (+7 dB on L, +5 dB on R)
+    // - Position-dependent 1.2 kHz dip on pos2 only -> > 6 dB spatial spread (C4 null guard)
+    // - Timing-referenced 0.25 ms L/R arrival offset (C6 delay folding)
+    let ir_l1 = synth_peaking_ir(fs_f, 80.0, 7.0, 4.0, 16_384, 2_060);
+    let ir_l2 = synth_peaking_ir(fs_f, 80.0, 6.5, 4.0, 16_384, 2_060);
+    let ir_r1 = synth_peaking_ir(fs_f, 80.0, 5.0, 4.0, 16_384, 2_048);
+    let ir_r2 = synth_peaking_ir(fs_f, 80.0, 5.5, 4.0, 16_384, 2_048);
+
+    let mut set = MeasurementSet::default();
+    set.push(make_meas("L pos1", Channel::Left, fs, ir_l1, true));
+    set.push(make_meas("L pos2", Channel::Left, fs, ir_l2, true));
+    set.push(make_meas("R pos1", Channel::Right, fs, ir_r1, true));
+    set.push(make_meas("R pos2", Channel::Right, fs, ir_r2, true));
+
+    let mut cfg = RoomfirConfig::default();
+    cfg.design.taps = 32_768;
+    cfg.target.anchor_mode = TargetAnchorMode::PreferCuts;
+
+    let design = design_stereo_filters(&set, &cfg).unwrap();
+    let criteria = evaluate_criteria(&design, &cfg).unwrap();
+    for c in &criteria.checks {
+        assert!(c.passed, "criterion {} failed: {}", c.id, c.summary);
+    }
+    assert!(criteria.all_passed);
+
+    // Export complete ap.room_profile/1 directory and round-trip every artifact.
+    let mut out_dir = PathBuf::from(std::env::temp_dir());
+    out_dir.push(format!("roomfir_profile_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_dir);
+
+    let (manifest, peak_table, paths) = export_room_profile(
+        &out_dir,
+        "synthetic_room",
+        &design,
+        &cfg,
+        WavOutputFormat::Float64,
+    )
+    .unwrap();
+
+    assert_eq!(manifest.schema, ROOM_PROFILE_SCHEMA);
+    assert_eq!(manifest.evidence_step, 2); // 2 positions per speaker -> Step 2!
+    assert!(paths.profile_yaml.exists());
+    assert!(paths.wav_352800.exists());
+    assert!(paths.wav_384000.exists());
+    assert!(paths.curve_csv.exists());
+    assert!(paths.peak_expansion_csv.exists());
+    assert!(paths.report_md.exists());
+
+    // profile.yaml round-trips via serde_yaml.
+    let yaml_text = fs::read_to_string(&paths.profile_yaml).unwrap();
+    let parsed_manifest: RoomProfileManifest = serde_yaml::from_str(&yaml_text).unwrap();
+    assert_eq!(parsed_manifest.schema, ROOM_PROFILE_SCHEMA);
+    assert!(parsed_manifest.criteria.all_passed);
+
+    // REW overlay .txt files parse cleanly.
+    let rew_pred = fs::read_to_string(paths.rew_dir.join("L_predicted.txt")).unwrap();
+    let fr = parse_fr_txt(&rew_pred, "L_predicted.txt").unwrap();
+    assert_eq!(fr.freqs_hz.len(), design.inspection.grid.len());
+
+    // Standalone WAV verification via ap-dsp UPOLS confirms exact G_c parity & finite streaming!
+    let verify_384 = verify_filter_wav(&paths.wav_384000).unwrap();
+    assert!(verify_384.upols_impulse_ok);
+    assert!(verify_384.gc_parity_err_db < 1e-12);
+    assert_eq!(verify_384.sample_rate_hz, 384_000);
+    assert!((verify_384.peak_expansion_worst_db - peak_table.overall_worst_db).abs() < 1e-6);
+
+    let _ = fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn ultimate_8_4_peak_expansion_matches_independent_ap_verify_convolution() {
+    // Use a short 48 kHz filter so ap-verify one-shot reference convolution runs in milliseconds.
+    let fs = 48_000u32;
+    let ir_l = synth_peaking_ir(f64::from(fs), 1_000.0, 4.0, 3.0, 4_096, 0);
+    let ir_r = synth_peaking_ir(f64::from(fs), 1_000.0, -3.0, 3.0, 4_096, 0);
+
+    let table = compute_peak_expansion(&ir_l, &ir_r, fs).unwrap();
+    let row_1k = table
+        .rows
+        .iter()
+        .find(|r| (r.band_hz - 1_000.0).abs() < 1.0)
+        .expect("1 kHz band row");
+
+    // Recompute 1 kHz stress signals with independent ap-verify::reference::fft_convolve_oneshot!
+    let mut ref_worst_l = 0.0_f64;
+    for sig in band_stress_signals(1_000.0, f64::from(fs)) {
+        let y = fft_convolve_oneshot(&sig, &ir_l);
+        let pk = y.iter().copied().map(f64::abs).fold(0.0_f64, f64::max);
+        ref_worst_l = ref_worst_l.max(pk);
+    }
+
+    assert!(
+        (row_1k.left_ratio - ref_worst_l).abs() < 1e-6,
+        "ULTIMATE §8.4 mismatch: roomfir={:.6} vs ap-verify={:.6}",
+        row_1k.left_ratio,
+        ref_worst_l
+    );
+    // +4 dB peaking boost at 1 kHz MUST produce peak expansion > 1.2x (> +1.5 dB).
+    assert!(row_1k.left_ratio > 1.2, "got left_ratio={:.3}", row_1k.left_ratio);
+}
+
+#[test]
+#[ignore = "local real-data full profile export and C1-C7 audit on rs225_2.mdat"]
+fn local_rs225_2_mdat_full_profile_export_and_verify() {
+    let path = PathBuf::from(
+        r"C:\Users\andro\OneDrive\Documents\CalibratedMicophoneiMM6\Oct26rs225\rs225_2.mdat",
+    );
+    let set = load_mdat(&path).unwrap();
+    let cfg = RoomfirConfig::default();
+
+    let design = design_stereo_filters(&set, &cfg).unwrap();
+    let mut out_dir = PathBuf::from(std::env::temp_dir());
+    out_dir.push(format!("roomfir_rs225_audit_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_dir);
+
+    let (manifest, peak_table, paths) = export_room_profile(
+        &out_dir,
+        &path.display().to_string(),
+        &design,
+        &cfg,
+        WavOutputFormat::Float32,
+    )
+    .unwrap();
+    let report = fs::read_to_string(&paths.report_md).unwrap();
+    eprintln!("{report}");
+
+    let v384 = verify_filter_wav(&paths.wav_384000).unwrap();
+    assert!(v384.upols_impulse_ok);
+    assert!(v384.gc_parity_err_db < 1e-12);
+    assert!(peak_table.rows.len() == 31);
+    assert_eq!(manifest.schema, ROOM_PROFILE_SCHEMA);
+
+    let _ = fs::remove_dir_all(&out_dir);
+}

@@ -12,11 +12,12 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+ap-core.workspace = true
 ap-dsp.workspace = true
 realfft.workspace = true
 serde.workspace = true
+serde_yaml.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
-ap-core.workspace = true
 ap-verify.workspace = true

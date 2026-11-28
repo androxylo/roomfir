@@ -10,6 +10,7 @@ pub mod analysis;
 pub mod config;
 pub mod design;
 pub mod io;
+pub mod report;
 pub mod target;
 
 pub use ap_dsp::convolution::{

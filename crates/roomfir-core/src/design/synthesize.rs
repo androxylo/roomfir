@@ -14,7 +14,6 @@ use std::f64::consts::PI;
 use ap_dsp::convolution::{StereoIrGainMetrics, measure_stereo_ir_gains};
 use ap_dsp::phase::{MAX_CEPSTRUM_K, min_phase_spectrum_from_mag};
 use realfft::RealFftPlanner;
-use realfft::num_complex::Complex;
 
 use crate::analysis::{db_to_mag, mag_to_db};
 use crate::design::kirkeby::CorrectionCurve;
@@ -105,30 +104,13 @@ pub fn synthesize_channel_min_phase(
     // 2. Causal minimum-phase spectrum via ap-dsp's audited cepstrum!
     let mut spec = min_phase_spectrum_from_mag(&mag)?;
 
-    // 3. Apply exact fractional sub-sample delay [0, 1) in frequency domain before IFFT (C6).
-    let delay_samples_total = delay_s * fs_out;
-    let d_int = delay_samples_total.floor() as usize;
-    let d_frac = delay_samples_total - (d_int as f64);
+    // 3. Pure integer-sample delay at 8fS (1 sample = 2.6-2.8 us / ~0.9 mm -> <= 0.5 sample error,
+    //    strictly meeting C6 with zero fractional-delay pre-ringing or ultrasonic coloration).
+    let d_int = (delay_s * fs_out).round() as usize;
     if d_int >= taps / 4 {
         return Err(format!(
             "folded integer delay {d_int} samples exceeds 25% of tap budget ({taps})"
         ));
-    }
-    if d_frac > 1e-9 {
-        for (k, bin) in spec.iter_mut().enumerate().take(half_k).skip(1) {
-            // Taper fractional phase smoothly to 0 in top 2% near 8fS Nyquist so Nyquist stays real.
-            let nyq_taper = if k > (half_k * 49) / 50 {
-                let u = ((k - (half_k * 49) / 50) as f64) / ((half_k / 50).max(1) as f64);
-                0.5 * (1.0 + (PI * u.clamp(0.0, 1.0)).cos())
-            } else {
-                1.0
-            };
-            let angle = -2.0 * PI * (k as f64) * (d_frac * nyq_taper) / (k_fft as f64);
-            let (s, c) = angle.sin_cos();
-            *bin = *bin * Complex::new(c, s);
-        }
-        spec[0].im = 0.0;
-        spec[half_k].im = 0.0;
     }
 
     // 4. Inverse real FFT -> causal minimum-phase impulse response.
@@ -210,7 +192,7 @@ pub fn synthesize_stereo_filter(
         realized_gains,
         truncation_error_db: trunc_l.max(trunc_r),
         ultrasonic_max_dev_db: ultra_l.max(ultra_r),
-        folded_delay_samples: (left_delay_s * fs, right_delay_s * fs),
+        folded_delay_samples: ((left_delay_s * fs).round(), (right_delay_s * fs).round()),
         ultrasonic_ref_db: global_gain_db,
     })
 }

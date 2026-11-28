@@ -25,6 +25,7 @@ ap-verify = { path = "../audiophile_player/crates/ap-verify" }
 roomfir-core = { path = "crates/roomfir-core" }
 realfft = "3.4"
 serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
 toml = "0.8"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 
