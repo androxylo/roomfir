@@ -2,9 +2,12 @@
 // Copyright (C) 2026 androxylo
 
 //! Acoustic measurement analysis: arrival detection, FDW, multi-position spatial averaging,
-//! psychoacoustic smoothing, and (in Step 5) decay, harmonics, and bass resonance detection.
+//! psychoacoustic smoothing, CSD decay analysis, harmonic distortion, and bass resonance detection.
 
+pub mod decay;
 pub mod fdw;
+pub mod harmonics;
+pub mod resonance;
 pub mod smoothing;
 pub mod spatial;
 

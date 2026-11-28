@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 androxylo
+
+//! Cumulative Spectral Decay (CSD) / cycle-normalized late-energy decay analyzer.
+//!
+//! For each log-spaced delay slice `delay`, computes a matched-length constant-Q pair:
+//! - Early reference: right-half Hann window of length `win(delay)` starting at `peak_index`
+//! - Late slice: full symmetric Hann window of identical length `win(delay)` starting at `peak_index + delay`
+//!
+//! Because both windows share identical coherent gain (`sum(w) ~= 0.5 * L`) and zero step-edge
+//! discontinuity, a non-decaying mode yields `residual_db ~= 0 dB`, clean impulses decay rapidly,
+//! and lingering bass modes (60 Hz) and short tweeter breakups (4–10 kHz) are resolved fairly on
+//! the same cycle-normalized scale.
+
+use std::f64::consts::PI;
+
+use realfft::RealFftPlanner;
+
+use crate::analysis::{LogFreqGrid, mag_to_db};
+
+/// Parameters controlling cycle-normalized spectral decay analysis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DecayConfig {
+    /// Post-peak delay (in acoustic cycles) where the late residual slice begins (default `8.0`).
+    pub late_cycles: f64,
+    /// Minimum late-slice start delay in seconds (default `0.002` s = 2 ms).
+    pub min_delay_s: f64,
+    /// Maximum late-slice start delay in seconds (default `0.250` s = 250 ms).
+    pub max_delay_s: f64,
+    /// Maximum analysis slice window duration in seconds (default `0.250` s).
+    pub slice_window_s: f64,
+    /// Number of log-spaced delay slices in the CSD FFT bank (default `24`).
+    pub bank_slices: usize,
+    /// Excess residual energy above local median (dB) considered a ringing anomaly (default `4.5`).
+    pub anomaly_excess_db: f64,
+    /// Full-severity excess residual energy (dB) mapping to `anomaly_score_01 = 1.0` (default `14.0`).
+    pub full_severity_excess_db: f64,
+    /// Ignore bins whose late residual sits below this absolute floor relative to early (default `-35.0` dB).
+    pub min_residual_db: f64,
+}
+
+impl Default for DecayConfig {
+    fn default() -> Self {
+        Self {
+            late_cycles: 8.0,
+            min_delay_s: 0.002,
+            max_delay_s: 0.250,
+            slice_window_s: 0.250,
+            bank_slices: 24,
+            anomaly_excess_db: 4.5,
+            full_severity_excess_db: 14.0,
+            min_residual_db: -35.0,
+        }
+    }
+}
+
+/// A detected frequency ridge exhibiting slower-than-neighborhood energy decay (ringing/resonance).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DecayPeak {
+    pub freq_hz: f64,
+    /// Late residual energy relative to early spectrum (dB; higher = longer ring).
+    pub residual_db: f64,
+    /// Excess residual energy above local neighborhood median baseline (dB).
+    pub excess_db: f64,
+    /// Estimated `-3 dB` excess bandwidth in octaves.
+    pub bandwidth_oct: f64,
+}
+
+/// Frequency-resolved CSD / late-energy decay analysis on a [`LogFreqGrid`].
+#[derive(Debug, Clone)]
+pub struct DecayAnalysis {
+    pub freqs_hz: Vec<f64>,
+    /// Late-to-early spectral energy ratio in dB at `late_cycles` per frequency.
+    pub residual_db: Vec<f64>,
+    /// Local neighborhood median of `residual_db`.
+    pub baseline_db: Vec<f64>,
+    /// Excess lingering energy above local baseline (`residual_db - baseline_db`, clamped `>= 0`).
+    pub excess_db: Vec<f64>,
+    /// Normalized ringing annoyance score in `0.0..=1.0`.
+    pub anomaly_score_01: Vec<f64>,
+    /// Prominent detected ringing ridges sorted by descending `excess_db`.
+    pub peaks: Vec<DecayPeak>,
+}
+
+/// Analyze cycle-normalized late-energy decay across `grid` for an impulse response.
+pub fn analyze_decay(
+    ir: &[f64],
+    sample_rate_hz: u32,
+    peak_index: usize,
+    grid: &LogFreqGrid,
+    cfg: &DecayConfig,
+) -> Result<DecayAnalysis, String> {
+    if ir.is_empty() {
+        return Err("decay analysis requires a non-empty impulse response".to_string());
+    }
+    if sample_rate_hz == 0 {
+        return Err("decay analysis sample_rate_hz must be > 0".to_string());
+    }
+    if peak_index >= ir.len() {
+        return Err(format!(
+            "decay analysis peak_index {peak_index} out of bounds for IR length {}",
+            ir.len()
+        ));
+    }
+
+    let fs = f64::from(sample_rate_hz);
+    let post_avail = ir.len() - peak_index;
+    let avail_s = (post_avail as f64) / fs;
+
+    let max_win_samples = ((cfg.slice_window_s * fs).round() as usize)
+        .clamp(256, post_avail)
+        .min(1 << 16);
+    let fft_len = (max_win_samples * 2).next_power_of_two().clamp(4_096, 1 << 17);
+    let bin_hz = fs / (fft_len as f64);
+    let max_bin = fft_len / 2;
+
+    let max_delay_s = cfg.max_delay_s.min((avail_s * 0.55).max(1.0 / fs));
+    let min_delay_s = cfg.min_delay_s.min(max_delay_s).max(1.0 / fs);
+
+    let bank_count = cfg.bank_slices.clamp(2, 64);
+    let mut delays_s = Vec::with_capacity(bank_count);
+    if (max_delay_s / min_delay_s).abs() < 1.0 + 1e-9 {
+        delays_s.push(max_delay_s);
+    } else {
+        for i in 0..bank_count {
+            let t = (i as f64) / ((bank_count - 1) as f64);
+            delays_s.push(min_delay_s * (max_delay_s / min_delay_s).powf(t));
+        }
+    }
+
+    let mut planner = RealFftPlanner::<f64>::new();
+    let r2c = planner.plan_fft_forward(fft_len);
+    let mut scratch = r2c.make_scratch_vec();
+    let mut time_buf = vec![0.0_f64; fft_len];
+
+    // Precompute matched-window ratio `late_db - early_db` per bank delay.
+    let mut ratio_specs: Vec<Vec<f64>> = Vec::with_capacity(delays_s.len());
+    for &delay_s in &delays_s {
+        let start_off = ((delay_s * fs).round() as usize).min(post_avail.saturating_sub(1));
+        let win_s = (delay_s * 2.5).clamp(0.004, cfg.slice_window_s);
+        let win_samples = ((win_s * fs).round() as usize)
+            .clamp(64, max_win_samples)
+            .min(post_avail.saturating_sub(start_off).max(64));
+
+        let early_db = compute_windowed_slice_db(
+            ir,
+            peak_index,
+            0,
+            win_samples,
+            true,
+            &*r2c,
+            &mut time_buf,
+            &mut scratch,
+        )?;
+        let late_db = compute_windowed_slice_db(
+            ir,
+            peak_index,
+            start_off,
+            win_samples,
+            false,
+            &*r2c,
+            &mut time_buf,
+            &mut scratch,
+        )?;
+
+        let ratio: Vec<f64> = late_db
+            .iter()
+            .zip(early_db.iter())
+            .map(|(&l, &e)| (l - e).clamp(-120.0, 6.0))
+            .collect();
+        ratio_specs.push(ratio);
+    }
+
+    let n = grid.len();
+    let mut residual_db = Vec::with_capacity(n);
+    for &f in &grid.freqs_hz {
+        let target_delay_s = (cfg.late_cycles / f).clamp(min_delay_s, max_delay_s);
+        let val = if delays_s.len() == 1 {
+            eval_mag_db(&ratio_specs[0], f, bin_hz, max_bin)
+        } else {
+            let hi = delays_s
+                .partition_point(|&d| d < target_delay_s)
+                .clamp(1, delays_s.len() - 1);
+            let lo = hi - 1;
+            let d0 = delays_s[lo];
+            let d1 = delays_s[hi];
+            let alpha = ((target_delay_s / d0).ln() / (d1 / d0).ln()).clamp(0.0, 1.0);
+            let r0 = eval_mag_db(&ratio_specs[lo], f, bin_hz, max_bin);
+            let r1 = eval_mag_db(&ratio_specs[hi], f, bin_hz, max_bin);
+            r0 + alpha * (r1 - r0)
+        };
+        residual_db.push(val);
+    }
+
+    let baseline_db = local_log_median(&grid.freqs_hz, &residual_db, 0.75);
+    let mut excess_db = Vec::with_capacity(n);
+    let mut anomaly_score_01 = Vec::with_capacity(n);
+    let denom = (cfg.full_severity_excess_db - cfg.anomaly_excess_db).max(1.0);
+
+    for i in 0..n {
+        let ex = if residual_db[i] < cfg.min_residual_db {
+            0.0
+        } else {
+            (residual_db[i] - baseline_db[i]).max(0.0)
+        };
+        excess_db.push(ex);
+        let score = if ex <= cfg.anomaly_excess_db {
+            0.0
+        } else {
+            ((ex - cfg.anomaly_excess_db) / denom).clamp(0.0, 1.0)
+        };
+        anomaly_score_01.push(score);
+    }
+
+    let peaks = extract_decay_peaks(&grid.freqs_hz, &residual_db, &excess_db, cfg.anomaly_excess_db);
+
+    Ok(DecayAnalysis {
+        freqs_hz: grid.freqs_hz.clone(),
+        residual_db,
+        baseline_db,
+        excess_db,
+        anomaly_score_01,
+        peaks,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_windowed_slice_db(
+    ir: &[f64],
+    peak_index: usize,
+    start_offset: usize,
+    win_len: usize,
+    is_early_ref: bool,
+    r2c: &dyn realfft::RealToComplex<f64>,
+    time_buf: &mut [f64],
+    scratch: &mut [realfft::num_complex::Complex<f64>],
+) -> Result<Vec<f64>, String> {
+    time_buf.fill(0.0);
+    let start = peak_index + start_offset;
+    let avail = ir.len().saturating_sub(start).min(win_len).min(time_buf.len());
+    if avail < 4 {
+        return Ok(vec![-120.0; time_buf.len() / 2 + 1]);
+    }
+
+    let denom = (avail - 1) as f64;
+    let mut win_sum = 0.0_f64;
+
+    if is_early_ref {
+        // Right-half Hann window starting at peak_index (w[0] = 1.0, smooth zero at end).
+        for i in 0..avail {
+            let w = 0.5 * (1.0 + (PI * (i as f64) / denom).cos());
+            time_buf[i] = ir[start + i] * w;
+            win_sum += w;
+        }
+        // Include tiny pre-peak causal lead-in wrapped circularly if present.
+        let pre = peak_index.min(16);
+        let n = time_buf.len();
+        for k in 1..=pre {
+            let w = 0.5 * (1.0 + (PI * (k as f64) / (pre as f64)).cos());
+            time_buf[n - k] = ir[peak_index - k] * w;
+        }
+    } else {
+        // Full symmetric Hann window on late slice (zero step discontinuity at both ends).
+        for i in 0..avail {
+            let w = 0.5 * (1.0 - (2.0 * PI * (i as f64) / denom).cos());
+            time_buf[i] = ir[start + i] * w;
+            win_sum += w;
+        }
+    }
+
+    let norm = 1.0 / win_sum.max(1e-12);
+    let mut spec = r2c.make_output_vec();
+    r2c.process_with_scratch(time_buf, &mut spec, scratch)
+        .map_err(|e| format!("CSD slice FFT failed: {e}"))?;
+    Ok(spec.iter().map(|c| mag_to_db(c.norm() * norm)).collect())
+}
+
+#[inline]
+fn eval_mag_db(spec_db: &[f64], freq_hz: f64, bin_hz: f64, max_bin: usize) -> f64 {
+    let bin_f = (freq_hz / bin_hz).clamp(0.0, max_bin as f64);
+    let i0 = (bin_f.floor() as usize).min(max_bin);
+    let i1 = (i0 + 1).min(max_bin);
+    let frac = bin_f - (i0 as f64);
+    spec_db[i0] + frac * (spec_db[i1] - spec_db[i0])
+}
+
+pub(crate) fn local_log_median(freqs_hz: &[f64], values: &[f64], half_oct: f64) -> Vec<f64> {
+    let n = freqs_hz.len();
+    let log2_f: Vec<f64> = freqs_hz.iter().map(|&f| f.max(1e-6).log2()).collect();
+    let mut scratch = Vec::with_capacity(256);
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let c = log2_f[i];
+        let lo = log2_f.partition_point(|&lf| lf < c - half_oct);
+        let hi = log2_f.partition_point(|&lf| lf <= c + half_oct);
+        scratch.clear();
+        scratch.extend_from_slice(&values[lo..hi]);
+        scratch.sort_by(f64::total_cmp);
+        let med = if scratch.is_empty() {
+            values[i]
+        } else {
+            scratch[scratch.len() / 2]
+        };
+        out.push(med);
+    }
+    out
+}
+
+fn extract_decay_peaks(
+    freqs_hz: &[f64],
+    residual_db: &[f64],
+    excess_db: &[f64],
+    min_excess_db: f64,
+) -> Vec<DecayPeak> {
+    let n = freqs_hz.len();
+    let mut candidates = Vec::new();
+    for i in 1..n.saturating_sub(1) {
+        if excess_db[i] >= min_excess_db
+            && excess_db[i] >= excess_db[i - 1]
+            && excess_db[i] >= excess_db[i + 1]
+        {
+            let half_level = excess_db[i] - 3.0;
+            let mut l = i;
+            while l > 0 && excess_db[l] > half_level {
+                l -= 1;
+            }
+            let mut r = i;
+            while r + 1 < n && excess_db[r] > half_level {
+                r += 1;
+            }
+            let bw_oct = (freqs_hz[r] / freqs_hz[l]).log2().max(1.0 / 48.0);
+            candidates.push(DecayPeak {
+                freq_hz: freqs_hz[i],
+                residual_db: residual_db[i],
+                excess_db: excess_db[i],
+                bandwidth_oct: bw_oct,
+            });
+        }
+    }
+    candidates.sort_by(|a, b| b.excess_db.total_cmp(&a.excess_db));
+
+    let mut merged: Vec<DecayPeak> = Vec::new();
+    for p in candidates {
+        let too_close = merged
+            .iter()
+            .any(|m| (p.freq_hz / m.freq_hz).log2().abs() < 1.0 / 6.0);
+        if !too_close {
+            merged.push(p);
+        }
+    }
+    merged
+}
