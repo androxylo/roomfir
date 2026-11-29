@@ -208,6 +208,7 @@ fn extract_measurement(
         active_profile_hash: None,
         mic_angle_deg: None,
         position_label: None,
+        position_m: None,
         fr,
         distortion,
     })

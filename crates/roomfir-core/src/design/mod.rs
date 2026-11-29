@@ -16,13 +16,23 @@ use crate::TARGET_RATES_HZ;
 use crate::analysis::decay::{DecayAnalysis, DecayConfig, analyze_decay};
 use crate::analysis::fdw::compute_fdw_spectrum;
 use crate::analysis::harmonics::{HarmonicAnalysis, HarmonicConfig, analyze_harmonics};
+use crate::analysis::modes::{
+    DEFAULT_MODAL_FMAX_HZ, ModalPrediction, match_nearest_mode, predict_modes,
+};
 use crate::analysis::phase::{
     CrossoverPhaseConfig, PhaseAnalysis, analyze_direct_phase, build_crossover_phase_correction,
     build_topology_phase_correction, detect_shared_crossover_hz,
 };
+use crate::analysis::reflections::{
+    EtcAnalysis, GeometryReflectionMatch, analyze_reflections, compare_etc_to_geometry,
+    predict_shoebox_reflections,
+};
 use crate::analysis::resonance::{BassAnalysis, ResonanceConfig, analyze_bass};
+use crate::analysis::sbir::{
+    DEFAULT_SBIR_FMAX_HZ, SbirPrediction, predict_sbir_for_channel, sbir_null_severity_on_grid,
+};
 use crate::analysis::smoothing::{smooth_fractional_octave, smooth_psychoacoustic};
-use crate::analysis::spatial::{SpatialAverage, spatial_power_average};
+use crate::analysis::spatial::{SpatialAverage, spatial_power_average, spatial_power_average_weighted};
 use crate::analysis::{ArrivalInfo, LogFreqGrid, find_direct_arrival, interp_log_freq};
 use crate::config::{RoomfirConfig, TargetAnchorMode};
 use crate::design::align::{LrAlignment, compute_lr_alignment};
@@ -33,7 +43,7 @@ use crate::design::null_guard::{
 use crate::design::synthesize::{
     SynthesizedStereoFilter, synthesize_stereo_filter_with_phase,
 };
-use crate::io::{Channel, Measurement, MeasurementSet};
+use crate::io::{Channel, Measurement, MeasurementMeta, MeasurementSet};
 use crate::target::{AdaptiveTarget, build_adaptive_target};
 
 /// Complete acoustic analysis snapshot for one channel (Left or Right).
@@ -48,13 +58,24 @@ pub struct ChannelAnalysis {
     pub per_position_raw_db: Vec<Vec<f64>>,
     /// Distinct mic angles (degrees) present in the input set for evidence-step tracking (AN3/RC17).
     pub mic_angles_deg: Vec<i32>,
+    /// Serializable metadata (including 3D coordinates when supplied) of all input measurements.
+    pub measurement_metas: Vec<MeasurementMeta>,
     pub spatial: SpatialAverage,
     pub smoothed_mag_db: Vec<f64>,
     pub decay: Option<DecayAnalysis>,
     pub harmonics: Option<HarmonicAnalysis>,
     pub phase: Option<PhaseAnalysis>,
+    pub etc: Option<EtcAnalysis>,
     pub bass: BassAnalysis,
     pub null_guard: NullGuardMap,
+    /// Theoretical shoebox room eigenmodes when `cfg.geometry` is supplied (Issue #8 A2).
+    pub modal_predictions: Vec<ModalPrediction>,
+    /// Predicted SBIR quarter-wave cancellations for this speaker when `cfg.geometry` is supplied.
+    pub sbir_predictions: Vec<SbirPrediction>,
+    /// Number of low-frequency bins whose positive boost was capped due to an attributed SBIR null.
+    pub sbir_guarded_bins: usize,
+    /// Matched ETC early reflections vs image-source geometry predictions (when IR + geometry present).
+    pub geometry_reflection_matches: Vec<GeometryReflectionMatch>,
 }
 
 /// Complete inspection report for a stereo [`MeasurementSet`] (consumed by `roomfir inspect` & `design`).
@@ -152,6 +173,11 @@ pub fn inspect_measurement_set(
         &cfg.penalties,
         cfg.design.max_boost_db,
     )?;
+
+    // Workstream C (SBIR-aware low end): cap positive boost at attributed speaker-boundary
+    // first-null dips ("fix deep SBIR cancellations by moving the speaker, not by boosting").
+    left.sbir_guarded_bins = apply_sbir_boost_cap(&grid.freqs_hz, &left, &mut left_target);
+    right.sbir_guarded_bins = apply_sbir_boost_cap(&grid.freqs_hz, &right, &mut right_target);
 
     // DS1 + AN6: In PreferCuts mode, shift ONLY the in-band target curves down by the actual peak
     // above common_midband_ref_db (works for both parametric bass shelves AND custom house curves),
@@ -337,8 +363,11 @@ fn analyze_channel(
     let mut primary_arrival = None;
     let mut primary_decay = None;
     let mut primary_phase = None;
+    let mut primary_etc = None;
     let mut primary_egd = None;
     let mut primary_distortion = None;
+    let measurement_metas: Vec<MeasurementMeta> = active_measurements.iter().map(|m| m.meta()).collect();
+    let positions_m: Vec<Option<[f64; 3]>> = active_measurements.iter().map(|m| m.position_m).collect();
 
     for m in &active_measurements {
         if primary_distortion.is_none() && m.distortion.is_some() {
@@ -364,11 +393,12 @@ fn analyze_channel(
             pos_raw_curves.push(fdw.mag_db);
             pos_smooth6_curves.push(sm6);
 
-            // DS4: take arrival, decay, and EGD from the first measurement that carries an IR.
+            // DS4: take arrival, decay, phase, ETC, and EGD from the first measurement that carries an IR.
             if primary_arrival.is_none() {
                 primary_arrival = Some(arr);
                 primary_decay = analyze_decay(ir, sr, arr.peak_index, grid, &DecayConfig::default()).ok();
                 primary_phase = analyze_direct_phase(ir, sr, arr, grid).ok();
+                primary_etc = analyze_reflections(ir, sr).ok();
                 primary_egd = Some(compute_excess_group_delay_cycles(ir, sr, arr.peak_index, grid)?);
             }
         } else if let Some(fr) = m.fr.as_ref() {
@@ -386,21 +416,65 @@ fn analyze_channel(
 
     let raw_refs: Vec<&[f64]> = pos_raw_curves.iter().map(Vec::as_slice).collect();
     let sm6_refs: Vec<&[f64]> = pos_smooth6_curves.iter().map(Vec::as_slice).collect();
-    // Power average raw curves for full modal resolution, but compute spatial spread & C4
-    // position-dependent mask on 1/6-oct smoothed curves so raw HF comb ripple doesn't false-flag (AN3).
-    let mut spatial = spatial_power_average(&grid.freqs_hz, &raw_refs, cfg.design.spatial_null_spread_db)?;
+    let listener_m = cfg.geometry.as_ref().map(|g| g.listener_m);
+    // Power average raw curves with optional distance-from-listener weighting (Workstream C),
+    // while computing spatial spread & C4 position-dependent mask on 1/6-oct smoothed curves (AN3).
+    let mut spatial = spatial_power_average_weighted(
+        &grid.freqs_hz,
+        &raw_refs,
+        &positions_m,
+        listener_m,
+        cfg.design.spatial_null_spread_db,
+    )?;
     let spatial_sm6 = spatial_power_average(&grid.freqs_hz, &sm6_refs, cfg.design.spatial_null_spread_db)?;
     spatial.spread_db = spatial_sm6.spread_db;
     spatial.std_db = spatial_sm6.std_db;
     spatial.position_dependent_mask = spatial_sm6.position_dependent_mask;
 
     let smoothed_mag_db = smooth_psychoacoustic(&grid.freqs_hz, &spatial.power_avg_db)?;
-    let bass = analyze_bass(
+    let mut bass = analyze_bass(
         &grid.freqs_hz,
         &spatial.power_avg_db,
         primary_decay.as_ref(),
         &ResonanceConfig::default(),
     )?;
+
+    // Workstream A2/C: theoretical modal & SBIR predictions + ETC reflection matching when geometry exists.
+    let (modal_predictions, sbir_predictions, geometry_reflection_matches) =
+        if let Some(ref geom) = cfg.geometry {
+            let modes = predict_modes(geom, DEFAULT_MODAL_FMAX_HZ).unwrap_or_default();
+            let sbir = predict_sbir_for_channel(geom, channel, DEFAULT_SBIR_FMAX_HZ).unwrap_or_default();
+            let etc_matches = primary_etc
+                .as_ref()
+                .and_then(|etc| {
+                    let pred = predict_shoebox_reflections(geom).ok()?;
+                    let side_preds = match channel {
+                        Channel::Left => &pred.left,
+                        Channel::Right => &pred.right,
+                    };
+                    Some(compare_etc_to_geometry(etc, side_preds, 1.5))
+                })
+                .unwrap_or_default();
+            // Modal-informed target refinement: raise confidence/severity slightly on measured bass
+            // peaks corroborated by a strongly excited theoretical eigenmode.
+            for r in &mut bass.resonances {
+                if let Some(m) = match_nearest_mode(&modes, r.freq_hz, Some(channel), 0.07)
+                    && m.peak_coupling_01(channel) >= 0.25
+                {
+                    r.severity_01 = (r.severity_01 + 0.15 * m.kind.energy_weight()).min(1.0);
+                }
+            }
+            if let Some(ref mut pr) = bass.primary_resonance
+                && let Some(m) = match_nearest_mode(&modes, pr.freq_hz, Some(channel), 0.07)
+                && m.peak_coupling_01(channel) >= 0.25
+            {
+                pr.severity_01 = (pr.severity_01 + 0.15 * m.kind.energy_weight()).min(1.0);
+            }
+            (modes, sbir, etc_matches)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+
     let harmonics = primary_distortion
         .map(|d| analyze_harmonics(d, grid, &HarmonicConfig::default()))
         .transpose()?;
@@ -419,14 +493,46 @@ fn analyze_channel(
         primary_arrival,
         per_position_raw_db: pos_raw_curves,
         mic_angles_deg,
+        measurement_metas,
         spatial,
         smoothed_mag_db,
         decay: primary_decay,
         harmonics,
         phase: primary_phase,
+        etc: primary_etc,
         bass,
         null_guard,
+        modal_predictions,
+        sbir_predictions,
+        sbir_guarded_bins: 0,
+        geometry_reflection_matches,
     })
+}
+
+/// Cap positive boost at measured low-frequency dips that coincide with predicted SBIR
+/// quarter-wave cancellations (`c / (4 * d)`), encouraging speaker-placement correction over
+/// wasting amplifier headroom (Issue #8, Workstream C).
+fn apply_sbir_boost_cap(
+    freqs_hz: &[f64],
+    ch: &ChannelAnalysis,
+    target: &mut AdaptiveTarget,
+) -> usize {
+    if ch.sbir_predictions.is_empty() {
+        return 0;
+    }
+    let sbir_mask = sbir_null_severity_on_grid(freqs_hz, &ch.sbir_predictions);
+    let mut guarded = 0usize;
+    for i in 0..freqs_hz.len() {
+        let sev = sbir_mask[i];
+        if sev >= 0.35 && ch.null_guard.dip_depth_db[i] >= 3.0 {
+            let sbir_cap = (target.max_boost_cap_db[i] * (1.0 - 0.70 * sev)).min(2.0).max(0.0);
+            if sbir_cap < target.max_boost_cap_db[i] - 0.05 {
+                target.max_boost_cap_db[i] = sbir_cap;
+                guarded += 1;
+            }
+        }
+    }
+    guarded
 }
 
 /// Detect whether a channel is a 3-way speaker with an open-baffle / dipole woofer whose apparent

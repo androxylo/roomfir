@@ -5,8 +5,10 @@
 //! suite room-profile export (`ap.room_profile/1`), and standalone WAV verification against `ap-dsp`.
 
 pub mod acoustic_verify;
+pub mod advisor;
 pub mod charts;
 pub mod criteria;
+pub mod panel_experiment;
 pub mod peak_expansion;
 pub mod rew_export;
 pub mod room_report;

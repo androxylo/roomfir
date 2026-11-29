@@ -31,6 +31,23 @@ pub fn spatial_power_average(
     position_mags_db: &[&[f64]],
     spread_threshold_db: f64,
 ) -> Result<SpatialAverage, String> {
+    spatial_power_average_weighted(freqs_hz, position_mags_db, &[], None, spread_threshold_db)
+}
+
+/// Distance-weighted multi-position spatial power average (Issue #8, Workstream C).
+///
+/// When `listener_m` and per-position 3D coordinates `positions_m` are provided, measurements
+/// closer to the listening seat receive higher Gaussian weight `exp(-d^2 / (2 * 0.40^2))`
+/// (floored at `0.15` so off-seat probes still anchor spatial robustness), while `spread_db` and
+/// `position_dependent_mask` continue to capture full peak-to-trough spread across all positions.
+/// Falls back cleanly to uniform power averaging when coordinates are absent.
+pub fn spatial_power_average_weighted(
+    freqs_hz: &[f64],
+    position_mags_db: &[&[f64]],
+    positions_m: &[Option<[f64; 3]>],
+    listener_m: Option<[f64; 3]>,
+    spread_threshold_db: f64,
+) -> Result<SpatialAverage, String> {
     if freqs_hz.is_empty() {
         return Err("spatial_power_average requires non-empty freqs_hz".to_string());
     }
@@ -50,6 +67,36 @@ pub fn spatial_power_average(
     let m = position_mags_db.len();
     let inv_m = 1.0 / (m as f64);
 
+    // Compute normalized spatial weights when listener + coordinates are available.
+    let mut weights = vec![inv_m; m];
+    if let Some(lpos) = listener_m
+        && positions_m.len() == m
+        && positions_m.iter().filter(|p| p.is_some()).count() >= 2
+    {
+        const SIGMA_M: f64 = 0.40;
+        let two_sig2 = 2.0 * SIGMA_M * SIGMA_M;
+        let mut raw_w = Vec::with_capacity(m);
+        for p_opt in positions_m {
+            let w = match p_opt {
+                Some(p) => {
+                    let dx = p[0] - lpos[0];
+                    let dy = p[1] - lpos[1];
+                    let dz = p[2] - lpos[2];
+                    let d2 = dx * dx + dy * dy + dz * dz;
+                    (-d2 / two_sig2).exp().max(0.15)
+                }
+                None => 0.5,
+            };
+            raw_w.push(w);
+        }
+        let sum_w: f64 = raw_w.iter().sum();
+        if sum_w > 1e-12 {
+            for (dst, w) in weights.iter_mut().zip(raw_w) {
+                *dst = w / sum_w;
+            }
+        }
+    }
+
     let mut power_avg_db = Vec::with_capacity(n);
     let mut spread_db = Vec::with_capacity(n);
     let mut std_db = Vec::with_capacity(n);
@@ -61,18 +108,18 @@ pub fn spatial_power_average(
         let mut min_db = f64::INFINITY;
         let mut max_db = f64::NEG_INFINITY;
 
-        for curve in position_mags_db {
+        for (k, curve) in position_mags_db.iter().enumerate() {
             let db = curve[bin];
             if !db.is_finite() {
                 return Err(format!("non-finite magnitude at bin {bin}"));
             }
-            sum_power += db_to_power(db);
+            sum_power += weights[k] * db_to_power(db);
             sum_db += db;
             min_db = min_db.min(db);
             max_db = max_db.max(db);
         }
 
-        let avg_db = power_to_db(sum_power * inv_m);
+        let avg_db = power_to_db(sum_power);
         let spread = if m > 1 { max_db - min_db } else { 0.0 };
         let mean_db = sum_db * inv_m;
         // Unbiased sample standard deviation (divide by M - 1, AN12).

@@ -133,6 +133,9 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
             "verify_filter",
             "verify_acoustic",
             "generate_room_report",
+            "plan_measurements",
+            "panel_experiment_plan",
+            "panel_experiment_record",
             "default_config",
             "agent_guide"
         ]
@@ -226,7 +229,7 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     assert_eq!(des_resp["result"]["isError"], false);
     let des_json: Value =
         serde_json::from_str(des_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(des_json["manifest"]["schema"], "ap.room_profile/1");
+    assert_eq!(des_json["manifest"]["schema"], "ap.room_profile/2");
     assert!(wav_384.exists());
 
     // 6. verify_filter
@@ -464,6 +467,77 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
         "my unrelated notes",
         "CLI1: unrelated file must not be overwritten by MCP generate_room_report"
     );
+
+    // 11. Issue #8 MCP tools: plan_measurements + panel_experiment_plan + panel_experiment_record!
+    let geom_json = json!({
+        "dims_m": [4.0, 5.0, 2.5],
+        "speaker_l_m": [0.85, 0.70, 1.00],
+        "speaker_r_m": [3.15, 0.70, 1.00],
+        "listener_m": [2.00, 3.20, 1.00],
+        "surface_absorption": 0.15
+    });
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 18,
+        "method": "tools/call",
+        "params": {
+            "name": "plan_measurements",
+            "arguments": {
+                "geometry": geom_json,
+                "goal": "comprehensive",
+                "flagged_null_hz": [85.0]
+            }
+        }
+    })).unwrap());
+    let plan_resp = recv();
+    assert_eq!(plan_resp["result"]["isError"], false);
+    let plan_val: Value =
+        serde_json::from_str(plan_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(plan_val["steps"].as_array().unwrap().len() >= 5);
+
+    let panel_state = tmp.join("panel_exp.json");
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 19,
+        "method": "tools/call",
+        "params": {
+            "name": "panel_experiment_plan",
+            "arguments": {
+                "seed_inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                "state_path": panel_state.to_str().unwrap(),
+                "geometry": geom_json,
+                "timing_ref": true
+            }
+        }
+    })).unwrap());
+    let pplan_resp = recv();
+    assert_eq!(pplan_resp["result"]["isError"], false, "panel_experiment_plan failed: {pplan_resp}");
+    let pplan_val: Value =
+        serde_json::from_str(pplan_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let first_cand_id = pplan_val["candidates"][0]["candidate_id"].as_str().unwrap().to_string();
+
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 20,
+        "method": "tools/call",
+        "params": {
+            "name": "panel_experiment_record",
+            "arguments": {
+                "state_path": panel_state.to_str().unwrap(),
+                "candidate_id": first_cand_id,
+                "baseline_inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                "candidate_inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                "geometry": geom_json,
+                "timing_ref": true
+            }
+        }
+    })).unwrap());
+    let prec_resp = recv();
+    assert_eq!(prec_resp["result"]["isError"], false, "panel_experiment_record failed: {prec_resp}");
+    let prec_val: Value =
+        serde_json::from_str(prec_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(prec_val["results"].as_array().unwrap().len(), 1);
+    assert_eq!(prec_val["results"][0]["verified"], true);
 
     drop(send_raw);
     drop(stdin);

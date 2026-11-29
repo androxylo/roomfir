@@ -10,13 +10,15 @@ pub mod mdat;
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::analysis::argmax_abs;
 use crate::io::cal::{DualMicCalibration, MicCalibration};
 use crate::io::fallback::{load_fr_txt, load_ir_wav};
 use crate::io::mdat::load_mdat;
 
 /// Stereo speaker channel assignment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Channel {
     Left,
     Right,
@@ -129,11 +131,37 @@ pub struct Measurement {
     pub mic_angle_deg: Option<f64>,
     /// Optional listening-position identifier (e.g. `"main"`, `"left-30cm"`).
     pub position_label: Option<String>,
+    /// Optional 3D microphone coordinates `[x, y, z]` in meters in the same room-corner frame as
+    /// `RoomGeometryConfig` (Issue #8, Workstream B1).
+    pub position_m: Option<[f64; 3]>,
     pub fr: Option<FrequencyResponse>,
     pub distortion: Option<HarmonicDistortion>,
 }
 
+/// Serializable metadata record for a captured or imported measurement, persisted in
+/// `ap.room_profile/2` manifests (`profile.yaml`, Issue #8 B1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeasurementMeta {
+    pub label: String,
+    pub channel: Option<Channel>,
+    pub position_label: Option<String>,
+    pub position_m: Option<[f64; 3]>,
+    pub mic_angle_deg: Option<f64>,
+    pub active_profile_hash: Option<String>,
+}
+
 impl Measurement {
+    /// Extract serializable [`MeasurementMeta`] for manifest persistence.
+    pub fn meta(&self) -> MeasurementMeta {
+        MeasurementMeta {
+            label: self.label.clone(),
+            channel: self.channel,
+            position_label: self.position_label.clone(),
+            position_m: self.position_m,
+            mic_angle_deg: self.mic_angle_deg,
+            active_profile_hash: self.active_profile_hash.clone(),
+        }
+    }
     /// Apply an external [`MicCalibration`] curve to this measurement directly in the IR domain
     /// (via causal minimum-phase / complex deconvolution) and to `fr` when present (IO1/AN2/SV Phase 0),
     /// strictly enforcing the double-calibration guard (M3).

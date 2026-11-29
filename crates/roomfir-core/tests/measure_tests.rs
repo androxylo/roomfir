@@ -277,6 +277,7 @@ fn phase3_simulated_6_pass_session_calibrates_and_flattens_room_mode() {
         active_profile_hash: None,
         mic_angle_deg: Some(90.0),
         position_label: Some("main".to_string()),
+        position_m: None,
         fr: None,
         distortion: None,
     };

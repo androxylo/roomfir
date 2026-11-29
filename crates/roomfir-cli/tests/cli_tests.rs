@@ -106,7 +106,7 @@ fn cli_inspect_design_and_verify_end_to_end_json() {
         .unwrap();
     assert!(des.status.success(), "design stderr={}", String::from_utf8_lossy(&des.stderr));
     let des_json: Value = serde_json::from_slice(&des.stdout).unwrap();
-    assert_eq!(des_json["manifest"]["schema"], "ap.room_profile/1");
+    assert_eq!(des_json["manifest"]["schema"], "ap.room_profile/2");
     assert!(prof_dir.join("profile.yaml").exists());
     assert!(prof_dir.join("ir_352800.f64.wav").exists());
     assert!(prof_dir.join("ir_384000.f64.wav").exists());

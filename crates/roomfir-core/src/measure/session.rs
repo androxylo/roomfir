@@ -76,6 +76,12 @@ pub struct SessionConfig {
     /// Microphone orientation angle (`90.0` = vertical listening position, `0.0` = direct on-axis).
     pub mic_angle_deg: f64,
     pub position_label: String,
+    /// Optional 3D microphone coordinates `[x, y, z]` in meters in the room-corner frame (Issue #8 B1).
+    pub position_m: Option<[f64; 3]>,
+    /// Optional 0-based pass offset inside a multi-position campaign (for progress reporting, B4).
+    pub campaign_pass_offset: usize,
+    /// Optional total planned passes across the multi-position campaign (e.g. `18` for 3 positions).
+    pub campaign_total_passes: Option<usize>,
     /// Content hash of the room filter profile active during `FilterActive` passes (ULTIMATE §12.3).
     pub active_profile_hash: Option<String>,
     /// Playback gain shift (dB, `<= 0.0`, default `-3.0` matching `audiophile_player` headroom)
@@ -93,6 +99,9 @@ impl Default for SessionConfig {
             verify: VerifyConfig::default(),
             mic_angle_deg: 90.0,
             position_label: "listening_position".to_string(),
+            position_m: None,
+            campaign_pass_offset: 0,
+            campaign_total_passes: None,
             active_profile_hash: None,
             playback_gain_db: -3.0,
             tail_s: 0.75,
@@ -134,6 +143,96 @@ pub struct CapturedSession {
     pub left_active: CapturedPass,
     pub right_active: CapturedPass,
     pub both_active: CapturedPass,
+}
+
+/// One physical microphone position's complete 6-pass verification capture paired with its
+/// recorded coordinates (Issue #8, Workstream B2).
+#[derive(Debug, Clone)]
+pub struct PositionCapture {
+    pub position_label: String,
+    /// Actual confirmed 3D microphone coordinates `[x, y, z]` in meters in the room-corner frame.
+    pub position_m: Option<[f64; 3]>,
+    pub session: CapturedSession,
+}
+
+/// Multi-position measurement campaign container generalizing a single 6-pass [`CapturedSession`]
+/// to `1..N` physical microphone positions (Issue #8, Workstream B2).
+#[derive(Debug, Clone, Default)]
+pub struct CaptureCampaign {
+    pub positions: Vec<PositionCapture>,
+}
+
+impl CaptureCampaign {
+    /// Wrap a single-position [`CapturedSession`] as a backward-compatible length-1 campaign.
+    pub fn single(session: CapturedSession) -> Self {
+        let label = session
+            .left_bypass
+            .measurement
+            .position_label
+            .clone()
+            .unwrap_or_else(|| "listening_position".to_string());
+        let pos_m = session.left_bypass.measurement.position_m;
+        Self {
+            positions: vec![PositionCapture {
+                position_label: label,
+                position_m: pos_m,
+                session,
+            }],
+        }
+    }
+
+    /// Append one confirmed position capture to the campaign.
+    pub fn push_position(&mut self, capture: PositionCapture) {
+        self.positions.push(capture);
+    }
+
+    /// Total number of 6-pass sweeps captured across all positions (`positions.len() * 6`).
+    pub fn total_passes(&self) -> usize {
+        self.positions.len() * 6
+    }
+
+    /// Collect all bypass-mode L/R measurements across every captured position into a [`crate::io::MeasurementSet`]
+    /// so `design_stereo_filters` can perform coordinate-weighted multi-position averaging.
+    pub fn to_bypass_measurement_set(&self) -> crate::io::MeasurementSet {
+        let mut left = Vec::with_capacity(self.positions.len());
+        let mut right = Vec::with_capacity(self.positions.len());
+        for p in &self.positions {
+            let mut l = p.session.left_bypass.measurement.clone();
+            l.position_label = Some(p.position_label.clone());
+            l.position_m = p.position_m.or(l.position_m);
+            left.push(l);
+            let mut r = p.session.right_bypass.measurement.clone();
+            r.position_label = Some(p.position_label.clone());
+            r.position_m = p.position_m.or(r.position_m);
+            right.push(r);
+        }
+        crate::io::MeasurementSet {
+            left,
+            right,
+            unassigned: Vec::new(),
+        }
+    }
+
+    /// Collect all active-filter L/R measurements across every captured position.
+    pub fn to_active_measurement_set(&self) -> crate::io::MeasurementSet {
+        let mut left = Vec::with_capacity(self.positions.len());
+        let mut right = Vec::with_capacity(self.positions.len());
+        for p in &self.positions {
+            let mut l = p.session.left_active.measurement.clone();
+            l.position_label = Some(p.position_label.clone());
+            l.position_m = p.position_m.or(l.position_m);
+            left.push(l);
+            let mut r = p.session.right_active.measurement.clone();
+            r.position_label = Some(p.position_label.clone());
+            r.position_m = p.position_m.or(r.position_m);
+            right.push(r);
+        }
+        crate::io::MeasurementSet {
+            left,
+            right,
+            unassigned: Vec::new(),
+        }
+    }
 }
 
 /// Enumerate active WASAPI Exclusive playback DAC endpoints via `ap-output-win`.
@@ -551,6 +650,8 @@ impl AcousticTransceiver for SimulatedRoomTransceiver {
             peak_abs,
             clipped_samples,
             discontinuities: 0,
+            position_label: None,
+            position_m: None,
         })
     }
 
@@ -841,6 +942,8 @@ pub fn run_verification_session<T: AcousticTransceiver>(
                 peak_abs,
                 clipped_samples: clipped,
                 discontinuities: full_cap.discontinuities,
+                position_label: Some(cfg.position_label.clone()),
+                position_m: cfg.position_m,
             };
             // Store (slice_start - expected_start) so pass lag becomes true clock-locked arrival offset!
             per_pass_captures.push((cap_k, Some((slice_start as isize) - expected_start)));
@@ -915,6 +1018,7 @@ pub fn run_verification_session<T: AcousticTransceiver>(
             },
             mic_angle_deg: Some(cfg.mic_angle_deg),
             position_label: Some(cfg.position_label.clone()),
+            position_m: cfg.position_m,
             fr: None,
             distortion: dec.harmonic_spectrum,
         };

@@ -8,8 +8,15 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::db_to_power;
 use crate::analysis::decay::{DecayAnalysis, local_log_median};
 use crate::analysis::harmonics::HarmonicAnalysis;
+use crate::analysis::modes::{
+    DEFAULT_MODAL_FMAX_HZ, ModeKind, match_nearest_mode, predict_modes,
+};
 use crate::analysis::phase::PhaseAnalysis;
+use crate::analysis::reflections::GeometryReflectionMatch;
+use crate::analysis::sbir::{DEFAULT_SBIR_FMAX_HZ, match_sbir, predict_sbir_for_channel};
 use crate::analysis::smoothing::smooth_fractional_octave;
+use crate::config::RoomGeometryConfig;
+use crate::io::Channel;
 
 /// Configuration for bass resonance and natural LF rolloff detection.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -536,8 +543,35 @@ fn median_in_range(freqs_hz: &[f64], vals: &[f64], f_lo: f64, f_hi: f64) -> f64 
     slice[slice.len() / 2]
 }
 
+/// Physical cause attribution for a detected room resonance or interference anomaly (Issue #8 A3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ResonanceCause {
+    /// Standing-wave shoebox room eigenmode `(nx, ny, nz)`.
+    Modal {
+        order: (u32, u32, u32),
+        mode_kind: ModeKind,
+        predicted_hz: f64,
+    },
+    /// Speaker-Boundary Interference Response (quarter-wave null or half-wave reinforcement).
+    Sbir {
+        surface: String,
+        distance_m: f64,
+        predicted_hz: f64,
+    },
+    /// Early boundary reflection comb-filtering matched via ETC image-source delay.
+    Reflection {
+        surface: String,
+        delay_ms: f64,
+    },
+    /// Geometry absent or no single physical mechanism matched within tolerance.
+    #[default]
+    Unknown,
+}
+
 /// Multi-method fused room resonance record combining magnitude prominence, CSD slow decay,
-/// excess group delay, and harmonic distortion excitation — plus exact FIR dampening applied!
+/// excess group delay, harmonic distortion excitation, and optional theoretical modal/SBIR
+/// attribution — plus exact FIR dampening applied!
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FusedRoomResonance {
     pub freq_hz: f64,
@@ -550,23 +584,21 @@ pub struct FusedRoomResonance {
     pub methods: Vec<String>,
     /// Multi-method consensus confidence in `0.0..=1.0`.
     pub confidence_01: f64,
-    /// True if confirmed as a resonant room mode (magnitude + slow CSD decay or >= 2 methods).
+    /// True if confirmed as a resonant room mode (magnitude + slow CSD decay, >= 2 methods,
+    /// or corroborated by theoretical shoebox modal model).
     pub is_true_room_mode: bool,
+    /// Attributed physical cause (`Modal`, `Sbir`, `Reflection`, or `Unknown`).
+    #[serde(default)]
+    pub cause: ResonanceCause,
     /// FIR attenuation applied at this frequency (dB, negative = dampened / cut).
     pub dampening_applied_db: Option<f64>,
     /// Measured live acoustic change `active_db - bypass_db` at this frequency (dB, negative = reduced).
     pub measured_reduction_db: Option<f64>,
 }
 
-/// Detect and cross-validate room resonances across up to 4 independent acoustic methods:
-/// 1. `magnitude_prominence` (1/12-oct bass + sub-100 Hz dual/sub-50 Hz resonance peaks)
-/// 2. `csd_slow_decay` (8-cycle Cumulative Spectral Decay lingering energy ridges)
-/// 3. `excess_group_delay` (phase/group-delay anomaly peaks in `20–350 Hz`)
-/// 4. `harmonic_excitation` (elevated perceptually weighted H2/H3 distortion coincidence)
-///
-/// Optionally annotates each resonance with the FIR cut applied (`correction_db`) and measured
-/// closed-loop acoustic reduction (`active_minus_bypass_db`) so reports clearly show which
-/// frequencies were dampened to fix the room.
+/// Detect and cross-validate room resonances across up to 4 independent measurement methods
+/// (without geometry attribution). For geometry-aware 5-method modal/SBIR/reflection fusion, call
+/// [`detect_room_resonances_with_geometry`].
 #[allow(clippy::too_many_arguments)]
 pub fn detect_room_resonances_multi_method(
     freqs_hz: &[f64],
@@ -577,6 +609,50 @@ pub fn detect_room_resonances_multi_method(
     correction_db: Option<&[f64]>,
     active_minus_bypass_db: Option<&[f64]>,
 ) -> Vec<FusedRoomResonance> {
+    detect_room_resonances_with_geometry(
+        freqs_hz,
+        bass,
+        decay,
+        phase,
+        harmonics,
+        correction_db,
+        active_minus_bypass_db,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Detect and cross-validate room resonances across up to 5 independent methods:
+/// 1. `magnitude_prominence` (1/12-oct bass + sub-100 Hz dual/sub-50 Hz resonance peaks)
+/// 2. `csd_slow_decay` (8-cycle Cumulative Spectral Decay lingering energy ridges)
+/// 3. `excess_group_delay` (phase/group-delay anomaly peaks in `20–350 Hz`)
+/// 4. `harmonic_excitation` (elevated perceptually weighted H2/H3 distortion coincidence)
+/// 5. `theoretical_room_mode` (shoebox eigenmode prediction when `geometry` is supplied, ±7% tol)
+///
+/// Also attributes each resonance's physical [`ResonanceCause`] (`Modal`, `Sbir`, `Reflection`,
+/// or `Unknown`) so downstream advisors can recommend targeted placement/treatment fixes.
+#[allow(clippy::too_many_arguments)]
+pub fn detect_room_resonances_with_geometry(
+    freqs_hz: &[f64],
+    bass: &BassAnalysis,
+    decay: Option<&DecayAnalysis>,
+    phase: Option<&PhaseAnalysis>,
+    harmonics: Option<&HarmonicAnalysis>,
+    correction_db: Option<&[f64]>,
+    active_minus_bypass_db: Option<&[f64]>,
+    geometry: Option<&RoomGeometryConfig>,
+    channel: Option<Channel>,
+    etc_matches: Option<&[GeometryReflectionMatch]>,
+) -> Vec<FusedRoomResonance> {
+    let modal_preds = geometry
+        .and_then(|g| predict_modes(g, DEFAULT_MODAL_FMAX_HZ).ok())
+        .unwrap_or_default();
+    let sbir_preds = match (geometry, channel) {
+        (Some(g), Some(ch)) => predict_sbir_for_channel(g, ch, DEFAULT_SBIR_FMAX_HZ).unwrap_or_default(),
+        (Some(g), None) => predict_sbir_for_channel(g, Channel::Left, DEFAULT_SBIR_FMAX_HZ).unwrap_or_default(),
+        _ => Vec::new(),
+    };
     // Collect candidate resonance frequencies from all independent methods across 18..400 Hz.
     let mut seed_freqs: Vec<f64> = Vec::new();
     for r in &bass.resonances {
@@ -704,16 +780,80 @@ pub fn detect_room_resonances_multi_method(
             continue;
         }
 
+        let resolved_freq_hz = mag_match.map(|r| r.freq_hz).unwrap_or(f_c);
+        let resolved_idx = nearest(resolved_freq_hz);
+
+        // 5th contributor (Issue #8 A3): corroborate with theoretical shoebox eigenmode & SBIR/ETC!
+        // Tolerance ±7% accounts for ~10 cm approximate room dimension uncertainty.
+        let mut cause = ResonanceCause::Unknown;
+        let mut modal_bonus = 0.0_f64;
+        if let Some(m) = match_nearest_mode(&modal_preds, resolved_freq_hz, channel, 0.07) {
+            let excite = match channel {
+                Some(ch) => m.speaker_excite_01(ch),
+                None => m.speaker_l_excite_01.max(m.speaker_r_excite_01),
+            };
+            if excite >= 0.25 && m.listener_level_01 >= 0.20 {
+                methods.push("theoretical_room_mode".to_string());
+                modal_bonus = 0.14 * m.kind.energy_weight();
+                cause = ResonanceCause::Modal {
+                    order: m.order,
+                    mode_kind: m.kind,
+                    predicted_hz: m.freq_hz,
+                };
+            }
+        }
+        if matches!(cause, ResonanceCause::Unknown)
+            && let Some(s) = match_sbir(&sbir_preds, resolved_freq_hz, false, 0.09)
+        {
+            cause = ResonanceCause::Sbir {
+                surface: s.surface.clone(),
+                distance_m: s.distance_m,
+                predicted_hz: s.first_peak_hz,
+            };
+        }
+        if matches!(cause, ResonanceCause::Unknown)
+            && let Some(matches) = etc_matches
+        {
+            // Attribute comb-filter ripples (> 120 Hz) to the strongest matched early reflection
+            // whose first constructive comb harmonic `k / delay_s` lies near `resolved_freq_hz`.
+            if resolved_freq_hz >= 120.0 {
+                let best_refl = matches
+                    .iter()
+                    .filter_map(|gm| {
+                        let d_ms = gm.measured_delay_ms.unwrap_or(gm.predicted_delay_ms);
+                        let lvl = gm.measured_level_db.unwrap_or(gm.predicted_level_db);
+                        if d_ms >= 1.0 && lvl >= -20.0 {
+                            let f_comb = 1_000.0 / d_ms;
+                            let k = (resolved_freq_hz / f_comb).round().max(1.0);
+                            let rel_err = ((resolved_freq_hz - k * f_comb).abs()) / resolved_freq_hz;
+                            if rel_err <= 0.08 {
+                                return Some((gm, d_ms, lvl));
+                            }
+                        }
+                        None
+                    })
+                    .max_by(|a, b| a.2.total_cmp(&b.2));
+                if let Some((gm, d_ms, _)) = best_refl {
+                    cause = ResonanceCause::Reflection {
+                        surface: gm.surface.clone(),
+                        delay_ms: d_ms,
+                    };
+                }
+            }
+        }
+
         let mag_score = (prominence_db / 10.0).clamp(0.0, 1.0);
         let dec_score = (decay_excess_db / 12.0).clamp(0.0, 1.0);
         let gd_score = (excess_gd_ms / 4.0).clamp(0.0, 1.0);
         let method_bonus = ((methods.len().saturating_sub(1)) as f64 * 0.15).clamp(0.0, 0.35);
-        let confidence_01 = (0.45 * mag_score + 0.30 * dec_score + 0.15 * gd_score + method_bonus)
-            .clamp(0.0, 1.0);
-        let is_true_room_mode = methods.len() >= 2 || prominence_db >= 5.0 || decay_excess_db >= 6.0;
+        let confidence_01 =
+            (0.45 * mag_score + 0.30 * dec_score + 0.15 * gd_score + method_bonus + modal_bonus)
+                .clamp(0.0, 1.0);
+        let is_true_room_mode = matches!(cause, ResonanceCause::Modal { .. })
+            || methods.len() >= 2
+            || prominence_db >= 5.0
+            || decay_excess_db >= 6.0;
 
-        let resolved_freq_hz = mag_match.map(|r| r.freq_hz).unwrap_or(f_c);
-        let resolved_idx = nearest(resolved_freq_hz);
         let dampening_applied_db = correction_db.and_then(|c| c.get(resolved_idx).copied());
         let measured_reduction_db = active_minus_bypass_db.and_then(|d| d.get(resolved_idx).copied());
 
@@ -727,6 +867,7 @@ pub fn detect_room_resonances_multi_method(
             methods,
             confidence_01,
             is_true_room_mode,
+            cause,
             dampening_applied_db,
             measured_reduction_db,
         });

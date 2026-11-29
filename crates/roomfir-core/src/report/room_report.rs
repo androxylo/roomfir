@@ -18,20 +18,23 @@ use crate::analysis::decay::{DecayAnalysis, DecayConfig, WaterfallMatrix, analyz
 use crate::analysis::harmonics::{HarmonicAnalysis, HarmonicConfig, analyze_harmonics};
 use crate::analysis::phase::{PhaseAnalysis, SpeakerTopology, analyze_direct_phase};
 use crate::analysis::resonance::{
-    BassResonance, FusedRoomResonance, Sub100ResonancePair, detect_room_resonances_multi_method,
+    BassResonance, FusedRoomResonance, Sub100ResonancePair, detect_room_resonances_with_geometry,
 };
 use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::analysis::{LogFreqGrid, find_direct_arrival};
+use crate::config::RoomGeometryConfig;
 use crate::design::InspectionResult;
 use crate::design::optimize::ExperimentLogSummary;
-use crate::io::{HarmonicDistortion, Measurement};
+use crate::io::{Channel, HarmonicDistortion, Measurement};
 use crate::measure::session::CapturedSession;
 use crate::report::acoustic_verify::AcousticVerificationReport;
+use crate::report::advisor::{MoveBoundsConfig, RoomAdvice, build_room_advice};
 use crate::report::charts::{
     render_correction_dampening_svg, render_crossover_phase_gd_svg, render_csd_waterfall_svg,
     render_distortion_h2_h3_svg, render_frequency_response_svg,
 };
 use crate::report::criteria::{CriterionCheck, realized_response_db_on_grid};
+use crate::report::rew_export::format_advice_markdown;
 
 /// One room resonance / peak frequency actively dampened by the FIR room correction filter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126,6 +129,9 @@ pub struct RoomReportData {
     pub c9_passed: Option<bool>,
     pub verification_checks: Vec<CriterionCheck>,
     pub experiment_summary: Option<ExperimentLogSummary>,
+    /// Optional predicted position-move and acoustic-treatment advice when geometry is provided (D4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<RoomAdvice>,
     pub charts: RoomReportCharts,
     pub markdown_path: String,
     pub json_path: String,
@@ -144,6 +150,8 @@ pub struct RoomReportInput<'a> {
     pub seed_right: Option<&'a Measurement>,
     pub verify_report: Option<&'a AcousticVerificationReport>,
     pub experiment_summary: Option<&'a ExperimentLogSummary>,
+    /// Optional shoebox room geometry enabling 5-method modal attribution & Outcome-B advice.
+    pub geometry: Option<&'a RoomGeometryConfig>,
     pub mic_angle_deg: f64,
     pub cal_source_name: Option<String>,
 }
@@ -262,8 +270,24 @@ pub fn generate_room_report(
         .and_then(|d| analyze_harmonics(d, grid, &HarmonicConfig::default()).ok())
         .or_else(|| input.inspection.right.harmonics.clone());
 
-    // 3. Multi-method room resonance fusion (Magnitude + CSD Decay + Excess GD + Harmonics).
-    let left_resonances = detect_room_resonances_multi_method(
+    // 3. Multi-method room resonance fusion (Magnitude + CSD Decay + Excess GD + Harmonics +
+    //    optional theoretical shoebox modal/SBIR/ETC attribution).
+    let left_etc_matches = input
+        .verify_report
+        .and_then(|v| v.t5_geometry_matches_left.as_deref())
+        .or_else(|| {
+            let m = &input.inspection.left.geometry_reflection_matches;
+            (!m.is_empty()).then_some(m.as_slice())
+        });
+    let right_etc_matches = input
+        .verify_report
+        .and_then(|v| v.t5_geometry_matches_right.as_deref())
+        .or_else(|| {
+            let m = &input.inspection.right.geometry_reflection_matches;
+            (!m.is_empty()).then_some(m.as_slice())
+        });
+
+    let left_resonances = detect_room_resonances_with_geometry(
         freqs,
         &input.inspection.left.bass,
         input.inspection.left.decay.as_ref(),
@@ -271,8 +295,11 @@ pub fn generate_room_report(
         harm_l.as_ref(),
         Some(&fir_l_db),
         delta_l_opt.as_deref(),
+        input.geometry,
+        Some(Channel::Left),
+        left_etc_matches,
     );
-    let right_resonances = detect_room_resonances_multi_method(
+    let right_resonances = detect_room_resonances_with_geometry(
         freqs,
         &input.inspection.right.bass,
         input.inspection.right.decay.as_ref(),
@@ -280,7 +307,30 @@ pub fn generate_room_report(
         harm_r.as_ref(),
         Some(&fir_r_db),
         delta_r_opt.as_deref(),
+        input.geometry,
+        Some(Channel::Right),
+        right_etc_matches,
     );
+
+    let advice = input.geometry.and_then(|geom| {
+        let pos_labels: Vec<String> = input
+            .inspection
+            .left
+            .measurement_metas
+            .iter()
+            .filter_map(|m| m.position_label.clone())
+            .collect();
+        build_room_advice(
+            geom,
+            &left_resonances,
+            &right_resonances,
+            left_etc_matches.unwrap_or(&[]),
+            right_etc_matches.unwrap_or(&[]),
+            &pos_labels,
+            &MoveBoundsConfig::default(),
+        )
+        .ok()
+    });
 
     // 4. Build explicit Dampened Frequencies table (every room mode / peak cut by >= 1.5 dB!).
     let dampened_frequencies = collect_dampened_frequencies(
@@ -530,6 +580,7 @@ pub fn generate_room_report(
             .map(|v| v.checks.clone())
             .unwrap_or_default(),
         experiment_summary: input.experiment_summary.cloned(),
+        advice,
         charts,
         markdown_path: abs_md.display().to_string(),
         json_path: abs_json.display().to_string(),
@@ -697,6 +748,10 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
             );
         }
         let _ = writeln!(md);
+    }
+
+    if let Some(ref adv) = r.advice {
+        let _ = writeln!(md, "{}", format_advice_markdown(adv));
     }
 
     // 4. Harmonic Distortion (H2 & H3)

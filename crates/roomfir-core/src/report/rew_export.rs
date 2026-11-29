@@ -14,21 +14,28 @@ use ap_dsp::convolution::{WavOutputFormat, measure_stereo_ir_gains, write_stereo
 use realfft::RealFftPlanner;
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::resonance::detect_room_resonances_with_geometry;
 use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::analysis::{LogFreqGrid, mag_to_db};
 use crate::config::RoomfirConfig;
 use crate::design::DesignResult;
 use crate::design::align::DelaySource;
 use crate::design::synthesize::SynthesizedStereoFilter;
+use crate::io::{Channel, MeasurementMeta};
+use crate::report::advisor::{MoveBoundsConfig, RoomAdvice, build_room_advice};
 use crate::report::criteria::{CriteriaReport, evaluate_criteria, realized_response_db_on_grid};
+use crate::report::panel_experiment::PanelExperiment;
 use crate::report::peak_expansion::{
     PeakExpansionTable, compute_peak_expansion, format_peak_expansion_csv,
 };
 
 static STAGING_NONCE: AtomicU64 = AtomicU64::new(0);
 
-/// Schema identifier for the suite room-profile manifest (ULTIMATE §2).
-pub const ROOM_PROFILE_SCHEMA: &str = "ap.room_profile/1";
+/// Legacy schema identifier still accepted on load for seamless `/1 -> /2` migration.
+pub const ROOM_PROFILE_SCHEMA_V1: &str = "ap.room_profile/1";
+/// Current suite room-profile manifest schema (`ap.room_profile/2`, Issue #8: adds measurement
+/// coordinates, predicted position/treatment advice, and interactive panel experiment logs).
+pub const ROOM_PROFILE_SCHEMA: &str = "ap.room_profile/2";
 
 /// Per-rate filter metadata recorded inside `profile.yaml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74,6 +81,15 @@ pub struct RoomProfileManifest {
     pub peak_expansion_worst_db: f64,
     pub criteria: CriteriaReport,
     pub next_measurement_guidance: String,
+    /// Per-measurement coordinates & metadata persisted in `ap.room_profile/2` (Issue #8 B1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measurements: Vec<MeasurementMeta>,
+    /// Optional physics-predicted movement & acoustic-treatment advice when geometry is provided (D4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<RoomAdvice>,
+    /// Optional interactive panel placement experiments logged against this profile (Workstream E).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panel_experiments: Vec<PanelExperiment>,
 }
 
 /// Paths of every file written by [`export_room_profile`].
@@ -111,19 +127,20 @@ pub fn stereo_ir_fingerprint(sample_rate_hz: u32, left: &[f64], right: &[f64]) -
     format!("fnv1a128:{h:032x}")
 }
 
-/// Load and parse an existing `ap.room_profile/1` manifest (`profile.yaml`) from `profile_dir`.
+/// Load and parse an `ap.room_profile/1` or `ap.room_profile/2` manifest (`profile.yaml`) from `profile_dir`.
 pub fn load_room_profile_manifest(profile_dir: &Path) -> Result<RoomProfileManifest, String> {
     let yaml_path = profile_dir.join("profile.yaml");
     let text = fs::read_to_string(&yaml_path)
         .map_err(|e| format!("failed to read '{}': {e}", yaml_path.display()))?;
     let manifest: RoomProfileManifest = serde_yaml::from_str(&text)
         .map_err(|e| format!("failed to parse '{}': {e}", yaml_path.display()))?;
-    if manifest.schema != ROOM_PROFILE_SCHEMA {
+    if manifest.schema != ROOM_PROFILE_SCHEMA && manifest.schema != ROOM_PROFILE_SCHEMA_V1 {
         return Err(format!(
-            "unsupported profile schema '{}' in '{}' (expected '{}')",
+            "unsupported profile schema '{}' in '{}' (expected '{}' or '{}')",
             manifest.schema,
             yaml_path.display(),
-            ROOM_PROFILE_SCHEMA
+            ROOM_PROFILE_SCHEMA,
+            ROOM_PROFILE_SCHEMA_V1
         ));
     }
     Ok(manifest)
@@ -187,7 +204,7 @@ pub fn export_room_profile_with_options(
         let existing_yaml = out_dir.join("profile.yaml");
         if existing_yaml.exists() {
             let content = fs::read_to_string(&existing_yaml).unwrap_or_default();
-            if !content.contains(ROOM_PROFILE_SCHEMA) {
+            if !content.contains(ROOM_PROFILE_SCHEMA) && !content.contains(ROOM_PROFILE_SCHEMA_V1) {
                 return Err(format!(
                     "refusing to overwrite '{}' which is not an {} manifest",
                     existing_yaml.display(),
@@ -255,6 +272,55 @@ pub fn export_room_profile_with_options(
         _ => "Run closed-loop acoustic verification (REW file-playback sweep through audiophile_player) to confirm C8.".to_string(),
     };
 
+    let mut measurements: Vec<MeasurementMeta> = effective_design
+        .inspection
+        .left
+        .measurement_metas
+        .clone();
+    measurements.extend(effective_design.inspection.right.measurement_metas.clone());
+
+    let advice = cfg.geometry.as_ref().and_then(|geom| {
+        let freqs = &effective_design.inspection.grid.freqs_hz;
+        let left_res = detect_room_resonances_with_geometry(
+            freqs,
+            &effective_design.inspection.left.bass,
+            effective_design.inspection.left.decay.as_ref(),
+            effective_design.inspection.left.phase.as_ref(),
+            effective_design.inspection.left.harmonics.as_ref(),
+            Some(&effective_design.left_correction.correction_db),
+            None,
+            Some(geom),
+            Some(Channel::Left),
+            Some(&effective_design.inspection.left.geometry_reflection_matches),
+        );
+        let right_res = detect_room_resonances_with_geometry(
+            freqs,
+            &effective_design.inspection.right.bass,
+            effective_design.inspection.right.decay.as_ref(),
+            effective_design.inspection.right.phase.as_ref(),
+            effective_design.inspection.right.harmonics.as_ref(),
+            Some(&effective_design.right_correction.correction_db),
+            None,
+            Some(geom),
+            Some(Channel::Right),
+            Some(&effective_design.inspection.right.geometry_reflection_matches),
+        );
+        let pos_labels: Vec<String> = measurements
+            .iter()
+            .filter_map(|m| m.position_label.clone())
+            .collect();
+        build_room_advice(
+            geom,
+            &left_res,
+            &right_res,
+            &effective_design.inspection.left.geometry_reflection_matches,
+            &effective_design.inspection.right.geometry_reflection_matches,
+            &pos_labels,
+            &MoveBoundsConfig::default(),
+        )
+        .ok()
+    });
+
     let manifest = RoomProfileManifest {
         schema: ROOM_PROFILE_SCHEMA.to_string(),
         evidence_step,
@@ -270,6 +336,9 @@ pub fn export_room_profile_with_options(
         peak_expansion_worst_db: peak_table.overall_worst_db,
         criteria,
         next_measurement_guidance,
+        measurements,
+        advice,
+        panel_experiments: Vec::new(),
     };
 
     let paths = ExportedProfilePaths {
@@ -563,7 +632,87 @@ pub fn render_report_markdown(
         peak_table.l1_upper_bound_ratio
     );
     let _ = writeln!(s);
+    if let Some(ref adv) = m.advice {
+        let _ = writeln!(s, "{}", format_advice_markdown(adv));
+    }
     let _ = writeln!(s, "## Next Measurement Guidance\n{}", m.next_measurement_guidance);
+    s
+}
+
+/// Format Outcome-B predicted position-change and acoustic-treatment tables (Workstream D4)
+/// shared between `report.md` and `speakers_room_report.md`.
+pub fn format_advice_markdown(adv: &RoomAdvice) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "## Suggested Position Changes (Predicted — Unverified)\n");
+    let _ = writeln!(s, "> _Note:_ {}\n", sanitize_markdown_inline(&adv.disclaimer));
+    if adv.move_suggestions.is_empty() {
+        let _ = writeln!(
+            s,
+            "_No slight move within the configured bounds produced a meaningful predicted improvement._\n"
+        );
+    } else {
+        let _ = writeln!(
+            s,
+            "| Target | Current `[x,y,z]` (m) | Suggested `[x,y,z]` (m) | Delta (cm) | Predicted Effect | Status |"
+        );
+        let _ = writeln!(s, "|---|---|---|---:|---|:---:|");
+        for mv in &adv.move_suggestions {
+            let eff = if mv.predicted_effect.is_empty() {
+                "smoother LF coupling".to_string()
+            } else {
+                mv.predicted_effect
+                    .iter()
+                    .take(2)
+                    .map(|e| format!("{} @{:.0}Hz ({:+.1} dB)", e.problem_label, e.freq_hz, e.predicted_delta_db))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
+            let _ = writeln!(
+                s,
+                "| **{}** | `[{:.2}, {:.2}, {:.2}]` | `[{:.2}, {:.2}, {:.2}]` | `{:+.0}, {:+.0}, {:+.0}` ({:.0} cm) | {} | {} |",
+                mv.which.label(),
+                mv.current_m[0],
+                mv.current_m[1],
+                mv.current_m[2],
+                mv.suggested_m[0],
+                mv.suggested_m[1],
+                mv.suggested_m[2],
+                mv.delta_m[0] * 100.0,
+                mv.delta_m[1] * 100.0,
+                mv.delta_m[2] * 100.0,
+                mv.displacement_m * 100.0,
+                sanitize_markdown_inline(&eff),
+                if mv.verified { "Verified" } else { "Predicted (unverified)" }
+            );
+        }
+        let _ = writeln!(s);
+    }
+
+    let _ = writeln!(s, "## Suggested Acoustic Treatment (Predicted — Unverified)\n");
+    if adv.treatment_suggestions.is_empty() {
+        let _ = writeln!(s, "_No high-confidence passive treatment recommendations triggered._\n");
+    } else {
+        let _ = writeln!(
+            s,
+            "| Problem | Treatment | Placement Location | Predicted Δ (dB) | Status |"
+        );
+        let _ = writeln!(s, "|---|---|---|---:|:---:|");
+        for tr in &adv.treatment_suggestions {
+            let _ = writeln!(
+                s,
+                "| {} | **{}** | {} (`[{:.2}, {:.2}, {:.2}] m`) | `+{:.1}` | {} |",
+                sanitize_markdown_inline(&tr.problem),
+                tr.kind.label(),
+                sanitize_markdown_inline(&tr.location_description),
+                tr.location_m[0],
+                tr.location_m[1],
+                tr.location_m[2],
+                tr.expected_improvement_db,
+                if tr.verified { "Verified" } else { "Predicted (unverified)" }
+            );
+        }
+        let _ = writeln!(s);
+    }
     s
 }
 

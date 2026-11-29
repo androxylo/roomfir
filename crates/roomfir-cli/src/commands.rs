@@ -9,9 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use roomfir_core::analysis::db_to_mag;
+use roomfir_core::analysis::modes::{DEFAULT_MODAL_FMAX_HZ, predict_modes};
 use roomfir_core::analysis::phase::SpeakerTopology;
-use roomfir_core::analysis::resonance::{BassResonance, Sub100ResonancePair};
-use roomfir_core::config::{RoomfirConfig, TargetAnchorMode};
+use roomfir_core::analysis::resonance::{
+    BassResonance, Sub100ResonancePair, detect_room_resonances_with_geometry,
+};
+use roomfir_core::config::{RoomGeometryConfig, RoomfirConfig, TargetAnchorMode};
 use roomfir_core::design::align::DelaySource;
 use roomfir_core::design::optimize::{
     ExperimentLogSummary, OptimizeConfig, export_experiment_report, run_recursive_optimization,
@@ -20,6 +23,7 @@ use roomfir_core::design::{ChannelAnalysis, design_stereo_filters, inspect_measu
 use roomfir_core::io::cal::{DualMicCalibration, MicCalibration};
 use roomfir_core::io::{CalibrationState, Channel, Measurement, MeasurementSet, load_input_paths};
 use roomfir_core::measure::deconv::deconvolve_sweep;
+use roomfir_core::measure::plan::{MeasurementPlan, MeasurementPlanGoal, build_measurement_plan};
 use roomfir_core::measure::session::{
     AcousticTransceiver, PlaybackTier, SessionConfig, SimulatedRoomTransceiver,
     WasapiHardwareTransceiver, list_capture_devices, list_render_devices, resample_fft_exact,
@@ -29,6 +33,11 @@ use roomfir_core::measure::sweep::{SweepConfig, generate_exponential_sweep};
 use roomfir_core::report::acoustic_verify::{
     AcousticReference, AcousticVerificationReport, evaluate_acoustic_verification,
     export_acoustic_verification_report,
+};
+use roomfir_core::report::advisor::{MoveBoundsConfig, build_room_advice};
+use roomfir_core::report::panel_experiment::{
+    PanelCandidate, PanelExperiment, evaluate_panel_candidate_from_irs, load_panel_experiment,
+    plan_panel_experiment, record_panel_candidate_result, save_panel_experiment,
 };
 use roomfir_core::report::peak_expansion::PeakExpansionTable;
 use roomfir_core::report::rew_export::{
@@ -41,6 +50,100 @@ use roomfir_core::report::room_report::{
 use roomfir_core::report::{WavVerificationReport, verify_filter_wav};
 use roomfir_core::{WavOutputFormat, load_stereo_wav};
 use serde::Serialize;
+
+/// Parse a comma-separated 3D vector `"x,y,z"` (meters) for CLI geometry/position flags.
+pub fn parse_vec3_csv(raw: &str, flag_name: &str) -> Result<[f64; 3], String> {
+    let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
+    if parts.len() != 3 {
+        return Err(format!(
+            "invalid {flag_name} '{raw}' (expected 3 comma-separated numbers in meters, e.g. '4.2,5.0,2.6')"
+        ));
+    }
+    let mut out = [0.0_f64; 3];
+    for (i, p) in parts.iter().enumerate() {
+        let v: f64 = p.parse().map_err(|_| {
+            format!("invalid number '{p}' in {flag_name} '{raw}'")
+        })?;
+        if !v.is_finite() {
+            return Err(format!("non-finite number in {flag_name} '{raw}'"));
+        }
+        out[i] = v;
+    }
+    Ok(out)
+}
+
+/// Optional CLI / MCP room-geometry overrides merged onto TOML `[geometry]` (CLI/MCP wins over TOML).
+#[derive(Debug, Clone, Default)]
+pub struct GeometryOverride {
+    pub dims_m: Option<[f64; 3]>,
+    pub speaker_l_m: Option<[f64; 3]>,
+    pub speaker_r_m: Option<[f64; 3]>,
+    pub listener_m: Option<[f64; 3]>,
+    pub surface_absorption: Option<f64>,
+}
+
+impl GeometryOverride {
+    pub fn is_empty(&self) -> bool {
+        self.dims_m.is_none()
+            && self.speaker_l_m.is_none()
+            && self.speaker_r_m.is_none()
+            && self.listener_m.is_none()
+            && self.surface_absorption.is_none()
+    }
+
+    /// Merge CLI/MCP geometry fields over `cfg.geometry` (precedence: CLI/MCP > TOML config) and
+    /// validate via the single [`RoomGeometryConfig::validate`] validator.
+    pub fn apply_to_config(&self, cfg: &mut RoomfirConfig) -> Result<(), String> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let geom = if let Some(mut g) = cfg.geometry.clone() {
+            if let Some(d) = self.dims_m {
+                g.dims_m = d;
+            }
+            if let Some(sl) = self.speaker_l_m {
+                g.speaker_l_m = sl;
+            }
+            if let Some(sr) = self.speaker_r_m {
+                g.speaker_r_m = sr;
+            }
+            if let Some(l) = self.listener_m {
+                g.listener_m = l;
+            }
+            if let Some(a) = self.surface_absorption {
+                g.surface_absorption = a;
+            }
+            g
+        } else {
+            let dims_m = self.dims_m.ok_or_else(|| {
+                "geometry override requires --room-dims W,D,H when [geometry] is not set in config"
+                    .to_string()
+            })?;
+            let speaker_l_m = self.speaker_l_m.ok_or_else(|| {
+                "geometry override requires --speaker-l X,Y,Z when [geometry] is not set in config"
+                    .to_string()
+            })?;
+            let speaker_r_m = self.speaker_r_m.ok_or_else(|| {
+                "geometry override requires --speaker-r X,Y,Z when [geometry] is not set in config"
+                    .to_string()
+            })?;
+            let listener_m = self.listener_m.ok_or_else(|| {
+                "geometry override requires --listener X,Y,Z when [geometry] is not set in config"
+                    .to_string()
+            })?;
+            RoomGeometryConfig {
+                dims_m,
+                speaker_l_m,
+                speaker_r_m,
+                listener_m,
+                surface_absorption: self.surface_absorption.unwrap_or(0.15),
+            }
+        };
+        geom.validate()?;
+        cfg.geometry = Some(geom);
+        Ok(())
+    }
+}
 
 /// JSON-serializable summary emitted by `roomfir inspect --json`.
 #[derive(Debug, Clone, Serialize)]
@@ -118,6 +221,7 @@ pub struct DesignArgs {
     pub corr_min_hz: Option<f64>,
     pub crossover_phase_linearize: Option<bool>,
     pub crossover_hz_override: Option<f64>,
+    pub geometry: GeometryOverride,
     /// Publish live files even when C1–C7 criteria fail (RC9).
     pub allow_fail: bool,
     /// Refuse to overwrite non-roomfir files in `out_dir` (RC10, enabled in MCP).
@@ -134,6 +238,9 @@ pub struct CaptureArgs {
     pub cal_direct_path: Option<PathBuf>,
     pub cal_vertical_path: Option<PathBuf>,
     pub mic_angle_deg: Option<f64>,
+    pub position_label: Option<String>,
+    pub position_m: Option<[f64; 3]>,
+    pub geometry: GeometryOverride,
     pub start_hz: f64,
     pub end_hz: f64,
     pub level_dbfs: f64,
@@ -153,6 +260,8 @@ pub struct CaptureOutput {
     pub render_rate_hz: u32,
     pub capture_rate_hz: u32,
     pub mic_angle_deg: f64,
+    pub position_label: String,
+    pub position_m: Option<[f64; 3]>,
     pub cal_source_name: Option<String>,
     pub cal_content_hash: Option<String>,
     pub sweep_start_hz: f64,
@@ -179,6 +288,9 @@ pub struct VerifyAcousticArgs {
     pub cal_direct_path: Option<PathBuf>,
     pub cal_vertical_path: Option<PathBuf>,
     pub mic_angle_deg: Option<f64>,
+    pub position_label: Option<String>,
+    pub position_m: Option<[f64; 3]>,
+    pub geometry: GeometryOverride,
     pub sweep_start_hz: Option<f64>,
     pub sweep_level_dbfs: Option<f64>,
     pub sweep_duration_s: Option<f64>,
@@ -219,6 +331,7 @@ pub struct OptimizeArgs {
     pub inter_resonance_bump_db: Option<f64>,
     pub crossover_phase_linearize: Option<bool>,
     pub crossover_hz_override: Option<f64>,
+    pub geometry: GeometryOverride,
     pub taps: Option<usize>,
     pub sweep_start_hz: Option<f64>,
     pub sweep_level_dbfs: Option<f64>,
@@ -274,6 +387,9 @@ pub struct RoomReportArgs {
     pub cal_direct_path: Option<PathBuf>,
     pub cal_vertical_path: Option<PathBuf>,
     pub mic_angle_deg: Option<f64>,
+    pub position_label: Option<String>,
+    pub position_m: Option<[f64; 3]>,
+    pub geometry: GeometryOverride,
     pub sweep_start_hz: Option<f64>,
     pub sweep_level_dbfs: Option<f64>,
     pub sweep_duration_s: Option<f64>,
@@ -560,6 +676,7 @@ pub fn run_design(args: &DesignArgs) -> Result<DesignOutput, String> {
     if let Some(xo_hz) = args.crossover_hz_override {
         cfg.design.crossover_hz_override = Some(xo_hz);
     }
+    args.geometry.apply_to_config(&mut cfg)?;
     cfg.validate()?;
 
     let set = load_inputs_with_dual_cal(
@@ -700,7 +817,11 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
         let ext = RoomfirConfig::load(p)?;
         cfg.calibration = ext.calibration;
         cfg.verify = ext.verify;
+        if ext.geometry.is_some() {
+            cfg.geometry = ext.geometry;
+        }
     }
+    args.geometry.apply_to_config(&mut cfg)?;
     if let Some(ang) = args.mic_angle_deg {
         cfg.calibration.default_mic_angle_deg = ang;
         cfg.verify.default_mic_angle_deg = ang;
@@ -785,7 +906,13 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
     let sess_cfg = SessionConfig {
         verify: cfg.verify.clone(),
         mic_angle_deg: cfg.effective_mic_angle_deg(),
-        position_label: "listening_position".to_string(),
+        position_label: args
+            .position_label
+            .clone()
+            .unwrap_or_else(|| "listening_position".to_string()),
+        position_m: args.position_m,
+        campaign_pass_offset: 0,
+        campaign_total_passes: None,
         playback_gain_db: args.playback_gain_db,
         active_profile_hash: Some(actual_hash),
         tail_s: 0.75,
@@ -948,6 +1075,7 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
     cfg.verify.sweep_end_hz = args.end_hz;
     cfg.verify.sweep_level_dbfs = args.level_dbfs;
     cfg.verify.sweep_duration_s = args.duration_s;
+    args.geometry.apply_to_config(&mut cfg)?;
     cfg.validate()?;
 
     let dual_cal = resolve_dual_calibration(
@@ -1062,7 +1190,12 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
         input_source_name: Some(mic_name.clone()),
         active_profile_hash: None,
         mic_angle_deg: Some(mic_angle),
-        position_label: Some("listening_position".to_string()),
+        position_label: Some(
+            args.position_label
+                .clone()
+                .unwrap_or_else(|| "listening_position".to_string()),
+        ),
+        position_m: args.position_m,
         fr: None,
         distortion: None,
     };
@@ -1083,7 +1216,12 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
         input_source_name: Some(mic_name.clone()),
         active_profile_hash: None,
         mic_angle_deg: Some(mic_angle),
-        position_label: Some("listening_position".to_string()),
+        position_label: Some(
+            args.position_label
+                .clone()
+                .unwrap_or_else(|| "listening_position".to_string()),
+        ),
+        position_m: args.position_m,
         fr: None,
         distortion: None,
     };
@@ -1150,6 +1288,11 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
         render_rate_hz,
         capture_rate_hz,
         mic_angle_deg: mic_angle,
+        position_label: args
+            .position_label
+            .clone()
+            .unwrap_or_else(|| "listening_position".to_string()),
+        position_m: args.position_m,
         cal_source_name,
         cal_content_hash,
         sweep_start_hz: args.start_hz,
@@ -1278,6 +1421,7 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
     if let Some(dur) = args.sweep_duration_s {
         cfg.verify.sweep_duration_s = dur;
     }
+    args.geometry.apply_to_config(&mut cfg)?;
     cfg.validate()?;
 
     let opt_cfg = OptimizeConfig {
@@ -1306,6 +1450,9 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
         verify: cfg.verify.clone(),
         mic_angle_deg: cfg.effective_mic_angle_deg(),
         position_label: "listening_position".to_string(),
+        position_m: cfg.geometry.as_ref().map(|g| g.listener_m),
+        campaign_pass_offset: 0,
+        campaign_total_passes: None,
         active_profile_hash: None,
         playback_gain_db: args.playback_gain_db,
         tail_s: 0.75,
@@ -1516,7 +1663,11 @@ pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> 
         let ext = RoomfirConfig::load(p)?;
         cfg.calibration = ext.calibration;
         cfg.verify = ext.verify;
+        if ext.geometry.is_some() {
+            cfg.geometry = ext.geometry;
+        }
     }
+    args.geometry.apply_to_config(&mut cfg)?;
     if let Some(ang) = args.mic_angle_deg {
         cfg.calibration.default_mic_angle_deg = ang;
         cfg.verify.default_mic_angle_deg = ang;
@@ -1608,7 +1759,15 @@ pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> 
         let sess_cfg = SessionConfig {
             verify: cfg.verify.clone(),
             mic_angle_deg: mic_angle,
-            position_label: "listening_position".to_string(),
+            position_label: args
+                .position_label
+                .clone()
+                .unwrap_or_else(|| "listening_position".to_string()),
+            position_m: args
+                .position_m
+                .or_else(|| cfg.geometry.as_ref().map(|g| g.listener_m)),
+            campaign_pass_offset: 0,
+            campaign_total_passes: None,
             active_profile_hash: Some(expected_hash.clone()),
             playback_gain_db: args.playback_gain_db,
             tail_s: 0.75,
@@ -1698,6 +1857,7 @@ pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> 
             seed_right: seed_set.right.first(),
             verify_report: verify_opt.as_ref(),
             experiment_summary: exp_summary.as_ref(),
+            geometry: cfg.geometry.as_ref(),
             mic_angle_deg: mic_angle,
             cal_source_name: cal_name,
         },
@@ -1874,4 +2034,239 @@ fn summarize_channel(ch: &ChannelAnalysis) -> ChannelInspectSummary {
             .unwrap_or_default(),
         guarded_null_bins,
     }
+}
+
+/// Parameters for generating a structured multi-position measurement plan (`plan-measurements`).
+#[derive(Debug, Clone)]
+pub struct PlanMeasurementsArgs {
+    pub config_path: Option<PathBuf>,
+    pub geometry: GeometryOverride,
+    pub goal: MeasurementPlanGoal,
+    pub flagged_null_hz: Vec<f64>,
+}
+
+/// Build a physics-grounded [`MeasurementPlan`] for AI-in-the-loop multi-position room sweeps.
+pub fn run_plan_measurements(args: &PlanMeasurementsArgs) -> Result<MeasurementPlan, String> {
+    let mut cfg = load_or_default_config(args.config_path.as_deref())?;
+    args.geometry.apply_to_config(&mut cfg)?;
+    cfg.validate()?;
+    let modes = cfg
+        .geometry
+        .as_ref()
+        .and_then(|g| predict_modes(g, DEFAULT_MODAL_FMAX_HZ).ok())
+        .unwrap_or_default();
+    build_measurement_plan(cfg.geometry.as_ref(), args.goal, &args.flagged_null_hz, &modes)
+}
+
+pub fn format_plan_measurements_human(plan: &MeasurementPlan) -> String {
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "roomfir measurement plan ({:?}) — {} steps ({} capture sweeps / {} verify passes)",
+        plan.goal,
+        plan.steps.len(),
+        plan.estimated_passes_capture,
+        plan.estimated_passes_verify
+    );
+    for st in &plan.steps {
+        let frame = if st.coordinates_absolute { "room" } else { "rel" };
+        let _ = writeln!(
+            s,
+            "  {}. {} [{:.2}, {:.2}, {:.2}] m ({frame}, {:.0} deg, {:?}) — {}",
+            st.step_index,
+            st.label,
+            st.target_position_m[0],
+            st.target_position_m[1],
+            st.target_position_m[2],
+            st.recommended_mic_angle_deg,
+            st.purpose,
+            st.rationale
+        );
+    }
+    let _ = writeln!(s, "  {}", plan.safety_note);
+    s
+}
+
+/// Parameters for planning an interactive acoustic-panel placement experiment (`panel-experiment-plan`).
+#[derive(Debug, Clone)]
+pub struct PanelExperimentPlanArgs {
+    pub seed_inputs: Vec<PathBuf>,
+    pub config_path: Option<PathBuf>,
+    pub geometry: GeometryOverride,
+    pub state_path: PathBuf,
+    pub panel_round: usize,
+    pub max_candidates: usize,
+    pub timing_ref: bool,
+    pub placed_panels: Vec<PanelCandidate>,
+}
+
+/// Generate and persist a greedy [`PanelExperiment`] candidate plan from room geometry + seed IRs.
+pub fn run_panel_experiment_plan(args: &PanelExperimentPlanArgs) -> Result<PanelExperiment, String> {
+    let mut cfg = load_or_default_config(args.config_path.as_deref())?;
+    args.geometry.apply_to_config(&mut cfg)?;
+    cfg.validate()?;
+    let geom = cfg.geometry.as_ref().ok_or_else(|| {
+        "panel-experiment-plan requires room geometry (pass --room-dims/--speaker-l/--speaker-r/--listener or [geometry] in config)".to_string()
+    })?;
+
+    let set = load_input_paths(&args.seed_inputs, None, false, args.timing_ref)?;
+    let insp = inspect_measurement_set(&set, &cfg)?;
+    let freqs = &insp.grid.freqs_hz;
+    let left_res = detect_room_resonances_with_geometry(
+        freqs,
+        &insp.left.bass,
+        insp.left.decay.as_ref(),
+        insp.left.phase.as_ref(),
+        insp.left.harmonics.as_ref(),
+        None,
+        None,
+        Some(geom),
+        Some(Channel::Left),
+        Some(&insp.left.geometry_reflection_matches),
+    );
+    let right_res = detect_room_resonances_with_geometry(
+        freqs,
+        &insp.right.bass,
+        insp.right.decay.as_ref(),
+        insp.right.phase.as_ref(),
+        insp.right.harmonics.as_ref(),
+        None,
+        None,
+        Some(geom),
+        Some(Channel::Right),
+        Some(&insp.right.geometry_reflection_matches),
+    );
+    let advice = build_room_advice(
+        geom,
+        &left_res,
+        &right_res,
+        &insp.left.geometry_reflection_matches,
+        &insp.right.geometry_reflection_matches,
+        &[],
+        &MoveBoundsConfig::default(),
+    )?;
+    let exp = plan_panel_experiment(
+        geom,
+        &advice,
+        args.panel_round,
+        args.max_candidates,
+        &args.placed_panels,
+    )?;
+    save_panel_experiment(&args.state_path, &exp)?;
+    Ok(exp)
+}
+
+/// Parameters for recording one empirically measured panel placement trial (`panel-experiment-record`).
+#[derive(Debug, Clone)]
+pub struct PanelExperimentRecordArgs {
+    pub state_path: PathBuf,
+    pub candidate_id: String,
+    pub baseline_inputs: Vec<PathBuf>,
+    pub candidate_inputs: Vec<PathBuf>,
+    pub config_path: Option<PathBuf>,
+    pub geometry: GeometryOverride,
+    pub timing_ref: bool,
+    pub spatial_variance_delta_db: f64,
+}
+
+/// Ingest measured baseline vs candidate-spot IRs, score empirical acoustic improvement, update
+/// ranking in `state_path`, and return the updated [`PanelExperiment`].
+pub fn run_panel_experiment_record(
+    args: &PanelExperimentRecordArgs,
+) -> Result<PanelExperiment, String> {
+    let mut cfg = load_or_default_config(args.config_path.as_deref())?;
+    args.geometry.apply_to_config(&mut cfg)?;
+    cfg.validate()?;
+    let geom = cfg.geometry.as_ref().ok_or_else(|| {
+        "panel-experiment-record requires room geometry (via --room-dims/... or [geometry] in config)".to_string()
+    })?;
+
+    let mut exp = load_panel_experiment(&args.state_path)?;
+    let cand = exp
+        .candidates
+        .iter()
+        .find(|c| c.candidate_id == args.candidate_id)
+        .cloned()
+        .ok_or_else(|| format!("candidate_id '{}' not found in '{}'", args.candidate_id, args.state_path.display()))?;
+
+    let base_set = load_input_paths(&args.baseline_inputs, None, false, args.timing_ref)?;
+    let cand_set = load_input_paths(&args.candidate_inputs, None, false, args.timing_ref)?;
+    let bl = base_set
+        .left
+        .first()
+        .and_then(|m| m.ir.as_deref().map(|ir| (ir, m.sample_rate_hz.unwrap_or(48_000))))
+        .ok_or_else(|| "baseline_inputs missing Left time-domain IR".to_string())?;
+    let br = base_set
+        .right
+        .first()
+        .and_then(|m| m.ir.as_deref())
+        .ok_or_else(|| "baseline_inputs missing Right time-domain IR".to_string())?;
+    let cl = cand_set
+        .left
+        .first()
+        .and_then(|m| m.ir.as_deref())
+        .ok_or_else(|| "candidate_inputs missing Left time-domain IR".to_string())?;
+    let cr = cand_set
+        .right
+        .first()
+        .and_then(|m| m.ir.as_deref())
+        .ok_or_else(|| "candidate_inputs missing Right time-domain IR".to_string())?;
+
+    let metrics = evaluate_panel_candidate_from_irs(
+        bl.0,
+        br,
+        cl,
+        cr,
+        bl.1,
+        geom,
+        &cand,
+        args.spatial_variance_delta_db,
+    )?;
+    let measured_positions = cand_set.left.len().min(cand_set.right.len()).max(1);
+    let _ = record_panel_candidate_result(&mut exp, &args.candidate_id, metrics, measured_positions)?;
+    save_panel_experiment(&args.state_path, &exp)?;
+    Ok(exp)
+}
+
+pub fn format_panel_experiment_human(exp: &PanelExperiment) -> String {
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "roomfir panel experiment '{}' (round {}, {} candidates, {} passes/cand)",
+        exp.experiment_id,
+        exp.panel_round,
+        exp.candidates.len(),
+        exp.pass_budget_per_candidate
+    );
+    for c in &exp.candidates {
+        let _ = writeln!(
+            s,
+            "  - {} [{} @ {}]: {} (pred +{:.1} dB @ {:.0} Hz)",
+            c.candidate_id,
+            c.kind.label(),
+            c.surface,
+            c.location_description,
+            c.predicted_improvement_db,
+            c.target_freq_hz
+        );
+    }
+    if !exp.results.is_empty() {
+        let _ = writeln!(s, "  Empirical Ranking:");
+        for r in &exp.results {
+            let _ = writeln!(
+                s,
+                "    #{} {} — score={:+.2} (refl Δ={:+.2} dB, decay Δ={:+.2} dB, band RMS Δ={:+.2} dB)",
+                r.rank,
+                r.candidate.candidate_id,
+                r.metrics.composite_improvement_score,
+                r.metrics.reflection_delta_db,
+                r.metrics.modal_decay_delta_db,
+                r.metrics.target_band_rms_delta_db
+            );
+        }
+        if let Some(ref w) = exp.winner_candidate_id {
+            let _ = writeln!(s, "  Confirmed Winner: {w}");
+        }
+    }
+    s
 }

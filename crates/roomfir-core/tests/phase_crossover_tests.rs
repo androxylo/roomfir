@@ -101,6 +101,7 @@ fn detects_2500hz_lr4_crossover_and_linearizes_excess_group_delay_smoothly() {
         active_profile_hash: None,
         mic_angle_deg: Some(90.0),
         position_label: Some("main".to_string()),
+        position_m: None,
         fr: None,
         distortion: None,
     };
@@ -218,6 +219,7 @@ fn asymmetric_three_way_left_and_two_way_right_topology_detected_and_linearized(
             active_profile_hash: None,
             mic_angle_deg: Some(90.0),
             position_label: Some("main".to_string()),
+            position_m: None,
             fr: None,
             distortion: None,
         }
@@ -376,6 +378,7 @@ fn recursive_self_improving_experiment_reduces_error_on_perturbed_room() {
             active_profile_hash: None,
             mic_angle_deg: Some(90.0),
             position_label: Some("main".to_string()),
+            position_m: None,
             fr: None,
             distortion: None,
         }
@@ -410,6 +413,9 @@ fn recursive_self_improving_experiment_reduces_error_on_perturbed_room() {
         verify: cfg.verify.clone(),
         mic_angle_deg: 90.0,
         position_label: "sim".to_string(),
+        position_m: None,
+        campaign_pass_offset: 0,
+        campaign_total_passes: None,
         active_profile_hash: None,
         playback_gain_db: -3.0,
         tail_s: 0.25,
@@ -538,6 +544,7 @@ fn open_baffle_three_way_left_detected_and_40hz_dipole_boost_unlocked_while_righ
             active_profile_hash: None,
             mic_angle_deg: Some(90.0),
             position_label: Some("main".to_string()),
+            position_m: None,
             fr: None,
             distortion: None,
         }

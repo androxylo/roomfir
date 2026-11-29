@@ -412,10 +412,21 @@ pub fn evaluate_criteria(
         CriterionCheck {
             id: "C4".to_string(),
             passed: c4_pass,
-            summary: format!(
-                "guarded null max boost = {:.2} dB (<=0.25), worst extra cut = {:.2} dB (<=0.5)",
-                c4_null_boost, c4_null_extra_cut
-            ),
+            summary: {
+                let sbir_bins =
+                    design.inspection.left.sbir_guarded_bins + design.inspection.right.sbir_guarded_bins;
+                if sbir_bins > 0 {
+                    format!(
+                        "guarded null max boost = {:.2} dB (<=0.25), worst extra cut = {:.2} dB (<=0.5) [{} SBIR-capped bins: fix by moving speaker, not boosting]",
+                        c4_null_boost, c4_null_extra_cut, sbir_bins
+                    )
+                } else {
+                    format!(
+                        "guarded null max boost = {:.2} dB (<=0.25), worst extra cut = {:.2} dB (<=0.5)",
+                        c4_null_boost, c4_null_extra_cut
+                    )
+                }
+            },
         },
         CriterionCheck {
             id: "C5".to_string(),

@@ -69,6 +69,7 @@ fn make_meas(
         active_profile_hash: None,
         mic_angle_deg: None,
         position_label: None,
+        position_m: None,
         fr: None,
         distortion: None,
     }

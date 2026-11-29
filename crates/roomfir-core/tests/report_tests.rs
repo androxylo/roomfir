@@ -67,6 +67,7 @@ fn make_meas(label: &str, ch: Channel, sr: u32, ir: Vec<f64>, timing_ref: bool) 
         active_profile_hash: None,
         mic_angle_deg: None,
         position_label: None,
+        position_m: None,
         fr: None,
         distortion: None,
     }

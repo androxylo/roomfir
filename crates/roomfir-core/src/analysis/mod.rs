@@ -7,9 +7,11 @@
 pub mod decay;
 pub mod fdw;
 pub mod harmonics;
+pub mod modes;
 pub mod phase;
 pub mod reflections;
 pub mod resonance;
+pub mod sbir;
 pub mod smoothing;
 pub mod spatial;
 

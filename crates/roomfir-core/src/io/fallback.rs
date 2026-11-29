@@ -49,6 +49,7 @@ pub fn load_ir_wav(
         active_profile_hash: None,
         mic_angle_deg: None,
         position_label: None,
+        position_m: None,
         fr: None,
         distortion: None,
     })
@@ -90,6 +91,7 @@ pub fn load_fr_txt(
         active_profile_hash: None,
         mic_angle_deg: None,
         position_label: None,
+        position_m: None,
         fr: Some(fr),
         distortion: None,
     })

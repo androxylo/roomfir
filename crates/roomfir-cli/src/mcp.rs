@@ -33,11 +33,14 @@ use std::path::{Component, Path, PathBuf};
 
 use roomfir_core::WavOutputFormat;
 use roomfir_core::config::{RoomfirConfig, TargetAnchorMode};
+use roomfir_core::measure::plan::MeasurementPlanGoal;
 use serde_json::{Value, json};
 
 use crate::commands::{
-    CaptureArgs, DesignArgs, OptimizeArgs, RoomReportArgs, VerifyAcousticArgs, run_agent_guide,
-    run_capture, run_config_init, run_design, run_devices, run_inspect, run_optimize,
+    CaptureArgs, DesignArgs, GeometryOverride, OptimizeArgs, PanelExperimentPlanArgs,
+    PanelExperimentRecordArgs, PlanMeasurementsArgs, RoomReportArgs, VerifyAcousticArgs,
+    run_agent_guide, run_capture, run_config_init, run_design, run_devices, run_inspect,
+    run_optimize, run_panel_experiment_plan, run_panel_experiment_record, run_plan_measurements,
     run_room_report, run_verify, run_verify_acoustic,
 };
 
@@ -173,6 +176,9 @@ fn handle_tools_call(req_id: Value, params: &Value) -> Value {
         "verify_filter" => call_verify(&args),
         "verify_acoustic" => call_verify_acoustic(&args),
         "generate_room_report" => call_generate_room_report(&args).map(|s| (s, false)),
+        "plan_measurements" => call_plan_measurements(&args).map(|s| (s, false)),
+        "panel_experiment_plan" => call_panel_experiment_plan(&args).map(|s| (s, false)),
+        "panel_experiment_record" => call_panel_experiment_record(&args).map(|s| (s, false)),
         "default_config" => call_default_config().map(|s| (s, false)),
         "agent_guide" => call_agent_guide().map(|s| (s, false)),
         other => Err(format!("Unknown tool: '{other}'")),
@@ -329,6 +335,9 @@ fn call_capture(args: &Value) -> Result<String, String> {
         cal_direct_path: opt_path_strict(args, "cal_direct_path")?,
         cal_vertical_path: opt_path_strict(args, "cal_vertical_path")?,
         mic_angle_deg: opt_f64_strict(args, "mic_angle_deg")?,
+        position_label: opt_str_strict(args, "position_label")?.map(str::to_string),
+        position_m: opt_vec3_strict(args, "position_m")?,
+        geometry: opt_geometry_override(args)?,
         start_hz: opt_f64_strict(args, "start_hz")?.unwrap_or(20.0),
         end_hz: opt_f64_strict(args, "end_hz")?.unwrap_or(20_000.0),
         level_dbfs: opt_f64_strict(args, "level_dbfs")?.unwrap_or(-10.0),
@@ -380,6 +389,7 @@ fn call_design(args: &Value) -> Result<(String, bool), String> {
         corr_min_hz: opt_f64_strict(args, "corr_min_hz")?,
         crossover_phase_linearize: opt_bool_strict(args, "crossover_phase_linearize")?,
         crossover_hz_override: opt_f64_strict(args, "crossover_hz_override")?,
+        geometry: opt_geometry_override(args)?,
         allow_fail,
         guard_existing_dir: true,
     })?;
@@ -412,6 +422,7 @@ fn call_optimize(args: &Value) -> Result<(String, bool), String> {
         inter_resonance_bump_db: opt_f64_strict(args, "inter_resonance_bump_db")?,
         crossover_phase_linearize: opt_bool_strict(args, "crossover_phase_linearize")?,
         crossover_hz_override: opt_f64_strict(args, "crossover_hz_override")?,
+        geometry: opt_geometry_override(args)?,
         taps: opt_usize_strict(args, "taps")?,
         sweep_start_hz: opt_f64_strict(args, "sweep_start_hz")?,
         sweep_level_dbfs: opt_f64_strict(args, "sweep_level_dbfs")?,
@@ -468,6 +479,9 @@ fn call_verify_acoustic(args: &Value) -> Result<(String, bool), String> {
         cal_direct_path: opt_path_strict(args, "cal_direct_path")?,
         cal_vertical_path: opt_path_strict(args, "cal_vertical_path")?,
         mic_angle_deg: opt_f64_strict(args, "mic_angle_deg")?,
+        position_label: opt_str_strict(args, "position_label")?.map(str::to_string),
+        position_m: opt_vec3_strict(args, "position_m")?,
+        geometry: opt_geometry_override(args)?,
         sweep_start_hz: opt_f64_strict(args, "sweep_start_hz")?,
         sweep_level_dbfs: opt_f64_strict(args, "sweep_level_dbfs")?,
         sweep_duration_s: opt_f64_strict(args, "sweep_duration_s")?,
@@ -502,6 +516,9 @@ fn call_generate_room_report(args: &Value) -> Result<String, String> {
         cal_direct_path: opt_path_strict(args, "cal_direct_path")?,
         cal_vertical_path: opt_path_strict(args, "cal_vertical_path")?,
         mic_angle_deg: opt_f64_strict(args, "mic_angle_deg")?,
+        position_label: opt_str_strict(args, "position_label")?.map(str::to_string),
+        position_m: opt_vec3_strict(args, "position_m")?,
+        geometry: opt_geometry_override(args)?,
         sweep_start_hz: opt_f64_strict(args, "sweep_start_hz")?,
         sweep_level_dbfs: opt_f64_strict(args, "sweep_level_dbfs")?,
         sweep_duration_s: opt_f64_strict(args, "sweep_duration_s")?,
@@ -524,6 +541,113 @@ fn call_default_config() -> Result<String, String> {
         "config": cfg
     });
     serde_json::to_string_pretty(&payload).map_err(|e| format!("JSON serialize error: {e}"))
+}
+
+fn call_plan_measurements(args: &Value) -> Result<String, String> {
+    let goal = match opt_str_strict(args, "goal")?.unwrap_or("spatial_average") {
+        "spatial_average" => MeasurementPlanGoal::SpatialAverage,
+        "null_localization" => MeasurementPlanGoal::NullLocalization,
+        "modal_mapping" => MeasurementPlanGoal::ModalMapping,
+        "reflection_check" => MeasurementPlanGoal::ReflectionCheck,
+        "comprehensive" => MeasurementPlanGoal::Comprehensive,
+        other => {
+            return Err(format!(
+                "invalid goal '{other}' (expected spatial_average|null_localization|modal_mapping|reflection_check|comprehensive)"
+            ));
+        }
+    };
+    let flagged_null_hz = match args.get("flagged_null_hz") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .map(|v| {
+                v.as_f64()
+                    .filter(|f| f.is_finite() && *f > 0.0)
+                    .ok_or_else(|| "every entry in 'flagged_null_hz' must be a positive number".to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err("'flagged_null_hz' must be an array of numbers".to_string()),
+    };
+    let plan = run_plan_measurements(&PlanMeasurementsArgs {
+        config_path: opt_path_strict(args, "config_path")?,
+        geometry: opt_geometry_override(args)?,
+        goal,
+        flagged_null_hz,
+    })?;
+    serde_json::to_string_pretty(&plan).map_err(|e| format!("JSON serialize error: {e}"))
+}
+
+fn call_panel_experiment_plan(args: &Value) -> Result<String, String> {
+    let seed_inputs = extract_path_list(args, "seed_inputs")?;
+    let state_path = require_abs_path(args, "state_path")?;
+    let exp = run_panel_experiment_plan(&PanelExperimentPlanArgs {
+        seed_inputs,
+        config_path: opt_path_strict(args, "config_path")?,
+        geometry: opt_geometry_override(args)?,
+        state_path,
+        panel_round: opt_usize_strict(args, "panel_round")?.unwrap_or(1),
+        max_candidates: opt_usize_strict(args, "max_candidates")?.unwrap_or(4),
+        timing_ref: opt_bool_strict(args, "timing_ref")?.unwrap_or(false),
+        placed_panels: Vec::new(),
+    })?;
+    serde_json::to_string_pretty(&exp).map_err(|e| format!("JSON serialize error: {e}"))
+}
+
+fn call_panel_experiment_record(args: &Value) -> Result<String, String> {
+    let state_path = require_abs_path(args, "state_path")?;
+    let candidate_id = opt_str_strict(args, "candidate_id")?
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing required non-empty string parameter 'candidate_id'".to_string())?
+        .to_string();
+    let baseline_inputs = extract_path_list(args, "baseline_inputs")?;
+    let candidate_inputs = extract_path_list(args, "candidate_inputs")?;
+    let exp = run_panel_experiment_record(&PanelExperimentRecordArgs {
+        state_path,
+        candidate_id,
+        baseline_inputs,
+        candidate_inputs,
+        config_path: opt_path_strict(args, "config_path")?,
+        geometry: opt_geometry_override(args)?,
+        timing_ref: opt_bool_strict(args, "timing_ref")?.unwrap_or(false),
+        spatial_variance_delta_db: opt_f64_strict(args, "spatial_variance_delta_db")?.unwrap_or(0.0),
+    })?;
+    serde_json::to_string_pretty(&exp).map_err(|e| format!("JSON serialize error: {e}"))
+}
+
+fn opt_vec3_strict(args: &Value, key: &str) -> Result<Option<[f64; 3]>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(arr)) if arr.len() == 3 => {
+            let mut out = [0.0_f64; 3];
+            for (i, v) in arr.iter().enumerate() {
+                out[i] = v
+                    .as_f64()
+                    .filter(|f| f.is_finite())
+                    .ok_or_else(|| format!("'{key}[{i}]' must be a finite number"))?;
+            }
+            Ok(Some(out))
+        }
+        Some(_) => Err(format!("parameter '{key}' must be a 3-element [x, y, z] number array")),
+    }
+}
+
+fn opt_geometry_override(args: &Value) -> Result<GeometryOverride, String> {
+    let Some(g) = args.get("geometry") else {
+        return Ok(GeometryOverride::default());
+    };
+    if g.is_null() {
+        return Ok(GeometryOverride::default());
+    }
+    if !g.is_object() {
+        return Err("parameter 'geometry' must be an object with dims_m, speaker_l_m, speaker_r_m, listener_m".to_string());
+    }
+    Ok(GeometryOverride {
+        dims_m: opt_vec3_strict(g, "dims_m")?,
+        speaker_l_m: opt_vec3_strict(g, "speaker_l_m")?,
+        speaker_r_m: opt_vec3_strict(g, "speaker_r_m")?,
+        listener_m: opt_vec3_strict(g, "listener_m")?,
+        surface_absorption: opt_f64_strict(g, "surface_absorption")?,
+    })
 }
 
 fn reject_parent_traversal(path: &Path, key: &str) -> Result<(), String> {
@@ -688,6 +812,20 @@ fn resource_definitions() -> Value {
     ])
 }
 
+fn geometry_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Optional shoebox room geometry (meters from front-left-floor corner; overrides TOML [geometry]).",
+        "properties": {
+            "dims_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+            "speaker_l_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+            "speaker_r_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+            "listener_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+            "surface_absorption": { "type": "number" }
+        }
+    })
+}
+
 fn tool_definitions() -> Value {
     Value::Array(vec![
         json!({
@@ -725,6 +863,9 @@ fn tool_definitions() -> Value {
                     "cal_direct_path": { "type": "string" },
                     "cal_vertical_path": { "type": "string" },
                     "mic_angle_deg": { "type": "number", "description": "Mic orientation angle (90.0 = vertical listening position, 0.0 = on-axis)." },
+                    "position_label": { "type": "string" },
+                    "position_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "geometry": geometry_schema(),
                     "start_hz": { "type": "number" },
                     "end_hz": { "type": "number" },
                     "level_dbfs": { "type": "number" },
@@ -759,6 +900,7 @@ fn tool_definitions() -> Value {
                     "crossover_hz_override": { "type": "number" },
                     "anchor_mode": { "type": "string", "enum": ["prefer_cuts", "midband"] },
                     "override_lr_delay_us": { "type": "number" },
+                    "geometry": geometry_schema(),
                     "allow_fail": { "type": "boolean" }
                 },
                 "required": ["inputs", "out_dir"]
@@ -784,6 +926,7 @@ fn tool_definitions() -> Value {
                     "inter_resonance_bump_db": { "type": "number" },
                     "crossover_phase_linearize": { "type": "boolean" },
                     "crossover_hz_override": { "type": "number" },
+                    "geometry": geometry_schema(),
                     "taps": { "type": "integer" },
                     "sweep_start_hz": { "type": "number" },
                     "sweep_level_dbfs": { "type": "number" },
@@ -828,6 +971,9 @@ fn tool_definitions() -> Value {
                     "cal_direct_path": { "type": "string" },
                     "cal_vertical_path": { "type": "string" },
                     "mic_angle_deg": { "type": "number" },
+                    "position_label": { "type": "string" },
+                    "position_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "geometry": geometry_schema(),
                     "sweep_start_hz": { "type": "number" },
                     "sweep_level_dbfs": { "type": "number" },
                     "sweep_duration_s": { "type": "number" },
@@ -856,6 +1002,9 @@ fn tool_definitions() -> Value {
                     "cal_direct_path": { "type": "string" },
                     "cal_vertical_path": { "type": "string" },
                     "mic_angle_deg": { "type": "number", "description": "Microphone orientation angle (default 90.0 = vertical listening position)." },
+                    "position_label": { "type": "string" },
+                    "position_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "geometry": geometry_schema(),
                     "sweep_start_hz": { "type": "number" },
                     "sweep_level_dbfs": { "type": "number" },
                     "sweep_duration_s": { "type": "number" },
@@ -867,6 +1016,54 @@ fn tool_definitions() -> Value {
                     "timing_ref": { "type": "boolean" }
                 },
                 "required": ["profile_dir"]
+            }
+        }),
+        json!({
+            "name": "plan_measurements",
+            "description": "Generate a physics-grounded multi-position microphone measurement plan (spatial_average, null_localization, modal_mapping, reflection_check, or comprehensive) with exact room coordinates and pass budget.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "config_path": { "type": "string" },
+                    "geometry": geometry_schema(),
+                    "goal": { "type": "string", "enum": ["spatial_average", "null_localization", "modal_mapping", "reflection_check", "comprehensive"] },
+                    "flagged_null_hz": { "type": "array", "items": { "type": "number" } }
+                }
+            }
+        }),
+        json!({
+            "name": "panel_experiment_plan",
+            "description": "Plan a greedy interactive acoustic-panel placement experiment from room geometry and baseline seed IRs, returning ranked candidate locations, a per-candidate measurement plan, and pass budget.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "seed_inputs": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    "state_path": { "type": "string", "description": "Absolute path to persist panel_experiment.json state." },
+                    "config_path": { "type": "string" },
+                    "geometry": geometry_schema(),
+                    "panel_round": { "type": "integer" },
+                    "max_candidates": { "type": "integer" },
+                    "timing_ref": { "type": "boolean" }
+                },
+                "required": ["seed_inputs", "state_path"]
+            }
+        }),
+        json!({
+            "name": "panel_experiment_record",
+            "description": "Ingest measured baseline vs panel-placed candidate L/R IRs, score empirical reflection/modal/band improvement, update rankings in state_path, and report the confirmed winner.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "state_path": { "type": "string", "description": "Absolute path to panel_experiment.json state." },
+                    "candidate_id": { "type": "string" },
+                    "baseline_inputs": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    "candidate_inputs": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    "config_path": { "type": "string" },
+                    "geometry": geometry_schema(),
+                    "timing_ref": { "type": "boolean" },
+                    "spatial_variance_delta_db": { "type": "number" }
+                },
+                "required": ["state_path", "candidate_id", "baseline_inputs", "candidate_inputs"]
             }
         }),
         json!({

@@ -230,6 +230,7 @@ fn mic_calibration_parses_imm6_and_umik_formats_and_interpolates_log_freq() {
         active_profile_hash: None,
         mic_angle_deg: None,
         position_label: None,
+        position_m: None,
         fr: Some(FrequencyResponse {
             freqs_hz: vec![20.0, 200.0, 2000.0],
             spl_db: vec![60.0, 70.0, 72.0],
@@ -286,6 +287,7 @@ fn mic_calibration_parses_imm6_and_umik_formats_and_interpolates_log_freq() {
         active_profile_hash: Some("fnv1a128:test".to_string()),
         mic_angle_deg: Some(90.0),
         position_label: Some("main_seat".to_string()),
+        position_m: None,
         fr: None,
         distortion: None,
     };

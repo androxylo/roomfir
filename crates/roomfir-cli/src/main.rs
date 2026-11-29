@@ -7,17 +7,90 @@ mod mcp;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use roomfir_core::WavOutputFormat;
 use roomfir_core::config::TargetAnchorMode;
+use roomfir_core::measure::plan::MeasurementPlanGoal;
 
 use crate::commands::{
-    CaptureArgs, DesignArgs, OptimizeArgs, RoomReportArgs, VerifyAcousticArgs,
+    CaptureArgs, DesignArgs, GeometryOverride, OptimizeArgs, PanelExperimentPlanArgs,
+    PanelExperimentRecordArgs, PlanMeasurementsArgs, RoomReportArgs, VerifyAcousticArgs,
     format_capture_human, format_design_human, format_devices_human, format_inspect_human,
-    format_optimize_human, format_room_report_human, format_verify_acoustic_human,
-    format_verify_human, run_agent_guide, run_capture, run_config_init, run_design, run_devices,
-    run_inspect, run_optimize, run_room_report, run_verify, run_verify_acoustic,
+    format_optimize_human, format_panel_experiment_human, format_plan_measurements_human,
+    format_room_report_human, format_verify_acoustic_human, format_verify_human, parse_vec3_csv,
+    run_agent_guide, run_capture, run_config_init, run_design, run_devices, run_inspect,
+    run_optimize, run_panel_experiment_plan, run_panel_experiment_record, run_plan_measurements,
+    run_room_report, run_verify, run_verify_acoustic,
 };
+
+/// Shared CLI shoebox room-geometry override flags (precedence: CLI overrides TOML `[geometry]`).
+#[derive(Debug, Clone, Args)]
+struct CliGeometryArgs {
+    /// Shoebox room dimensions `W,D,H` in meters (width X, depth Y, height Z; overrides TOML).
+    #[arg(long)]
+    room_dims: Option<String>,
+    /// Left speaker acoustic center `X,Y,Z` in meters from front-left-floor corner.
+    #[arg(long)]
+    speaker_l: Option<String>,
+    /// Right speaker acoustic center `X,Y,Z` in meters from front-left-floor corner.
+    #[arg(long)]
+    speaker_r: Option<String>,
+    /// Primary listening position `X,Y,Z` in meters from front-left-floor corner.
+    #[arg(long)]
+    listener: Option<String>,
+    /// Mean broadband wall absorption coefficient in [0, 1) (default 0.15).
+    #[arg(long)]
+    surface_absorption: Option<f64>,
+}
+
+impl CliGeometryArgs {
+    fn to_override(&self) -> Result<GeometryOverride, String> {
+        Ok(GeometryOverride {
+            dims_m: self
+                .room_dims
+                .as_deref()
+                .map(|s| parse_vec3_csv(s, "--room-dims"))
+                .transpose()?,
+            speaker_l_m: self
+                .speaker_l
+                .as_deref()
+                .map(|s| parse_vec3_csv(s, "--speaker-l"))
+                .transpose()?,
+            speaker_r_m: self
+                .speaker_r
+                .as_deref()
+                .map(|s| parse_vec3_csv(s, "--speaker-r"))
+                .transpose()?,
+            listener_m: self
+                .listener
+                .as_deref()
+                .map(|s| parse_vec3_csv(s, "--listener"))
+                .transpose()?,
+            surface_absorption: self.surface_absorption,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliPlanGoal {
+    SpatialAverage,
+    NullLocalization,
+    ModalMapping,
+    ReflectionCheck,
+    Comprehensive,
+}
+
+impl From<CliPlanGoal> for MeasurementPlanGoal {
+    fn from(g: CliPlanGoal) -> Self {
+        match g {
+            CliPlanGoal::SpatialAverage => Self::SpatialAverage,
+            CliPlanGoal::NullLocalization => Self::NullLocalization,
+            CliPlanGoal::ModalMapping => Self::ModalMapping,
+            CliPlanGoal::ReflectionCheck => Self::ReflectionCheck,
+            CliPlanGoal::Comprehensive => Self::Comprehensive,
+        }
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -136,6 +209,8 @@ enum Commands {
         /// Optional explicit speaker crossover frequency in Hz (defaults to auto-detected crossover).
         #[arg(long)]
         crossover_hz: Option<f64>,
+        #[command(flatten)]
+        geometry: CliGeometryArgs,
         /// Publish filters even if one or more C1-C7 criteria fail (default: refuse to overwrite live filters and exit 3).
         #[arg(long)]
         allow_fail: bool,
@@ -166,6 +241,14 @@ enum Commands {
         /// Microphone orientation angle in degrees (default 90.0 = vertical).
         #[arg(long)]
         mic_angle: Option<f64>,
+        /// Optional human-readable microphone position label (e.g. "main_seat", "left_28cm").
+        #[arg(long)]
+        position_label: Option<String>,
+        /// Optional 3D microphone coordinates `X,Y,Z` in meters in the room-corner frame.
+        #[arg(long)]
+        position: Option<String>,
+        #[command(flatten)]
+        geometry: CliGeometryArgs,
         /// Sweep start frequency in Hz (default 40.0).
         #[arg(long, default_value_t = 40.0)]
         start_hz: f64,
@@ -225,6 +308,14 @@ enum Commands {
         /// Microphone orientation angle in degrees (default 90.0 = vertical at listening position).
         #[arg(long)]
         mic_angle: Option<f64>,
+        /// Optional human-readable microphone position label.
+        #[arg(long)]
+        position_label: Option<String>,
+        /// Optional 3D microphone coordinates `X,Y,Z` in meters.
+        #[arg(long)]
+        position: Option<String>,
+        #[command(flatten)]
+        geometry: CliGeometryArgs,
         /// Override sweep start frequency in Hz (default from config, e.g. 40.0).
         #[arg(long)]
         start_hz: Option<f64>,
@@ -297,6 +388,8 @@ enum Commands {
         /// Optional explicit crossover override in Hz (omit for automatic 3-way/2-way detection).
         #[arg(long)]
         crossover_hz: Option<f64>,
+        #[command(flatten)]
+        geometry: CliGeometryArgs,
         /// Override FIR tap count at 8fS (power of two in [16384, 1048576]).
         #[arg(long)]
         taps: Option<usize>,
@@ -381,6 +474,14 @@ enum Commands {
         /// Microphone orientation angle in degrees (default 90.0 = vertical at listening position).
         #[arg(long)]
         mic_angle: Option<f64>,
+        /// Optional human-readable microphone position label.
+        #[arg(long)]
+        position_label: Option<String>,
+        /// Optional 3D microphone coordinates `X,Y,Z` in meters.
+        #[arg(long)]
+        position: Option<String>,
+        #[command(flatten)]
+        geometry: CliGeometryArgs,
         /// Override sweep start frequency in Hz (e.g. 25.0).
         #[arg(long)]
         start_hz: Option<f64>,
@@ -409,6 +510,75 @@ enum Commands {
         #[arg(long)]
         timing_ref: bool,
         /// Emit machine-readable JSON summary to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Plan structured multi-position microphone coordinates for spatial averaging, null localization, modal mapping, or reflection checks.
+    PlanMeasurements {
+        /// Optional TOML configuration file (supplies [geometry] if CLI flags omitted).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[command(flatten)]
+        geometry: CliGeometryArgs,
+        /// Measurement campaign goal.
+        #[arg(long, value_enum, default_value_t = CliPlanGoal::SpatialAverage)]
+        goal: CliPlanGoal,
+        /// Optional flagged null frequencies in Hz to localize.
+        #[arg(long)]
+        null_hz: Vec<f64>,
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Plan a greedy interactive acoustic-panel placement experiment from room geometry and seed IRs.
+    PanelExperimentPlan {
+        /// Seed baseline measurement file(s) (.mdat or L/R mono IR .wav).
+        #[arg(long, required = true, num_args = 1..)]
+        seed: Vec<PathBuf>,
+        /// Optional TOML configuration file.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[command(flatten)]
+        geometry: CliGeometryArgs,
+        /// Path to persist panel experiment JSON state.
+        #[arg(short, long, default_value = "panel_experiment.json")]
+        state: PathBuf,
+        /// Greedy round number (1 = first panel, 2 = second panel, ...).
+        #[arg(long, default_value_t = 1)]
+        round: usize,
+        /// Maximum candidate spots to evaluate in this round (1..=6, default 4).
+        #[arg(long, default_value_t = 4)]
+        max_candidates: usize,
+        /// Mark mono WAV seed inputs as having a shared timing reference.
+        #[arg(long)]
+        timing_ref: bool,
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record empirical baseline-vs-candidate IR measurements for one panel spot and update rankings.
+    PanelExperimentRecord {
+        /// Path to persisted panel experiment JSON state.
+        #[arg(long)]
+        state: PathBuf,
+        /// Candidate identifier from panel-experiment-plan.
+        #[arg(long)]
+        candidate_id: String,
+        /// Baseline (panel parked) L/R measurement files.
+        #[arg(long, required = true, num_args = 1..)]
+        baseline: Vec<PathBuf>,
+        /// Candidate (panel placed) L/R measurement files.
+        #[arg(long, required = true, num_args = 1..)]
+        candidate: Vec<PathBuf>,
+        /// Optional TOML configuration file.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[command(flatten)]
+        geometry: CliGeometryArgs,
+        /// Mark mono WAV inputs as having a shared timing reference.
+        #[arg(long)]
+        timing_ref: bool,
+        /// Emit machine-readable JSON to stdout.
         #[arg(long)]
         json: bool,
     },
@@ -491,6 +661,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             corr_min_hz,
             crossover_phase,
             crossover_hz,
+            geometry,
             allow_fail,
             json,
         } => {
@@ -521,6 +692,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 corr_min_hz,
                 crossover_phase_linearize: if crossover_phase { Some(true) } else { None },
                 crossover_hz_override: crossover_hz,
+                geometry: geometry.to_override()?,
                 allow_fail,
                 guard_existing_dir: false,
             })?;
@@ -546,6 +718,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             cal_direct,
             cal_vertical,
             mic_angle,
+            position_label,
+            position,
+            geometry,
             start_hz,
             end_hz,
             level_dbfs,
@@ -562,6 +737,12 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 cal_direct_path: cal_direct,
                 cal_vertical_path: cal_vertical,
                 mic_angle_deg: mic_angle,
+                position_label,
+                position_m: position
+                    .as_deref()
+                    .map(|s| parse_vec3_csv(s, "--position"))
+                    .transpose()?,
+                geometry: geometry.to_override()?,
                 start_hz,
                 end_hz,
                 level_dbfs,
@@ -607,6 +788,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             cal_direct,
             cal_vertical,
             mic_angle,
+            position_label,
+            position,
+            geometry,
             start_hz,
             level_dbfs,
             duration,
@@ -627,6 +811,12 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 cal_direct_path: cal_direct,
                 cal_vertical_path: cal_vertical,
                 mic_angle_deg: mic_angle,
+                position_label,
+                position_m: position
+                    .as_deref()
+                    .map(|s| parse_vec3_csv(s, "--position"))
+                    .transpose()?,
+                geometry: geometry.to_override()?,
                 sweep_start_hz: start_hz,
                 sweep_level_dbfs: level_dbfs,
                 sweep_duration_s: duration,
@@ -665,6 +855,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             inter_resonance_bump,
             crossover_phase,
             crossover_hz,
+            geometry,
             taps,
             start_hz,
             level_dbfs,
@@ -700,6 +891,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 inter_resonance_bump_db: inter_resonance_bump,
                 crossover_phase_linearize: if crossover_phase { Some(true) } else { None },
                 crossover_hz_override: crossover_hz,
+                geometry: geometry.to_override()?,
                 taps,
                 sweep_start_hz: start_hz,
                 sweep_level_dbfs: level_dbfs,
@@ -751,6 +943,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             cal_direct,
             cal_vertical,
             mic_angle,
+            position_label,
+            position,
+            geometry,
             start_hz,
             level_dbfs,
             duration,
@@ -773,6 +968,12 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 cal_direct_path: cal_direct,
                 cal_vertical_path: cal_vertical,
                 mic_angle_deg: mic_angle,
+                position_label,
+                position_m: position
+                    .as_deref()
+                    .map(|s| parse_vec3_csv(s, "--position"))
+                    .transpose()?,
+                geometry: geometry.to_override()?,
                 sweep_start_hz: start_hz,
                 sweep_level_dbfs: level_dbfs,
                 sweep_duration_s: duration,
@@ -790,6 +991,86 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 println!("{s}");
             } else {
                 print!("{}", format_room_report_human(&rep));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::PlanMeasurements {
+            config,
+            geometry,
+            goal,
+            null_hz,
+            json,
+        } => {
+            let plan = run_plan_measurements(&PlanMeasurementsArgs {
+                config_path: config,
+                geometry: geometry.to_override()?,
+                goal: goal.into(),
+                flagged_null_hz: null_hz,
+            })?;
+            if json {
+                let s = serde_json::to_string_pretty(&plan)
+                    .map_err(|e| format!("JSON serialize failed: {e}"))?;
+                println!("{s}");
+            } else {
+                print!("{}", format_plan_measurements_human(&plan));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::PanelExperimentPlan {
+            seed,
+            config,
+            geometry,
+            state,
+            round,
+            max_candidates,
+            timing_ref,
+            json,
+        } => {
+            let exp = run_panel_experiment_plan(&PanelExperimentPlanArgs {
+                seed_inputs: seed,
+                config_path: config,
+                geometry: geometry.to_override()?,
+                state_path: state,
+                panel_round: round,
+                max_candidates,
+                timing_ref,
+                placed_panels: Vec::new(),
+            })?;
+            if json {
+                let s = serde_json::to_string_pretty(&exp)
+                    .map_err(|e| format!("JSON serialize failed: {e}"))?;
+                println!("{s}");
+            } else {
+                print!("{}", format_panel_experiment_human(&exp));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::PanelExperimentRecord {
+            state,
+            candidate_id,
+            baseline,
+            candidate,
+            config,
+            geometry,
+            timing_ref,
+            json,
+        } => {
+            let exp = run_panel_experiment_record(&PanelExperimentRecordArgs {
+                state_path: state,
+                candidate_id,
+                baseline_inputs: baseline,
+                candidate_inputs: candidate,
+                config_path: config,
+                geometry: geometry.to_override()?,
+                timing_ref,
+                spatial_variance_delta_db: 0.0,
+            })?;
+            if json {
+                let s = serde_json::to_string_pretty(&exp)
+                    .map_err(|e| format!("JSON serialize failed: {e}"))?;
+                println!("{s}");
+            } else {
+                print!("{}", format_panel_experiment_human(&exp));
             }
             Ok(ExitCode::SUCCESS)
         }
