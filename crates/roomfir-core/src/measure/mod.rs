@@ -5,4 +5,5 @@
 //! linear & harmonic-separating deconvolution, and (Phase 3) synchronized playback/capture sessions.
 
 pub mod deconv;
+pub mod session;
 pub mod sweep;

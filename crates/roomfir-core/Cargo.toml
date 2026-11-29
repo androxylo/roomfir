@@ -14,6 +14,8 @@ repository.workspace = true
 [dependencies]
 ap-core.workspace = true
 ap-dsp.workspace = true
+ap-output-win.workspace = true
+ap-capture.workspace = true
 realfft.workspace = true
 serde.workspace = true
 serde_yaml.workspace = true

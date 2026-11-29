@@ -2,11 +2,19 @@
 // Copyright (C) 2026 androxylo
 
 use std::f64::consts::PI;
+use std::sync::atomic::AtomicBool;
 
 use ap_verify::reference::fft_convolve_oneshot;
 use roomfir_core::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
-use roomfir_core::analysis::LogFreqGrid;
+use roomfir_core::analysis::{LogFreqGrid, argmax_abs};
+use roomfir_core::config::RoomfirConfig;
+use roomfir_core::design::design_stereo_filters;
+use roomfir_core::io::cal::{DualMicCalibration, MicCalibration};
+use roomfir_core::io::{CalibrationState, Channel, Measurement, MeasurementSet};
 use roomfir_core::measure::deconv::deconvolve_sweep;
+use roomfir_core::measure::session::{
+    SessionConfig, SimulatedRoomTransceiver, run_verification_session,
+};
 use roomfir_core::measure::sweep::{SweepConfig, generate_exponential_sweep};
 
 fn synth_peaking_biquad(fs: f64, f0_hz: f64, gain_db: f64, q: f64, len: usize) -> Vec<f64> {
@@ -150,5 +158,113 @@ fn ess_farina_deconv_separates_injected_h2_and_h3_harmonics() {
         dec.distortion.broadband_thd_percent > 0.5 && dec.distortion.broadband_thd_percent < 5.0,
         "expected broadband THD ~1-2%, got {:.3}%",
         dec.distortion.broadband_thd_percent
+    );
+}
+
+#[test]
+fn phase3_simulated_6_pass_session_calibrates_and_flattens_room_mode() {
+    let sr = 48_000u32;
+    let room_l = synth_peaking_biquad(f64::from(sr), 100.0, 8.0, 3.5, 8_192);
+    let room_r = synth_peaking_biquad(f64::from(sr), 100.0, 6.0, 3.5, 8_192);
+
+    let make_m = |label: &str, ch: Channel, ir: Vec<f64>| Measurement {
+        label: label.to_string(),
+        channel: Some(ch),
+        sample_rate_hz: Some(sr),
+        ir_peak_index: argmax_abs(&ir),
+        ir: Some(ir),
+        ir_start_time_s: 0.0,
+        used_timing_ref: true,
+        timing_offset_s: 0.0,
+        uses_embedded_cal: true,
+        cal_state: CalibrationState::Embedded,
+        applied_cal: None,
+        spl_offset_db: 75.0,
+        output_name: None,
+        input_source_name: None,
+        active_profile_hash: None,
+        mic_angle_deg: Some(90.0),
+        position_label: Some("main".to_string()),
+        fr: None,
+        distortion: None,
+    };
+
+    let mut set = MeasurementSet::default();
+    set.push(make_m("L", Channel::Left, room_l.clone()));
+    set.push(make_m("R", Channel::Right, room_r.clone()));
+    let mut cfg = RoomfirConfig::default();
+    cfg.design.taps = 32_768;
+    cfg.target.bass_bump_db = 0.0;
+    let design = design_stereo_filters(&set, &cfg).unwrap();
+
+    // Simulate a +4 dB HF mic error that MUST be cancelled by the 90-deg cal file!
+    let cal_90 = MicCalibration::parse(
+        "20.0 0.0\n2000.0 0.0\n10000.0 4.0\n20000.0 4.0\n",
+        "umik_90deg.txt",
+    )
+    .unwrap();
+    let dual_cal = DualMicCalibration {
+        direct_0deg: None,
+        vertical_90deg: Some(cal_90.clone()),
+    };
+
+    let mut sim = SimulatedRoomTransceiver::new(sr, room_l, room_r);
+    sim.mic_error_cal = Some(cal_90);
+    sim.loop_latency_samples = 612;
+
+    let mut scfg = SessionConfig::default();
+    scfg.verify.sweep_duration_s = 1.5;
+    scfg.verify.sweep_start_hz = 15.0;
+    scfg.tail_s = 0.35;
+    scfg.active_profile_hash = Some("fnv1a128:test_profile".to_string());
+
+    let stop = AtomicBool::new(false);
+    let session = run_verification_session(
+        &mut sim,
+        &design.filter_384000.left,
+        &design.filter_384000.right,
+        384_000,
+        &dual_cal,
+        &scfg,
+        &stop,
+    )
+    .unwrap();
+
+    // Verify metadata provenance on bypass vs filter-active passes.
+    assert_eq!(session.left_bypass.measurement.active_profile_hash, None);
+    assert_eq!(
+        session.left_active.measurement.active_profile_hash.as_deref(),
+        Some("fnv1a128:test_profile")
+    );
+    assert_eq!(session.left_active.measurement.mic_angle_deg, Some(90.0));
+    assert_eq!(session.left_active.measurement.cal_state, CalibrationState::ExternalApplied);
+    assert_eq!(session.cal_source_name.as_deref(), Some("umik_90deg.txt"));
+
+    // Verify the active room filter ACTUALLY tamed the +8 dB 100 Hz room peak!
+    let grid = LogFreqGrid::standard_audio();
+    let i_100 = grid.nearest_index(100.0);
+    let i_1k = grid.nearest_index(1_000.0);
+    let fdw_byp = compute_fdw_spectrum(
+        session.left_bypass.measurement.ir.as_deref().unwrap(),
+        sr,
+        session.left_bypass.measurement.ir_peak_index.unwrap(),
+        &grid,
+        &FdwConfig::default(),
+    )
+    .unwrap();
+    let fdw_act = compute_fdw_spectrum(
+        session.left_active.measurement.ir.as_deref().unwrap(),
+        sr,
+        session.left_active.measurement.ir_peak_index.unwrap(),
+        &grid,
+        &FdwConfig::default(),
+    )
+    .unwrap();
+    let peak_byp = fdw_byp.mag_db[i_100] - fdw_byp.mag_db[i_1k];
+    let peak_act = fdw_act.mag_db[i_100] - fdw_act.mag_db[i_1k];
+    assert!(peak_byp > 6.5, "bypass should show +8 dB 100 Hz mode, got {peak_byp:+.2} dB");
+    assert!(
+        peak_act.abs() < 2.0,
+        "filter-active capture should flatten 100 Hz mode, got {peak_act:+.2} dB"
     );
 }

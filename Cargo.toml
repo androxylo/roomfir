@@ -21,6 +21,8 @@ repository = "https://github.com/androxylo/roomfir"
 [workspace.dependencies]
 ap-core = { path = "../audiophile_player/crates/ap-core" }
 ap-dsp = { path = "../audiophile_player/crates/ap-dsp" }
+ap-output-win = { path = "../audiophile_player/crates/ap-output-win" }
+ap-capture = { path = "../audiophile_player/crates/ap-capture" }
 ap-verify = { path = "../audiophile_player/crates/ap-verify" }
 roomfir-core = { path = "crates/roomfir-core" }
 realfft = "3.4"

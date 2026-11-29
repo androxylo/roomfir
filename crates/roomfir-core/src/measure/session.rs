@@ -1,0 +1,632 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 androxylo
+
+//! Closed-loop acoustic verification session orchestrator (SV Phase 3).
+//!
+//! Coordinates simultaneous playback (`ap-output-win::WasapiExclusiveSink`) and microphone capture
+//! (`ap-capture::WasapiCaptureSource`) — with zero duplicated hardware I/O — across all 6 passes
+//! (`Left`, `Right`, `Both` × `Bypass`, `FilterActive`), deconvolves every pass via Farina ESS,
+//! applies dual `0°`/`90°` microphone calibration in the IR domain, and populates `Measurement`
+//! metadata (`mic_angle_deg`, `position_label`, `active_profile_hash`).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use ap_capture::{CaptureSource, CapturedAudio, WasapiCaptureSource};
+use ap_core::buffer::{InterleavedInt32Buffer, StereoF64Buffer};
+use ap_core::format::DacWireFormat;
+use ap_dsp::convolution::{PartitionedStereoConvolver, PreparedStereoIr, StereoConvolver};
+use ap_output_win::hygiene::OptimizationLevel;
+use ap_output_win::sink::ZeroMixerAudioSink;
+use ap_output_win::wasapi_exclusive::{
+    WasapiExclusiveSink, probe_wasapi_device_capabilities,
+};
+use realfft::RealFftPlanner;
+
+use crate::analysis::db_to_mag;
+use crate::config::VerifyConfig;
+use crate::io::cal::{DualMicCalibration, MicCalibration};
+use crate::io::{CalibrationState, Channel, Measurement};
+use crate::measure::deconv::{DeconvolvedSweep, SweepDistortionMetrics, deconvolve_sweep};
+use crate::measure::sweep::{SweepConfig, generate_exponential_sweep};
+
+/// Which speaker channel(s) are excited during a verification pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExcitationChannel {
+    Left,
+    Right,
+    Both,
+}
+
+/// Whether the room correction FIR filter is bypassed or active during a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassMode {
+    Bypass,
+    FilterActive,
+}
+
+/// Configuration for a 6-pass closed-loop acoustic verification session.
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    pub verify: VerifyConfig,
+    /// Microphone orientation angle (`90.0` = vertical listening position, `0.0` = direct on-axis).
+    pub mic_angle_deg: f64,
+    pub position_label: String,
+    /// Content hash of the room filter profile active during `FilterActive` passes (ULTIMATE §12.3).
+    pub active_profile_hash: Option<String>,
+    /// Playback gain shift (dB, `<= 0.0`, default `-3.0` matching `audiophile_player` headroom)
+    /// applied identically to BOTH Bypass and FilterActive passes and recorded in the report.
+    pub playback_gain_db: f64,
+    /// Post-sweep acoustic decay capture tail in seconds (default `0.75` s).
+    pub tail_s: f64,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            verify: VerifyConfig::default(),
+            mic_angle_deg: 90.0,
+            position_label: "listening_position".to_string(),
+            active_profile_hash: None,
+            playback_gain_db: -3.0,
+            tail_s: 0.75,
+        }
+    }
+}
+
+/// One completed, deconvolved, and calibrated measurement pass.
+#[derive(Debug, Clone)]
+pub struct CapturedPass {
+    pub excitation: ExcitationChannel,
+    pub mode: PassMode,
+    pub measurement: Measurement,
+    pub lag_samples: isize,
+    pub lag_ms: f64,
+    pub distortion: SweepDistortionMetrics,
+    /// Peak absolute digital playback sample sent to the DAC during this pass (`<= 1.0`).
+    pub playback_peak_abs: f64,
+    pub playback_clipped_samples: usize,
+}
+
+/// Complete 6-pass acoustic self-verification session output.
+#[derive(Debug, Clone)]
+pub struct CapturedSession {
+    pub dac_name: String,
+    pub mic_name: String,
+    pub render_rate_hz: u32,
+    pub capture_rate_hz: u32,
+    pub mic_angle_deg: f64,
+    pub cal_source_name: Option<String>,
+    pub cal_content_hash: Option<String>,
+    pub playback_gain_db: f64,
+    pub active_profile_hash: Option<String>,
+    pub left_bypass: CapturedPass,
+    pub right_bypass: CapturedPass,
+    pub both_bypass: CapturedPass,
+    pub left_active: CapturedPass,
+    pub right_active: CapturedPass,
+    pub both_active: CapturedPass,
+}
+
+/// Hardware-abstracted simultaneous stereo playback + mono capture transceiver.
+pub trait AcousticTransceiver {
+    fn device_names(&self) -> (String, String);
+    fn capture_rate_hz(&self) -> u32;
+    fn play_and_capture(
+        &mut self,
+        left_at_render: &[f64],
+        right_at_render: &[f64],
+        render_rate_hz: u32,
+        record_duration_s: f64,
+        stop_flag: &AtomicBool,
+    ) -> Result<CapturedAudio, String>;
+}
+
+/// Live Windows hardware transceiver reusing `ap-output-win::WasapiExclusiveSink` (DAC render)
+/// and `ap-capture::WasapiCaptureSource` (UMIK-1 / microphone capture) with zero duplicated COM.
+pub struct WasapiHardwareTransceiver {
+    sink: WasapiExclusiveSink,
+    capture: WasapiCaptureSource,
+    dac_name: String,
+    wire_format: DacWireFormat,
+    render_rate_hz: u32,
+}
+
+impl WasapiHardwareTransceiver {
+    /// Open both the exclusive-mode DAC and native-rate capture microphone.
+    pub fn open(
+        dac_filter: Option<&str>,
+        mic_filter: Option<&str>,
+        preferred_render_rate_hz: u32,
+    ) -> Result<Self, String> {
+        let sink = WasapiExclusiveSink::open_best(dac_filter, OptimizationLevel::High)
+            .map_err(|e| format!("failed to open WASAPI Exclusive DAC: {e}"))?;
+        let dac_name = sink.device().friendly_name.clone();
+        let caps = probe_wasapi_device_capabilities(sink.device(), Some(preferred_render_rate_hz))
+            .map_err(|e| format!("failed to probe DAC capabilities for '{dac_name}': {e}"))?;
+        let target = if preferred_render_rate_hz == 352_800 {
+            caps.target_for_352800
+                .or(caps.target_for_384000)
+                .ok_or_else(|| format!("DAC '{dac_name}' supports no compatible exclusive PCM format"))?
+        } else {
+            caps.target_for_384000
+                .or(caps.target_for_352800)
+                .ok_or_else(|| format!("DAC '{dac_name}' supports no compatible exclusive PCM format"))?
+        };
+        let render_rate_hz = target.sample_rate_hz;
+        let wire_format = target.wire_format;
+        let capture = WasapiCaptureSource::open(mic_filter)
+            .map_err(|e| format!("failed to open WASAPI capture microphone: {e}"))?;
+
+        Ok(Self {
+            sink,
+            capture,
+            dac_name,
+            wire_format,
+            render_rate_hz,
+        })
+    }
+
+    pub fn render_rate_hz(&self) -> u32 {
+        self.render_rate_hz
+    }
+
+    pub fn dac_stop_handle(&self) -> Arc<AtomicBool> {
+        self.sink.stop_handle()
+    }
+}
+
+impl AcousticTransceiver for WasapiHardwareTransceiver {
+    fn device_names(&self) -> (String, String) {
+        (self.dac_name.clone(), self.capture.device_name().to_string())
+    }
+
+    fn capture_rate_hz(&self) -> u32 {
+        self.capture.sample_rate_hz()
+    }
+
+    fn play_and_capture(
+        &mut self,
+        left_at_render: &[f64],
+        right_at_render: &[f64],
+        render_rate_hz: u32,
+        record_duration_s: f64,
+        stop_flag: &AtomicBool,
+    ) -> Result<CapturedAudio, String> {
+        if render_rate_hz != self.render_rate_hz {
+            return Err(format!(
+                "render rate mismatch: pass expects {render_rate_hz} Hz, DAC negotiated {} Hz",
+                self.render_rate_hz
+            ));
+        }
+        // Quantize stereo f64 buffer to MSB-aligned InterleavedInt32Buffer for WasapiExclusiveSink.
+        let n = left_at_render.len().min(right_at_render.len());
+        let mut frames = Vec::with_capacity(n);
+        let scale = 2_147_483_647.0_f64;
+        for i in 0..n {
+            let l = (left_at_render[i].clamp(-1.0, 1.0) * scale).round() as i32;
+            let r = (right_at_render[i].clamp(-1.0, 1.0) * scale).round() as i32;
+            frames.push([l, r]);
+        }
+        let pcm = InterleavedInt32Buffer {
+            sample_rate_hz: render_rate_hz,
+            frames,
+        };
+
+        // Run capture slightly ahead (100 ms pre-roll) on a scoped worker thread while playing!
+        let cap_dur = record_duration_s + 0.25;
+        let wire_fmt = self.wire_format;
+        let sink = &mut self.sink;
+        let capture = &mut self.capture;
+
+        thread::scope(|s| {
+            let cap_handle = s.spawn(move || capture.record(cap_dur, stop_flag));
+            thread::sleep(Duration::from_millis(100));
+            sink.arm();
+            let play_res = sink.play_full_memory(&pcm, wire_fmt);
+            let cap_res = cap_handle
+                .join()
+                .map_err(|_| "capture thread panicked".to_string())?;
+            play_res.map_err(|e| format!("WASAPI exclusive playback failed: {e}"))?;
+            cap_res.map_err(|e| format!("WASAPI microphone capture failed: {e}"))
+        })
+    }
+}
+
+/// Deterministic hardware-free room simulator implementing [`AcousticTransceiver`] for automated
+/// TDD verification and offline `--simulate-mdat` dry-runs.
+#[derive(Debug, Clone)]
+pub struct SimulatedRoomTransceiver {
+    pub sample_rate_hz: u32,
+    pub room_ir_left: Vec<f64>,
+    pub room_ir_right: Vec<f64>,
+    /// Optional simulated microphone response error (baked into capture so cal must remove it).
+    pub mic_error_cal: Option<MicCalibration>,
+    /// Simulated unknown loop latency in capture-rate samples.
+    pub loop_latency_samples: usize,
+    /// Optional simulated quadratic (H2) and cubic (H3) distortion coefficients.
+    pub h2_coeff: f64,
+    pub h3_coeff: f64,
+    /// Optional artificial clipping multiplier (`> 1.0` forces overs in capture).
+    pub capture_gain: f64,
+}
+
+impl SimulatedRoomTransceiver {
+    pub fn new(sample_rate_hz: u32, room_ir_left: Vec<f64>, room_ir_right: Vec<f64>) -> Self {
+        Self {
+            sample_rate_hz,
+            room_ir_left,
+            room_ir_right,
+            mic_error_cal: None,
+            loop_latency_samples: 512,
+            h2_coeff: 0.0,
+            h3_coeff: 0.0,
+            capture_gain: 1.0,
+        }
+    }
+}
+
+impl AcousticTransceiver for SimulatedRoomTransceiver {
+    fn device_names(&self) -> (String, String) {
+        (
+            "Simulated DAC (loopback)".to_string(),
+            "Simulated UMIK-1 (loopback)".to_string(),
+        )
+    }
+
+    fn capture_rate_hz(&self) -> u32 {
+        self.sample_rate_hz
+    }
+
+    fn play_and_capture(
+        &mut self,
+        left_at_render: &[f64],
+        right_at_render: &[f64],
+        render_rate_hz: u32,
+        record_duration_s: f64,
+        stop_flag: &AtomicBool,
+    ) -> Result<CapturedAudio, String> {
+        if stop_flag.load(Ordering::Relaxed) {
+            return Err("measurement session aborted by stop_flag".to_string());
+        }
+        // Resample render-rate stereo buffers cleanly down to capture_rate_hz via exact FFT rate conversion.
+        let l_cap = resample_fft_exact(left_at_render, render_rate_hz, self.sample_rate_hz)?;
+        let r_cap = resample_fft_exact(right_at_render, render_rate_hz, self.sample_rate_hz)?;
+
+        let yl = linear_convolve_f64(&l_cap, &self.room_ir_left)?;
+        let yr = linear_convolve_f64(&r_cap, &self.room_ir_right)?;
+        let sum_len = yl.len().max(yr.len());
+        let mut mono = vec![0.0_f64; sum_len];
+        for i in 0..sum_len {
+            let s = yl.get(i).copied().unwrap_or(0.0) + yr.get(i).copied().unwrap_or(0.0);
+            let nl = s + self.h2_coeff * s * s + self.h3_coeff * s * s * s;
+            mono[i] = nl * self.capture_gain;
+        }
+
+        if let Some(ref mic_err) = self.mic_error_cal {
+            // Invert the sign so applying `mic_err` later cancels this simulated mic coloration!
+            let baked = MicCalibration {
+                source_name: mic_err.source_name.clone(),
+                sensitivity_db: mic_err.sensitivity_db,
+                freqs_hz: mic_err.freqs_hz.clone(),
+                gain_db: mic_err.gain_db.iter().map(|g| -*g).collect(),
+                phase_deg: mic_err
+                    .phase_deg
+                    .as_ref()
+                    .map(|p| p.iter().map(|v| -*v).collect()),
+            };
+            mono = baked.apply_to_ir(&mono, self.sample_rate_hz)?;
+        }
+
+        let target_len = ((record_duration_s * f64::from(self.sample_rate_hz)).ceil() as usize)
+            .max(self.loop_latency_samples + mono.len());
+        let mut rec = vec![0.0_f64; target_len];
+        let copy_len = mono.len().min(target_len.saturating_sub(self.loop_latency_samples));
+        rec[self.loop_latency_samples..self.loop_latency_samples + copy_len]
+            .copy_from_slice(&mono[..copy_len]);
+
+        let mut peak_abs = 0.0_f64;
+        let mut clipped_samples = 0usize;
+        for &s in &rec {
+            let a = s.abs();
+            if a > peak_abs {
+                peak_abs = a;
+            }
+            if a >= 0.9999 {
+                clipped_samples += 1;
+            }
+        }
+
+        Ok(CapturedAudio {
+            device_name: "Simulated UMIK-1 (loopback)".to_string(),
+            sample_rate_hz: self.sample_rate_hz,
+            source_channels: 1,
+            samples: rec,
+            peak_abs,
+            clipped_samples,
+        })
+    }
+}
+
+/// Run a complete 6-pass (`L`, `R`, `Both` × `Bypass`, `FilterActive`) closed-loop acoustic
+/// verification session using Tier A UPOLS filter application (`ap-dsp`) and `transceiver`.
+pub fn run_verification_session<T: AcousticTransceiver>(
+    transceiver: &mut T,
+    filter_left_8fs: &[f64],
+    filter_right_8fs: &[f64],
+    render_rate_hz: u32,
+    dual_cal: &DualMicCalibration,
+    cfg: &SessionConfig,
+    stop_flag: &AtomicBool,
+) -> Result<CapturedSession, String> {
+    cfg.verify.validate()?;
+    if !cfg.playback_gain_db.is_finite() || cfg.playback_gain_db > 0.0 || cfg.playback_gain_db < -40.0
+    {
+        return Err(format!(
+            "invalid session playback_gain_db={} (must be in [-40, 0])",
+            cfg.playback_gain_db
+        ));
+    }
+
+    let capture_rate_hz = transceiver.capture_rate_hz();
+    let (dac_name, mic_name) = transceiver.device_names();
+    let prepared_ir = Arc::new(PreparedStereoIr::from_stereo_ir(
+        "verify-active-fir",
+        render_rate_hz,
+        filter_left_8fs,
+        filter_right_8fs,
+    )?);
+
+    // Generate ESS at capture rate (clamping end_hz safely below capture Nyquist).
+    let end_hz = cfg
+        .verify
+        .sweep_end_hz
+        .min(0.45 * f64::from(capture_rate_hz));
+    let sweep = generate_exponential_sweep(SweepConfig {
+        sample_rate_hz: capture_rate_hz,
+        start_hz: cfg.verify.sweep_start_hz,
+        end_hz,
+        duration_s: cfg.verify.sweep_duration_s,
+        level_dbfs: cfg.verify.sweep_level_dbfs,
+    })?;
+
+    // Upsample excitation sweep cleanly to render_rate_hz and apply the recorded playback headroom gain.
+    let mut sweep_render = resample_fft_exact(&sweep.samples, capture_rate_hz, render_rate_hz)?;
+    let gain_lin = db_to_mag(cfg.playback_gain_db);
+    for v in &mut sweep_render {
+        *v *= gain_lin;
+    }
+    let record_duration_s = cfg.verify.sweep_duration_s + cfg.tail_s;
+
+    let selected_cal = dual_cal.select_for_angle(Some(cfg.mic_angle_deg)).cloned();
+    let cal_source_name = selected_cal.as_ref().map(|c| c.source_name.clone());
+    let cal_content_hash = selected_cal.as_ref().map(MicCalibration::content_hash);
+
+    let mut run_pass = |excitation: ExcitationChannel, mode: PassMode| -> Result<CapturedPass, String> {
+        if stop_flag.load(Ordering::Relaxed) {
+            return Err("verification session stopped by user".to_string());
+        }
+        let n_r = sweep_render.len();
+        let mut buf_l = match excitation {
+            ExcitationChannel::Left | ExcitationChannel::Both => sweep_render.clone(),
+            ExcitationChannel::Right => vec![0.0_f64; n_r],
+        };
+        let mut buf_r = match excitation {
+            ExcitationChannel::Right | ExcitationChannel::Both => sweep_render.clone(),
+            ExcitationChannel::Left => vec![0.0_f64; n_r],
+        };
+
+        if mode == PassMode::FilterActive {
+            // Tier A: convolve through ap-dsp's real UPOLS convolver (exact player math).
+            let mut conv = PartitionedStereoConvolver::new(Arc::clone(&prepared_ir));
+            let out = conv.process_block(StereoF64Buffer {
+                sample_rate_hz: render_rate_hz,
+                left: buf_l,
+                right: buf_r,
+            })?;
+            let tail = conv.flush()?;
+            buf_l = out.left;
+            buf_l.extend_from_slice(&tail.left);
+            buf_r = out.right;
+            buf_r.extend_from_slice(&tail.right);
+        }
+
+        let mut playback_peak_abs = 0.0_f64;
+        let mut playback_clipped_samples = 0usize;
+        for (&l, &r) in buf_l.iter().zip(buf_r.iter()) {
+            let p = l.abs().max(r.abs());
+            if p > playback_peak_abs {
+                playback_peak_abs = p;
+            }
+            if p >= 0.9999 {
+                playback_clipped_samples += 1;
+            }
+        }
+
+        let captured = transceiver.play_and_capture(
+            &buf_l,
+            &buf_r,
+            render_rate_hz,
+            record_duration_s,
+            stop_flag,
+        )?;
+
+        // Undo playback_gain_db on the recorded waveform before deconvolution so IRs stay unity-referenced.
+        let inv_gain = 1.0 / gain_lin;
+        let scaled_rec: Vec<f64> = captured.samples.iter().map(|&s| s * inv_gain).collect();
+        let dec: DeconvolvedSweep = deconvolve_sweep(&scaled_rec, &sweep, cfg.tail_s)?;
+
+        let channel = match excitation {
+            ExcitationChannel::Left => Some(Channel::Left),
+            ExcitationChannel::Right => Some(Channel::Right),
+            ExcitationChannel::Both => None,
+        };
+        let label = format!("{:?}_{:?}", excitation, mode);
+        let mut meas = Measurement {
+            label,
+            channel,
+            sample_rate_hz: Some(capture_rate_hz),
+            ir: Some(dec.ir),
+            ir_peak_index: Some(dec.ir_peak_index),
+            ir_start_time_s: 0.0,
+            used_timing_ref: true,
+            timing_offset_s: dec.lag_ms * 1e-3,
+            uses_embedded_cal: false,
+            cal_state: CalibrationState::Uncalibrated,
+            applied_cal: None,
+            spl_offset_db: 0.0,
+            output_name: Some(dac_name.clone()),
+            input_source_name: Some(mic_name.clone()),
+            active_profile_hash: if mode == PassMode::FilterActive {
+                cfg.active_profile_hash.clone()
+            } else {
+                None
+            },
+            mic_angle_deg: Some(cfg.mic_angle_deg),
+            position_label: Some(cfg.position_label.clone()),
+            fr: None,
+            distortion: None,
+        };
+
+        // Apply selected 0-deg or 90-deg microphone calibration directly in the IR domain (SV Phase 0).
+        if let Some(ref cal) = selected_cal {
+            let _ = meas.apply_calibration(cal, false)?;
+        }
+
+        let mut dist = dec.distortion;
+        dist.capture_peak_abs = captured.peak_abs;
+        dist.capture_clipped_samples = captured.clipped_samples;
+
+        Ok(CapturedPass {
+            excitation,
+            mode,
+            measurement: meas,
+            lag_samples: dec.lag_samples,
+            lag_ms: dec.lag_ms,
+            distortion: dist,
+            playback_peak_abs,
+            playback_clipped_samples,
+        })
+    };
+
+    let left_bypass = run_pass(ExcitationChannel::Left, PassMode::Bypass)?;
+    let right_bypass = run_pass(ExcitationChannel::Right, PassMode::Bypass)?;
+    let both_bypass = run_pass(ExcitationChannel::Both, PassMode::Bypass)?;
+    let left_active = run_pass(ExcitationChannel::Left, PassMode::FilterActive)?;
+    let right_active = run_pass(ExcitationChannel::Right, PassMode::FilterActive)?;
+    let both_active = run_pass(ExcitationChannel::Both, PassMode::FilterActive)?;
+
+    Ok(CapturedSession {
+        dac_name,
+        mic_name,
+        render_rate_hz,
+        capture_rate_hz,
+        mic_angle_deg: cfg.mic_angle_deg,
+        cal_source_name,
+        cal_content_hash,
+        playback_gain_db: cfg.playback_gain_db,
+        active_profile_hash: cfg.active_profile_hash.clone(),
+        left_bypass,
+        right_bypass,
+        both_bypass,
+        left_active,
+        right_active,
+        both_active,
+    })
+}
+
+/// Exact FFT-domain band-limited rational sample-rate conversion (`src_rate -> dst_rate`) for
+/// offline/session sweep preparation (zero aliasing, exact gain preservation).
+pub fn resample_fft_exact(
+    input: &[f64],
+    src_rate_hz: u32,
+    dst_rate_hz: u32,
+) -> Result<Vec<f64>, String> {
+    if input.is_empty() {
+        return Ok(Vec::new());
+    }
+    if src_rate_hz == dst_rate_hz {
+        return Ok(input.to_vec());
+    }
+    if src_rate_hz == 0 || dst_rate_hz == 0 {
+        return Err("resample sample rates must be > 0".to_string());
+    }
+    // Use even FFT lengths proportional to rates for clean frequency bin mapping.
+    let in_fft = input.len().next_power_of_two().max(256);
+    let ratio = f64::from(dst_rate_hz) / f64::from(src_rate_hz);
+    let out_fft = (((in_fft as f64) * ratio).round() as usize).max(2);
+    let out_fft = if out_fft % 2 == 1 { out_fft + 1 } else { out_fft };
+    let out_len = (((input.len() as f64) * ratio).round() as usize).max(1);
+
+    let mut planner = RealFftPlanner::<f64>::new();
+    let r2c = planner.plan_fft_forward(in_fft);
+    let c2r = planner.plan_fft_inverse(out_fft);
+    let mut r2c_scratch = r2c.make_scratch_vec();
+    let mut c2r_scratch = c2r.make_scratch_vec();
+
+    let mut in_buf = vec![0.0_f64; in_fft];
+    in_buf[..input.len()].copy_from_slice(input);
+    let mut in_spec = r2c.make_output_vec();
+    r2c.process_with_scratch(&mut in_buf, &mut in_spec, &mut r2c_scratch)
+        .map_err(|e| format!("resample forward FFT failed: {e}"))?;
+
+    let mut out_spec = vec![realfft::num_complex::Complex::new(0.0, 0.0); out_fft / 2 + 1];
+    let copy_bins = in_spec.len().min(out_spec.len());
+    let scale = 1.0 / (in_fft as f64);
+    for k in 0..copy_bins {
+        out_spec[k].re = in_spec[k].re * scale;
+        out_spec[k].im = in_spec[k].im * scale;
+    }
+    out_spec[0].im = 0.0;
+    let last = out_spec.len() - 1;
+    out_spec[last].im = 0.0;
+
+    let mut out_buf = vec![0.0_f64; out_fft];
+    c2r.process_with_scratch(&mut out_spec, &mut out_buf, &mut c2r_scratch)
+        .map_err(|e| format!("resample inverse FFT failed: {e}"))?;
+    out_buf.truncate(out_len);
+    Ok(out_buf)
+}
+
+fn linear_convolve_f64(x: &[f64], h: &[f64]) -> Result<Vec<f64>, String> {
+    if x.is_empty() || h.is_empty() {
+        return Ok(Vec::new());
+    }
+    let out_len = x.len() + h.len() - 1;
+    let fft_len = out_len.next_power_of_two();
+    let mut planner = RealFftPlanner::<f64>::new();
+    let r2c = planner.plan_fft_forward(fft_len);
+    let c2r = planner.plan_fft_inverse(fft_len);
+    let mut r2c_s = r2c.make_scratch_vec();
+    let mut c2r_s = c2r.make_scratch_vec();
+
+    let mut buf = vec![0.0_f64; fft_len];
+    buf[..x.len()].copy_from_slice(x);
+    let mut sx = r2c.make_output_vec();
+    r2c.process_with_scratch(&mut buf, &mut sx, &mut r2c_s)
+        .map_err(|e| format!("sim conv X FFT failed: {e}"))?;
+
+    buf.fill(0.0);
+    buf[..h.len()].copy_from_slice(h);
+    let mut sh = r2c.make_output_vec();
+    r2c.process_with_scratch(&mut buf, &mut sh, &mut r2c_s)
+        .map_err(|e| format!("sim conv H FFT failed: {e}"))?;
+
+    let inv_n = 1.0 / (fft_len as f64);
+    for (a, &b) in sx.iter_mut().zip(sh.iter()) {
+        let p = *a * b;
+        a.re = p.re * inv_n;
+        a.im = p.im * inv_n;
+    }
+    sx[0].im = 0.0;
+    let last = sx.len() - 1;
+    sx[last].im = 0.0;
+
+    let mut out = vec![0.0_f64; fft_len];
+    c2r.process_with_scratch(&mut sx, &mut out, &mut c2r_s)
+        .map_err(|e| format!("sim conv IFFT failed: {e}"))?;
+    out.truncate(out_len);
+    Ok(out)
+}
