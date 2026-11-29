@@ -463,7 +463,7 @@ impl Default for FilterDesignConfig {
             crossover_hz_override: None,
             crossover_phase_window_oct: 2.5,
             crossover_phase_strength: 0.85,
-            crossover_phase_bulk_delay_ms: 4.0,
+            crossover_phase_bulk_delay_ms: 8.0,
         }
     }
 }

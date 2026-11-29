@@ -416,8 +416,8 @@ pub fn evaluate_criteria(
             id: "C5".to_string(),
             passed: c5_pass,
             summary: format!(
-                "measured pre-ringing before causal onset = {:.1} dB (<=-120 dB)",
-                c5_pre_ringing_db
+                "measured pre-ringing before causal onset = {:.1} dB (<={:.0} dB)",
+                c5_pre_ringing_db, c5_limit_db
             ),
         },
         CriterionCheck {

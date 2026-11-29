@@ -318,11 +318,13 @@ pub fn build_crossover_phase_correction(
     let nearest_pi = (low_phase / PI).round() * PI;
     let dc_residual = low_phase - nearest_pi;
     if dc_residual.abs() > 1e-6 {
-        let ramp_hi = (cfg.crossover_hz / 2.0_f64.powf(half_w)).max(40.0);
-        let ramp_lo = freqs[0];
+        let ramp_hi = (cfg.crossover_hz / 2.0_f64.powf(half_w)).max(120.0);
+        let ramp_lo = (ramp_hi * 0.25).max(60.0);
         let log_span = (ramp_hi / ramp_lo).ln().max(1e-6);
         for (i, &f) in freqs.iter().enumerate() {
-            if f < ramp_hi {
+            if f <= ramp_lo {
+                phase_corr_rad[i] -= dc_residual;
+            } else if f < ramp_hi {
                 let t = ((ramp_hi / f).ln() / log_span).clamp(0.0, 1.0);
                 let w = 0.5 * (1.0 - (PI * t).cos());
                 phase_corr_rad[i] -= dc_residual * w;
