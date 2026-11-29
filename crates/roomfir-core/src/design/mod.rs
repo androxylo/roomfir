@@ -9,6 +9,7 @@
 pub mod align;
 pub mod kirkeby;
 pub mod null_guard;
+pub mod optimize;
 pub mod synthesize;
 
 use crate::TARGET_RATES_HZ;

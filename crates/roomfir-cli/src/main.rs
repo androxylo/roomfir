@@ -12,9 +12,10 @@ use roomfir_core::WavOutputFormat;
 use roomfir_core::config::TargetAnchorMode;
 
 use crate::commands::{
-    CaptureArgs, DesignArgs, VerifyAcousticArgs, format_capture_human, format_design_human,
-    format_inspect_human, format_verify_acoustic_human, format_verify_human, run_capture,
-    run_config_init, run_design, run_inspect, run_verify, run_verify_acoustic,
+    CaptureArgs, DesignArgs, OptimizeArgs, VerifyAcousticArgs, format_capture_human,
+    format_design_human, format_inspect_human, format_optimize_human, format_verify_acoustic_human,
+    format_verify_human, run_capture, run_config_init, run_design, run_inspect, run_optimize,
+    run_verify, run_verify_acoustic,
 };
 
 #[derive(Debug, Parser)]
@@ -238,6 +239,96 @@ enum Commands {
         /// Mark mono WAV seed inputs as having a shared timing reference.
         #[arg(long)]
         timing_ref: bool,
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a recursive self-improving closed-loop acoustic experiment (detect 3-way/2-way, bump inter-resonance valley, iteratively measure & refine, publish best FIRs).
+    Optimize {
+        /// Seed measurement file(s) (.mdat, mono IR .wav, or FR .txt) to bootstrap Iteration 0.
+        #[arg(long, required = true, num_args = 1..)]
+        seed: Vec<PathBuf>,
+        /// Output directory for the best published ap.room_profile/1 bundle (defaults to ./filters).
+        #[arg(short, long, default_value = "filters")]
+        out: PathBuf,
+        /// Optional TOML configuration file (resolves [calibration] paths and design settings).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Optional substring filter for the WASAPI Exclusive DAC render device.
+        #[arg(long)]
+        dac: Option<String>,
+        /// Optional substring filter for the WASAPI capture microphone (defaults to UMIK-1).
+        #[arg(long)]
+        mic: Option<String>,
+        /// Optional 0-degree (direct on-axis) mic calibration .txt file.
+        #[arg(long)]
+        cal_direct: Option<PathBuf>,
+        /// Optional 90-degree (vertical listening-position) mic calibration .txt file.
+        #[arg(long)]
+        cal_vertical: Option<PathBuf>,
+        /// Microphone orientation angle in degrees (default 90.0 = vertical).
+        #[arg(long)]
+        mic_angle: Option<f64>,
+        /// Lower correction band edge in Hz (e.g. 35.0 or 40.0).
+        #[arg(long)]
+        corr_min_hz: Option<f64>,
+        /// Maximum positive boost cap in dB (C3).
+        #[arg(long, allow_hyphen_values = true)]
+        max_boost: Option<f64>,
+        /// Psychoacoustic bass bump in dB.
+        #[arg(long, allow_hyphen_values = true)]
+        bass_bump: Option<f64>,
+        /// Target lift in dB (0..=6) applied strictly in the valley between two < 100 Hz resonances.
+        #[arg(long)]
+        inter_resonance_bump: Option<f64>,
+        /// Enable smooth per-channel topology all-pass crossover phase linearization (3-way & 2-way).
+        #[arg(long)]
+        crossover_phase: bool,
+        /// Optional explicit crossover override in Hz (omit for automatic 3-way/2-way detection).
+        #[arg(long)]
+        crossover_hz: Option<f64>,
+        /// Override FIR tap count at 8fS (power of two in [16384, 1048576]).
+        #[arg(long)]
+        taps: Option<usize>,
+        /// Sweep start frequency in Hz (default from config).
+        #[arg(long)]
+        start_hz: Option<f64>,
+        /// Sweep playback level in dBFS (capped by verify.max_sweep_level_dbfs).
+        #[arg(long, allow_hyphen_values = true)]
+        level_dbfs: Option<f64>,
+        /// Sweep duration in seconds.
+        #[arg(long)]
+        duration: Option<f64>,
+        /// Recorded headroom gain in dB <= 0.0 (default -3.0).
+        #[arg(long, allow_hyphen_values = true, default_value_t = -3.0)]
+        playback_gain_db: f64,
+        /// Total closed-loop iterations (1..=6, default 3: iter 0 baseline + up to 2 refinements).
+        #[arg(long, default_value_t = 3)]
+        iterations: usize,
+        /// Residual magnitude damping factor (0.05..=0.95, default 0.55).
+        #[arg(long, default_value_t = 0.55)]
+        mag_damping: f64,
+        /// Residual crossover phase damping factor (0.0..=0.95, default 0.50).
+        #[arg(long, default_value_t = 0.50)]
+        phase_damping: f64,
+        /// Run deterministic hardware-free simulation against seed room IRs instead of live audio hardware.
+        #[arg(long)]
+        simulate_seed: bool,
+        /// Explicit safety confirmation required before seizing the DAC in WASAPI Exclusive mode.
+        #[arg(long)]
+        confirm_playback: bool,
+        /// Route sweeps through audiophile_player's full AudioPipeline (Tier B).
+        #[arg(long)]
+        through_player: bool,
+        /// Mark mono WAV seed inputs as having a shared timing reference.
+        #[arg(long)]
+        timing_ref: bool,
+        /// Publish best filters even if strict offline C1-C7 criteria fail on real-room reflections.
+        #[arg(long)]
+        allow_fail: bool,
+        /// Output IEEE float WAV precision (f64 default, or f32).
+        #[arg(long, value_enum, default_value_t = CliWavFormat::F64)]
+        format: CliWavFormat,
         /// Emit machine-readable JSON to stdout.
         #[arg(long)]
         json: bool,
@@ -472,6 +563,80 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             } else {
                 Ok(ExitCode::from(3))
             }
+        }
+        Commands::Optimize {
+            seed,
+            out,
+            config,
+            dac,
+            mic,
+            cal_direct,
+            cal_vertical,
+            mic_angle,
+            corr_min_hz,
+            max_boost,
+            bass_bump,
+            inter_resonance_bump,
+            crossover_phase,
+            crossover_hz,
+            taps,
+            start_hz,
+            level_dbfs,
+            duration,
+            playback_gain_db,
+            iterations,
+            mag_damping,
+            phase_damping,
+            simulate_seed,
+            confirm_playback,
+            through_player,
+            timing_ref,
+            allow_fail,
+            format,
+            json,
+        } => {
+            let wav_format = match format {
+                CliWavFormat::F64 => WavOutputFormat::Float64,
+                CliWavFormat::F32 => WavOutputFormat::Float32,
+            };
+            let res = run_optimize(&OptimizeArgs {
+                seed_inputs: seed,
+                out_dir: out,
+                config_path: config,
+                dac_filter: dac,
+                mic_filter: mic,
+                cal_direct_path: cal_direct,
+                cal_vertical_path: cal_vertical,
+                mic_angle_deg: mic_angle,
+                corr_min_hz,
+                max_boost_db: max_boost,
+                bass_bump_db: bass_bump,
+                inter_resonance_bump_db: inter_resonance_bump,
+                crossover_phase_linearize: if crossover_phase { Some(true) } else { None },
+                crossover_hz_override: crossover_hz,
+                taps,
+                sweep_start_hz: start_hz,
+                sweep_level_dbfs: level_dbfs,
+                sweep_duration_s: duration,
+                playback_gain_db,
+                max_iterations: iterations,
+                mag_damping,
+                phase_damping,
+                simulate_seed,
+                confirm_playback,
+                through_player,
+                timing_ref,
+                allow_fail,
+                wav_format,
+            })?;
+            if json {
+                let s = serde_json::to_string_pretty(&res)
+                    .map_err(|e| format!("JSON serialize failed: {e}"))?;
+                println!("{s}");
+            } else {
+                print!("{}", format_optimize_human(&res));
+            }
+            Ok(ExitCode::SUCCESS)
         }
         Commands::ConfigInit { out, force } => {
             let text = run_config_init(out.as_deref(), force)?;

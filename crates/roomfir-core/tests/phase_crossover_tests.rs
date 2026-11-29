@@ -315,6 +315,157 @@ fn asymmetric_three_way_left_and_two_way_right_topology_detected_and_linearized(
 }
 
 #[test]
+fn recursive_self_improving_experiment_reduces_error_on_perturbed_room() {
+    use std::sync::atomic::AtomicBool;
+    use roomfir_core::design::optimize::{OptimizeConfig, run_recursive_optimization};
+    use roomfir_core::io::cal::DualMicCalibration;
+    use roomfir_core::measure::session::{PlaybackTier, SessionConfig, SimulatedRoomTransceiver};
+
+    let sr = 48_000u32;
+    // Seed IR: Left = 3-way (500 Hz + 2,400 Hz LR4), Right = 2-way (2,400 Hz LR4),
+    // with a smooth 65 Hz bass peak (+5 dB) + 500 Hz gentle bump on seed.
+    let base_r = synth_lr4_allpass_ir(sr, 2_400.0, 8_192, 512);
+    let base_l = apply_lr4_allpass(sr, 500.0, &base_r);
+
+    // Perturbed "real live room" differs slightly from seed: has an extra +3.5 dB resonant peak at
+    // 180 Hz on Left and -2.5 dB dip at 260 Hz on Right -> Iteration 0 (open-loop from seed) leaves
+    // residual error, while recursive closed-loop Iteration 1-2 measures & eliminates it!
+    let add_biquad_peak = |input: &[f64], f0: f64, q: f64, gain_db: f64| -> Vec<f64> {
+        let a_lin = 10.0_f64.powf(gain_db / 40.0);
+        let w0 = 2.0 * PI * f0 / f64::from(sr);
+        let alpha = w0.sin() / (2.0 * q);
+        let cos_w0 = w0.cos();
+        let a0 = 1.0 + alpha / a_lin;
+        let b0 = (1.0 + alpha * a_lin) / a0;
+        let b1 = (-2.0 * cos_w0) / a0;
+        let b2 = (1.0 - alpha * a_lin) / a0;
+        let a1 = (-2.0 * cos_w0) / a0;
+        let a2 = (1.0 - alpha / a_lin) / a0;
+        let mut out = vec![0.0_f64; input.len()];
+        let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+        for (i, &x0) in input.iter().enumerate() {
+            let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            out[i] = y0;
+            x2 = x1;
+            x1 = x0;
+            y2 = y1;
+            y1 = y0;
+        }
+        out
+    };
+    let live_room_l = add_biquad_peak(&base_l, 180.0, 2.5, 4.0);
+    let live_room_r = add_biquad_peak(&base_r, 260.0, 2.5, -3.5);
+
+    let make_m = |label: &str, ch: Channel, ir: Vec<f64>| {
+        let arr = find_direct_arrival(&ir, None).expect("arrival");
+        Measurement {
+            label: label.to_string(),
+            channel: Some(ch),
+            sample_rate_hz: Some(sr),
+            ir: Some(ir),
+            ir_peak_index: Some(arr.peak_index),
+            ir_start_time_s: 0.0,
+            used_timing_ref: true,
+            timing_offset_s: 0.0,
+            uses_embedded_cal: true,
+            cal_state: CalibrationState::Embedded,
+            applied_cal: None,
+            spl_offset_db: 0.0,
+            output_name: None,
+            input_source_name: None,
+            active_profile_hash: None,
+            mic_angle_deg: Some(90.0),
+            position_label: Some("main".to_string()),
+            fr: None,
+            distortion: None,
+        }
+    };
+    let seed_set = MeasurementSet {
+        left: vec![make_m("L_seed", Channel::Left, base_l)],
+        right: vec![make_m("R_seed", Channel::Right, base_r)],
+        unassigned: vec![],
+    };
+
+    let mut cfg = RoomfirConfig::default();
+    cfg.design.taps = 32_768;
+    cfg.design.corr_min_hz = 40.0;
+    cfg.design.max_boost_db = 5.0;
+    cfg.design.crossover_phase_linearize = true;
+    cfg.design.crossover_phase_strength = 0.85;
+    cfg.design.crossover_phase_bulk_delay_ms = 8.0;
+    cfg.target.bass_bump_db = 0.0;
+    cfg.target.respect_lf_rolloff = false;
+    cfg.target.anchor_mode = TargetAnchorMode::Midband;
+    cfg.verify.sweep_duration_s = 1.0;
+    cfg.verify.sweep_start_hz = 40.0;
+
+    let opt_cfg = OptimizeConfig {
+        max_iterations: 3,
+        mag_damping: 0.60,
+        phase_damping: 0.45,
+        max_residual_trim_db: 3.5,
+        min_score_improvement: 0.01,
+    };
+    let sess_cfg = SessionConfig {
+        verify: cfg.verify.clone(),
+        mic_angle_deg: 90.0,
+        position_label: "sim".to_string(),
+        active_profile_hash: None,
+        playback_gain_db: -3.0,
+        tail_s: 0.25,
+        playback_tier: PlaybackTier::TierAFilterIsolation,
+    };
+    let mut sim = SimulatedRoomTransceiver::new(sr, live_room_l, live_room_r);
+    let stop = AtomicBool::new(false);
+
+    let res = run_recursive_optimization(
+        &seed_set,
+        &mut sim,
+        384_000,
+        &DualMicCalibration::default(),
+        &cfg,
+        &opt_cfg,
+        &sess_cfg,
+        &stop,
+    )
+    .expect("recursive optimization");
+
+    assert!(
+        matches!(res.left_topology, Some(SpeakerTopology::ThreeWay { .. })),
+        "expected Left detected as 3-way, got {:?}",
+        res.left_topology
+    );
+    assert!(
+        matches!(res.right_topology, Some(SpeakerTopology::TwoWay { .. })),
+        "expected Right detected as 2-way, got {:?}",
+        res.right_topology
+    );
+    assert!(
+        res.iterations.len() >= 2,
+        "expected >= 2 iterations, got {}",
+        res.iterations.len()
+    );
+    let iter0 = &res.iterations[0];
+    let best = &res.iterations[res.best_iteration];
+    assert!(
+        res.best_iteration > 0 && best.score < iter0.score * 0.70,
+        "recursive self-improvement must strictly reduce score (iter0={:.3} [mag L={:.2}, R={:.2}], best[{}]={:.3} [mag L={:.2}, R={:.2}])",
+        iter0.score,
+        iter0.mag_rms_err_l_db,
+        iter0.mag_rms_err_r_db,
+        res.best_iteration,
+        best.score,
+        best.mag_rms_err_l_db,
+        best.mag_rms_err_r_db
+    );
+    assert!(
+        res.best_design.filter_384000.ultrasonic_max_dev_db < 0.01,
+        "refined filter must preserve C7 ultrasonic unity, got {:.4} dB",
+        res.best_design.filter_384000.ultrasonic_max_dev_db
+    );
+}
+
+#[test]
 #[ignore = "local real-data diagnostic on captures/baseline_18hz"]
 fn local_baseline_18hz_topology_diagnostic() {
     use std::path::PathBuf;

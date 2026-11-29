@@ -13,6 +13,9 @@ use roomfir_core::analysis::phase::SpeakerTopology;
 use roomfir_core::analysis::resonance::{BassResonance, Sub100ResonancePair};
 use roomfir_core::config::{RoomfirConfig, TargetAnchorMode};
 use roomfir_core::design::align::DelaySource;
+use roomfir_core::design::optimize::{
+    ExperimentLogSummary, OptimizeConfig, export_experiment_report, run_recursive_optimization,
+};
 use roomfir_core::design::{ChannelAnalysis, design_stereo_filters, inspect_measurement_set};
 use roomfir_core::io::cal::{DualMicCalibration, MicCalibration};
 use roomfir_core::io::{CalibrationState, Channel, Measurement, MeasurementSet, load_input_paths};
@@ -191,6 +194,54 @@ pub struct VerifyAcousticOutput {
     pub rew_dir: String,
     pub simulated: bool,
     pub report: AcousticVerificationReport,
+}
+
+/// Parameters for running the recursive self-improving closed-loop experiment (`roomfir optimize`).
+#[derive(Debug, Clone)]
+pub struct OptimizeArgs {
+    pub seed_inputs: Vec<PathBuf>,
+    pub out_dir: PathBuf,
+    pub config_path: Option<PathBuf>,
+    pub dac_filter: Option<String>,
+    pub mic_filter: Option<String>,
+    pub cal_direct_path: Option<PathBuf>,
+    pub cal_vertical_path: Option<PathBuf>,
+    pub mic_angle_deg: Option<f64>,
+    pub corr_min_hz: Option<f64>,
+    pub max_boost_db: Option<f64>,
+    pub bass_bump_db: Option<f64>,
+    pub inter_resonance_bump_db: Option<f64>,
+    pub crossover_phase_linearize: Option<bool>,
+    pub crossover_hz_override: Option<f64>,
+    pub taps: Option<usize>,
+    pub sweep_start_hz: Option<f64>,
+    pub sweep_level_dbfs: Option<f64>,
+    pub sweep_duration_s: Option<f64>,
+    pub playback_gain_db: f64,
+    pub max_iterations: usize,
+    pub mag_damping: f64,
+    pub phase_damping: f64,
+    pub simulate_seed: bool,
+    pub confirm_playback: bool,
+    pub through_player: bool,
+    pub timing_ref: bool,
+    pub allow_fail: bool,
+    pub wav_format: WavOutputFormat,
+}
+
+/// JSON-serializable output emitted by `roomfir optimize --json`.
+#[derive(Debug, Clone, Serialize)]
+pub struct OptimizeOutput {
+    pub published: bool,
+    pub profile_dir: String,
+    pub wav_352800: String,
+    pub wav_384000: String,
+    pub experiment_report_md: String,
+    pub experiment_log_json: String,
+    pub verify_report_md: String,
+    pub simulated: bool,
+    pub experiment: ExperimentLogSummary,
+    pub best_verify_report: AcousticVerificationReport,
 }
 
 pub fn load_or_default_config(config_path: Option<&Path>) -> Result<RoomfirConfig, String> {
@@ -1102,6 +1153,217 @@ fn write_mono_f32_wav(path: &Path, sample_rate_hz: u32, samples: &[f64]) -> Resu
     }
     f.sync_all().map_err(write_err)?;
     Ok(())
+}
+
+/// Run a recursive self-improving closed-loop experiment (`roomfir optimize`):
+/// iteratively designs, measures (live WASAPI DAC + UMIK-1 or simulated seed room), refines
+/// residual magnitude & 3-way/2-way crossover excess phase, exports the strictly best filter
+/// bundle (`ap.room_profile/1`), and writes `experiment_report.md` + `verify_report.md`!
+pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
+    if !args.simulate_seed && !args.confirm_playback {
+        return Err(
+            "live closed-loop optimization seizes the DAC in WASAPI Exclusive mode and plays sweeps; \
+             re-run with --confirm-playback (or --simulate-seed for hardware-free simulation)"
+                .to_string(),
+        );
+    }
+
+    let mut cfg = load_or_default_config(args.config_path.as_deref())?;
+    if let Some(t) = args.taps {
+        cfg.design.taps = t;
+    }
+    if let Some(b) = args.max_boost_db {
+        cfg.design.max_boost_db = b;
+    }
+    if let Some(bb) = args.bass_bump_db {
+        cfg.target.bass_bump_db = bb;
+    }
+    if let Some(irb) = args.inter_resonance_bump_db {
+        cfg.target.inter_resonance_bump_db = irb;
+    }
+    if let Some(cmin) = args.corr_min_hz {
+        cfg.design.corr_min_hz = cmin;
+    }
+    if let Some(xo_en) = args.crossover_phase_linearize {
+        cfg.design.crossover_phase_linearize = xo_en;
+    }
+    if let Some(xo_hz) = args.crossover_hz_override {
+        cfg.design.crossover_hz_override = Some(xo_hz);
+    }
+    if let Some(ang) = args.mic_angle_deg {
+        cfg.calibration.default_mic_angle_deg = ang;
+        cfg.verify.default_mic_angle_deg = ang;
+    }
+    if let Some(f0) = args.sweep_start_hz {
+        cfg.verify.sweep_start_hz = f0;
+    }
+    if let Some(lvl) = args.sweep_level_dbfs {
+        cfg.verify.sweep_level_dbfs = lvl;
+    }
+    if let Some(dur) = args.sweep_duration_s {
+        cfg.verify.sweep_duration_s = dur;
+    }
+    cfg.validate()?;
+
+    let opt_cfg = OptimizeConfig {
+        max_iterations: args.max_iterations,
+        mag_damping: args.mag_damping,
+        phase_damping: args.phase_damping,
+        ..OptimizeConfig::default()
+    };
+    opt_cfg.validate()?;
+
+    // Seed inputs (already calibrated if captured via `roomfir capture`, otherwise raw .mdat/WAV).
+    let seed_set = load_input_paths(&args.seed_inputs, None, false, args.timing_ref)?;
+    let dual_cal = resolve_dual_calibration(
+        args.cal_direct_path.as_deref(),
+        args.cal_vertical_path.as_deref(),
+        None,
+        &cfg,
+    )?;
+
+    let playback_tier = if args.through_player {
+        PlaybackTier::TierBFullPlayerPipeline
+    } else {
+        PlaybackTier::TierAFilterIsolation
+    };
+    let sess_cfg = SessionConfig {
+        verify: cfg.verify.clone(),
+        mic_angle_deg: cfg.effective_mic_angle_deg(),
+        position_label: "listening_position".to_string(),
+        active_profile_hash: None,
+        playback_gain_db: args.playback_gain_db,
+        tail_s: 0.75,
+        playback_tier,
+    };
+    let stop = AtomicBool::new(false);
+
+    let exp = if args.simulate_seed {
+        let ir_l = seed_set.left[0]
+            .ir
+            .clone()
+            .ok_or_else(|| "simulated optimize requires time-domain IR on Left seed".to_string())?;
+        let ir_r = seed_set.right[0]
+            .ir
+            .clone()
+            .ok_or_else(|| "simulated optimize requires time-domain IR on Right seed".to_string())?;
+        let sr = seed_set.left[0]
+            .sample_rate_hz
+            .or(seed_set.right[0].sample_rate_hz)
+            .unwrap_or(48_000);
+        let mut sim = SimulatedRoomTransceiver::new(sr, ir_l, ir_r);
+        run_recursive_optimization(
+            &seed_set,
+            &mut sim,
+            384_000,
+            &DualMicCalibration::default(),
+            &cfg,
+            &opt_cfg,
+            &sess_cfg,
+            &stop,
+        )?
+    } else {
+        let mut hw = WasapiHardwareTransceiver::open(
+            args.dac_filter.as_deref(),
+            args.mic_filter.as_deref(),
+            384_000,
+        )?;
+        let render_rate_hz = hw.render_rate_hz();
+        run_recursive_optimization(
+            &seed_set,
+            &mut hw,
+            render_rate_hz,
+            &dual_cal,
+            &cfg,
+            &opt_cfg,
+            &sess_cfg,
+            &stop,
+        )?
+    };
+
+    let source_label = args
+        .seed_inputs
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (_manifest, _peak_exp, paths, published) = export_room_profile_with_options(
+        &args.out_dir,
+        &source_label,
+        &exp.best_design,
+        &cfg,
+        args.wav_format,
+        ExportOptions {
+            allow_fail: args.allow_fail,
+            guard_existing_dir: false,
+        },
+    )?;
+
+    let verify_paths =
+        export_acoustic_verification_report(&args.out_dir, &exp.best_verify_report)?;
+    let exp_paths = export_experiment_report(&args.out_dir, &exp)?;
+    let abs_dir = fs::canonicalize(&paths.dir).unwrap_or_else(|_| paths.dir.clone());
+
+    Ok(OptimizeOutput {
+        published,
+        profile_dir: abs_dir.display().to_string(),
+        wav_352800: paths.wav_352800.display().to_string(),
+        wav_384000: paths.wav_384000.display().to_string(),
+        experiment_report_md: exp_paths.report_md.display().to_string(),
+        experiment_log_json: exp_paths.log_json.display().to_string(),
+        verify_report_md: verify_paths.report_md.display().to_string(),
+        simulated: args.simulate_seed,
+        experiment: exp.log_summary(),
+        best_verify_report: exp.best_verify_report,
+    })
+}
+
+pub fn format_optimize_human(out: &OptimizeOutput) -> String {
+    let mut s = String::new();
+    let mode = if out.simulated { "SIMULATED" } else { "LIVE HARDWARE" };
+    let _ = writeln!(
+        s,
+        "roomfir recursive self-improving experiment [{mode}] -> {} (published={})",
+        out.profile_dir, out.published
+    );
+    let _ = writeln!(
+        s,
+        "  best iteration: {} / {} | 352.8k WAV: {} | 384k WAV: {}",
+        out.experiment.best_iteration,
+        out.experiment.iterations.len().saturating_sub(1),
+        out.wav_352800,
+        out.wav_384000
+    );
+    for it in &out.experiment.iterations {
+        let star = if it.iteration == out.experiment.best_iteration {
+            " <-- BEST"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            s,
+            "  iter {}: score={:.3} | mag RMS L/R={:.2}/{:.2} dB | inter-res L/R={:.2}/{:.2} dB | LR={:.2} dB | XO GD L/R={:.3}/{:.3} ms | T3={:.2} dB | T4={:.1} dB | G_c={:.2} dB{}",
+            it.iteration,
+            it.score,
+            it.mag_rms_err_l_db,
+            it.mag_rms_err_r_db,
+            it.inter_res_err_l_db.unwrap_or(0.0),
+            it.inter_res_err_r_db.unwrap_or(0.0),
+            it.lr_match_rms_db,
+            it.xo_excess_gd_l_ms,
+            it.xo_excess_gd_r_ms,
+            it.t3_delta_rms_db,
+            it.t4_prering_db,
+            it.max_boost_db,
+            star
+        );
+    }
+    let _ = writeln!(
+        s,
+        "  reports: {} | {}",
+        out.experiment_report_md, out.verify_report_md
+    );
+    s
 }
 
 pub fn run_config_init(out_path: Option<&Path>, force: bool) -> Result<String, String> {
