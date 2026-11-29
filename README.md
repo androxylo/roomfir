@@ -34,9 +34,22 @@ cargo run --release -- verify-acoustic --profile ./filters --simulate-seed --jso
 # Run live closed-loop acoustic self-verification (requires --confirm-playback before seizing DAC)
 cargo run --release -- verify-acoustic --profile ./filters --cal-vertical path/to/umik_90deg.txt --confirm-playback
 
-# Generate a customizable TOML config (includes [verify] thresholds and optional [geometry])
+# Generate a customizable TOML config (includes [calibration], [verify], and optional [geometry])
 cargo run --release -- config-init --out roomfir.toml
 ```
+
+### Microphone Calibration Config (`[calibration]`)
+
+Sample UMIK-1 `0°` direct and `90°` vertical calibration files live in `samples/calibration/umik1/` (`7211809.txt` and `7211809_90deg.txt`) and are pre-wired in `roomfir.example.toml`:
+
+```toml
+[calibration]
+direct_path = "samples/calibration/umik1/7211809.txt"
+vertical_path = "samples/calibration/umik1/7211809_90deg.txt"
+default_mic_angle_deg = 90.0
+```
+
+Relative paths are resolved against the TOML file's parent directory and are automatically honored by `inspect`, `design`, and `verify-acoustic` (with double-calibration guarding on REW `.mdat` files that already embed calibration). CLI flags `--cal-direct` / `--cal-vertical` override config paths per run.
 
 `inspect`, `design`, `verify`, and `verify-acoustic` accept `--json` for machine-readable headless output. `design` stages and validates C1–C7 before atomically replacing live files (exiting with code `3` without overwriting live filters on criteria failure unless `--allow-fail` is passed); `--out` defaults to `./filters` in the current working directory. `verify-acoustic` exits `0` on `C9` PASS and `3` on failure.
 

@@ -135,7 +135,8 @@ pub fn load_or_default_config(config_path: Option<&Path>) -> Result<RoomfirConfi
     }
 }
 
-/// Resolve dual 0°/90° microphone calibration files from CLI flags, legacy `--cal`, and `[verify]` config.
+/// Resolve dual 0°/90° microphone calibration files from CLI flags, `[calibration]` / `[verify]`
+/// config paths, and legacy `--cal`.
 pub fn resolve_dual_calibration(
     cal_direct: Option<&Path>,
     cal_vertical: Option<&Path>,
@@ -144,11 +145,11 @@ pub fn resolve_dual_calibration(
 ) -> Result<DualMicCalibration, String> {
     let direct_path = cal_direct
         .map(PathBuf::from)
-        .or_else(|| cfg.verify.cal_direct_path.as_ref().map(PathBuf::from))
+        .or_else(|| cfg.effective_cal_direct_path().map(PathBuf::from))
         .or_else(|| cal_legacy.map(PathBuf::from));
     let vertical_path = cal_vertical
         .map(PathBuf::from)
-        .or_else(|| cfg.verify.cal_vertical_path.as_ref().map(PathBuf::from))
+        .or_else(|| cfg.effective_cal_vertical_path().map(PathBuf::from))
         .or_else(|| cal_legacy.map(PathBuf::from));
 
     let direct_0deg = match direct_path {
@@ -174,15 +175,23 @@ fn load_inputs_with_dual_cal(
     force_cal: bool,
     wav_used_timing_ref: bool,
 ) -> Result<MeasurementSet, String> {
-    if cal_direct.is_some() || cal_vertical.is_some() {
+    let has_dual_source = cal_direct.is_some()
+        || cal_vertical.is_some()
+        || cfg.effective_cal_direct_path().is_some()
+        || cfg.effective_cal_vertical_path().is_some();
+    if has_dual_source {
         let mut set = load_input_paths(inputs, None, false, wav_used_timing_ref)?;
         let dual = resolve_dual_calibration(cal_direct, cal_vertical, cal_legacy, cfg)?;
+        let default_angle = cfg.effective_mic_angle_deg();
         for m in set
             .left
             .iter_mut()
             .chain(set.right.iter_mut())
             .chain(set.unassigned.iter_mut())
         {
+            if m.mic_angle_deg.is_none() {
+                m.mic_angle_deg = Some(default_angle);
+            }
             let _ = m.apply_dual_calibration(&dual, force_cal)?;
         }
         Ok(set)
@@ -429,6 +438,7 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
         None => manifest.config.clone(),
     };
     if let Some(ang) = args.mic_angle_deg {
+        cfg.calibration.default_mic_angle_deg = ang;
         cfg.verify.default_mic_angle_deg = ang;
     }
     if let Some(lvl) = args.sweep_level_dbfs {
@@ -507,7 +517,7 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
 
     let sess_cfg = SessionConfig {
         verify: cfg.verify.clone(),
-        mic_angle_deg: cfg.verify.default_mic_angle_deg,
+        mic_angle_deg: cfg.effective_mic_angle_deg(),
         position_label: "listening_position".to_string(),
         playback_gain_db: args.playback_gain_db,
         active_profile_hash: Some(actual_hash),

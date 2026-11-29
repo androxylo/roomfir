@@ -182,6 +182,100 @@ fn cli_rejects_missing_files_cleanly() {
 }
 
 #[test]
+fn cli_config_calibration_paths_resolve_and_apply_in_inspect_and_design() {
+    let mut tmp = PathBuf::from(std::env::temp_dir());
+    tmp.push(format!("roomfir_cli_cal_cfg_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let l_wav = tmp.join("L_main.wav");
+    let r_wav = tmp.join("R_main.wav");
+    write_mono_f32_wav(&l_wav, 48_000, &synth_peaking_ir(48_000.0, 100.0, 4.0, 3.0, 8_192, 512));
+    write_mono_f32_wav(&r_wav, 48_000, &synth_peaking_ir(48_000.0, 100.0, 4.0, 3.0, 8_192, 512));
+
+    // Write a relative calibration file with a +6 dB midband mic offset so applying it lowers SPL by 6 dB.
+    let cal_90 = tmp.join("mic_90.txt");
+    fs::write(&cal_90, "\"Sens Factor = -1.0dB\"\n20.0 6.0\n1000.0 6.0\n20000.0 6.0\n").unwrap();
+    let cfg_path = tmp.join("roomfir.toml");
+    fs::write(
+        &cfg_path,
+        "[calibration]\nvertical_path = \"mic_90.txt\"\ndefault_mic_angle_deg = 90.0\n",
+    )
+    .unwrap();
+
+    let base_out = Command::new(bin_path())
+        .args(["inspect", "--json"])
+        .arg(&l_wav)
+        .arg(&r_wav)
+        .output()
+        .unwrap();
+    assert!(base_out.status.success());
+    let base_json: Value = serde_json::from_slice(&base_out.stdout).unwrap();
+
+    // 1. Raw mono WAV has CalibrationState::Unknown (double-cal guard): needs --force-cal to apply.
+    let cal_guarded_out = Command::new(bin_path())
+        .args(["inspect", "--json", "--config"])
+        .arg(&cfg_path)
+        .arg(&l_wav)
+        .arg(&r_wav)
+        .output()
+        .unwrap();
+    assert!(cal_guarded_out.status.success());
+    let cal_guarded_json: Value = serde_json::from_slice(&cal_guarded_out.stdout).unwrap();
+    let base_mid = base_json["left"]["midband_ref_db"].as_f64().unwrap();
+    assert!(
+        (cal_guarded_json["left"]["midband_ref_db"].as_f64().unwrap() - base_mid).abs() < 0.05,
+        "Unknown-state WAV must remain protected by double-cal guard without --force-cal"
+    );
+
+    let cal_forced_out = Command::new(bin_path())
+        .args(["inspect", "--json", "--force-cal", "--config"])
+        .arg(&cfg_path)
+        .arg(&l_wav)
+        .arg(&r_wav)
+        .output()
+        .unwrap();
+    assert!(
+        cal_forced_out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&cal_forced_out.stderr)
+    );
+    let cal_forced_json: Value = serde_json::from_slice(&cal_forced_out.stdout).unwrap();
+    let cal_mid = cal_forced_json["left"]["midband_ref_db"].as_f64().unwrap();
+    assert!(
+        ((base_mid - cal_mid) - 6.0).abs() < 0.25,
+        "expected config [calibration] with --force-cal to shift midband by -6.0 dB (base={base_mid:.2}, cal={cal_mid:.2})"
+    );
+
+    // 2. Explicitly uncalibrated FR .txt (* Calibration: none) applies config [calibration] automatically!
+    let l_txt = tmp.join("L_uncal.txt");
+    let r_txt = tmp.join("R_uncal.txt");
+    let flat_fr = "* Calibration: none\n20.0 80.0\n200.0 80.0\n1000.0 80.0\n4000.0 80.0\n20000.0 80.0\n";
+    fs::write(&l_txt, flat_fr).unwrap();
+    fs::write(&r_txt, flat_fr).unwrap();
+    let txt_out = Command::new(bin_path())
+        .args(["inspect", "--json", "--config"])
+        .arg(&cfg_path)
+        .arg(&l_txt)
+        .arg(&r_txt)
+        .output()
+        .unwrap();
+    assert!(
+        txt_out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&txt_out.stderr)
+    );
+    let txt_json: Value = serde_json::from_slice(&txt_out.stdout).unwrap();
+    let txt_mid = txt_json["left"]["midband_ref_db"].as_f64().unwrap();
+    assert!(
+        (txt_mid - 74.0).abs() < 0.25,
+        "expected uncalibrated FR .txt to auto-apply config [calibration] (80 - 6 = 74 dB, got {txt_mid:.2})"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 #[ignore = "local real-data CLI smoke test on rs225_2.mdat"]
 fn local_cli_inspect_rs225_2_mdat_json() {
     let out = Command::new(bin_path())

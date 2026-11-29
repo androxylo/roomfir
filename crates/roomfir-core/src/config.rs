@@ -15,6 +15,7 @@ use crate::analysis::fdw::FdwConfig;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoomfirConfig {
+    pub calibration: CalibrationConfig,
     pub fdw: FdwSettings,
     pub target: AdaptiveTargetConfig,
     pub penalties: PenaltyConfig,
@@ -25,7 +26,8 @@ pub struct RoomfirConfig {
 
 impl RoomfirConfig {
     /// Load configuration from a TOML file on disk and validate all parameters.
-    /// Relative `target.custom_curve_path` values are resolved against the config file's directory (IO13).
+    /// Relative paths (`calibration.*`, `target.custom_curve_path`, `verify.cal_*_path`) are
+    /// resolved against the config file's directory (IO13).
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path)
             .map_err(|e| format!("failed to read config '{}': {e}", path.display()))?;
@@ -35,6 +37,8 @@ impl RoomfirConfig {
             && !parent.as_os_str().is_empty()
         {
             for opt_path in [
+                &mut cfg.calibration.direct_path,
+                &mut cfg.calibration.vertical_path,
                 &mut cfg.target.custom_curve_path,
                 &mut cfg.verify.cal_direct_path,
                 &mut cfg.verify.cal_vertical_path,
@@ -48,6 +52,46 @@ impl RoomfirConfig {
             }
         }
         Ok(cfg)
+    }
+
+    /// Resolve the configured 0° (direct on-axis) mic calibration path, preferring
+    /// `[calibration].direct_path` and falling back to `[verify].cal_direct_path`.
+    pub fn effective_cal_direct_path(&self) -> Option<&str> {
+        self.calibration
+            .direct_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.verify
+                    .cal_direct_path
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
+    }
+
+    /// Resolve the configured 90° (vertical listening-position) mic calibration path, preferring
+    /// `[calibration].vertical_path` and falling back to `[verify].cal_vertical_path`.
+    pub fn effective_cal_vertical_path(&self) -> Option<&str> {
+        self.calibration
+            .vertical_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.verify
+                    .cal_vertical_path
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
+    }
+
+    /// Resolve default microphone angle (uses `[verify].default_mic_angle_deg` if customized away
+    /// from 90.0, otherwise `[calibration].default_mic_angle_deg`).
+    pub fn effective_mic_angle_deg(&self) -> f64 {
+        if (self.verify.default_mic_angle_deg - 90.0).abs() > 1e-6 {
+            self.verify.default_mic_angle_deg
+        } else {
+            self.calibration.default_mic_angle_deg
+        }
     }
 
     /// Parse configuration from a TOML string and validate all parameters.
@@ -188,6 +232,7 @@ impl RoomfirConfig {
                 self.design.taps
             ));
         }
+        self.calibration.validate()?;
         self.verify.validate()?;
         if let Some(ref geom) = self.geometry {
             geom.validate()?;
@@ -202,6 +247,44 @@ impl RoomfirConfig {
             max_window_s: self.fdw.max_window_ms * 1e-3,
             ..FdwConfig::default()
         }
+    }
+}
+
+/// Microphone calibration file paths and default measurement orientation (`[calibration]`).
+///
+/// Relative paths are resolved against the TOML configuration file's parent directory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CalibrationConfig {
+    /// Optional 0° (direct on-axis) microphone calibration `.txt` file path.
+    pub direct_path: Option<String>,
+    /// Optional 90° (vertical listening-position) microphone calibration `.txt` file path.
+    pub vertical_path: Option<String>,
+    /// Default microphone orientation angle in degrees (`90.0` = vertical, `0.0` = on-axis).
+    pub default_mic_angle_deg: f64,
+}
+
+impl Default for CalibrationConfig {
+    fn default() -> Self {
+        Self {
+            direct_path: None,
+            vertical_path: None,
+            default_mic_angle_deg: 90.0,
+        }
+    }
+}
+
+impl CalibrationConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.default_mic_angle_deg.is_finite()
+            || !(0.0..=180.0).contains(&self.default_mic_angle_deg)
+        {
+            return Err(format!(
+                "calibration.default_mic_angle_deg must be in [0, 180], got {}",
+                self.default_mic_angle_deg
+            ));
+        }
+        Ok(())
     }
 }
 

@@ -331,6 +331,48 @@ fn mic_calibration_parses_imm6_and_umik_formats_and_interpolates_log_freq() {
 }
 
 #[test]
+fn samples_umik1_calibration_files_parse_and_load_via_example_config() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir.parent().unwrap().parent().unwrap();
+    let example_toml = repo_root.join("roomfir.example.toml");
+
+    let cfg = RoomfirConfig::load(&example_toml).expect("load roomfir.example.toml");
+    let direct_path = PathBuf::from(
+        cfg.effective_cal_direct_path()
+            .expect("example config must set calibration.direct_path"),
+    );
+    let vertical_path = PathBuf::from(
+        cfg.effective_cal_vertical_path()
+            .expect("example config must set calibration.vertical_path"),
+    );
+    assert!(direct_path.is_file(), "missing {}", direct_path.display());
+    assert!(vertical_path.is_file(), "missing {}", vertical_path.display());
+    assert_eq!(cfg.effective_mic_angle_deg(), 90.0);
+
+    let cal_0 = MicCalibration::load(&direct_path).expect("parse 7211809.txt");
+    let cal_90 = MicCalibration::load(&vertical_path).expect("parse 7211809_90deg.txt");
+    assert_eq!(cal_0.sensitivity_db, Some(-1.077));
+    assert_eq!(cal_90.sensitivity_db, Some(-1.077));
+    assert!(cal_0.freqs_hz.len() > 200);
+    assert!(cal_90.freqs_hz.len() > 200);
+    assert!(cal_0.freqs_hz[0] <= 15.0 && *cal_0.freqs_hz.last().unwrap() >= 19_000.0);
+    assert!(
+        (cal_0.gain_db_at(10_000.0) - cal_90.gain_db_at(10_000.0)).abs() > 1.0,
+        "UMIK-1 0-deg vs 90-deg curves should diverge at 10 kHz"
+    );
+
+    let dual = DualMicCalibration {
+        direct_0deg: Some(cal_0),
+        vertical_90deg: Some(cal_90),
+    };
+    assert_eq!(dual.select_for_angle(Some(0.0)).unwrap().source_name, "7211809.txt");
+    assert_eq!(
+        dual.select_for_angle(Some(90.0)).unwrap().source_name,
+        "7211809_90deg.txt"
+    );
+}
+
+#[test]
 fn synthetic_mdat_extracts_lr_ir_fr_harmonics_and_guards() {
     let mut b = MockMdatBuilder::new();
     // Use 96 kHz (not 48 kHz!) to verify M2 sampleRate extraction is never a silent default.

@@ -1,4 +1,11 @@
-# roomfir example configuration (conservative adaptive defaults)
+# roomfir example configuration (conservative adaptive defaults + UMIK-1 calibration)
+
+[calibration]
+# 0-degree (direct on-axis) and 90-degree (vertical listening-position) mic calibration files.
+# Relative paths are resolved against this config file's directory.
+direct_path = "samples/calibration/umik1/7211809.txt"
+vertical_path = "samples/calibration/umik1/7211809_90deg.txt"
+default_mic_angle_deg = 90.0
 
 [fdw]
 cycles = 15.0
@@ -32,3 +39,18 @@ corr_min_hz = 20.0
 corr_max_hz = 20000.0
 taps = 524288
 spatial_null_spread_db = 6.0
+
+[verify]
+sweep_level_dbfs = -18.0
+max_sweep_level_dbfs = -6.0
+sweep_duration_s = 3.0
+sweep_start_hz = 20.0
+sweep_end_hz = 20000.0
+t1_bypass_tol_db = 2.0
+t2_above_schroeder_tol_db = 1.0
+t2_below_schroeder_tol_db = 2.0
+t3_delta_rms_tol_db = 1.5
+t4_max_prering_db = -20.0
+t6_lr_level_tol_db = 0.5
+t6_lr_delay_tol_us = 150.0
+t8_max_thd_percent = 5.0
