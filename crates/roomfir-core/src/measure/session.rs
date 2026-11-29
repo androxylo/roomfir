@@ -16,8 +16,15 @@ use std::time::Duration;
 
 use ap_capture::{CaptureSource, CapturedAudio, WasapiCaptureSource};
 use ap_core::buffer::{InterleavedInt32Buffer, StereoF64Buffer};
-use ap_core::format::DacWireFormat;
-use ap_dsp::convolution::{PartitionedStereoConvolver, PreparedStereoIr, StereoConvolver};
+use ap_core::format::{DacWireFormat, StreamSpec};
+use ap_core::headroom::TrackPeakMetadata;
+use ap_dsp::convolution::{
+    NullConvolverFactory, PartitionedStereoConvolver, PreparedStereoIr, StereoConvolver,
+    StereoConvolverFactory,
+};
+use ap_dsp::delay::NullChannelDelayerFactory;
+use ap_dsp::pipeline::AudioPipeline;
+use ap_dsp::selector::UpsamplerPolicy;
 use ap_output_win::hygiene::OptimizationLevel;
 use ap_output_win::sink::ZeroMixerAudioSink;
 use ap_output_win::wasapi_exclusive::{
@@ -47,6 +54,19 @@ pub enum PassMode {
     FilterActive,
 }
 
+/// Verification playback chain fidelity tier (SV §4 & §11 SV-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaybackTier {
+    /// **Tier A (default):** deterministic filter-isolation path using exact FFT upsampling +
+    /// `ap-dsp` UPOLS `PartitionedStereoConvolver`.
+    #[default]
+    TierAFilterIsolation,
+    /// **Tier B (`--through-player`):** authentic full-chain path routing the capture-rate sweep
+    /// through `audiophile_player`'s real `ap_dsp::pipeline::AudioPipeline` (headroom, polyphase
+    /// upsampler, UPOLS stereo convolver, and TPDF/noise-shaped final `f64 -> i32` quantizer).
+    TierBFullPlayerPipeline,
+}
+
 /// Configuration for a 6-pass closed-loop acoustic verification session.
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -61,6 +81,8 @@ pub struct SessionConfig {
     pub playback_gain_db: f64,
     /// Post-sweep acoustic decay capture tail in seconds (default `0.75` s).
     pub tail_s: f64,
+    /// Playback rendering tier (Tier A filter isolation vs Tier B full `AudioPipeline`).
+    pub playback_tier: PlaybackTier,
 }
 
 impl Default for SessionConfig {
@@ -72,6 +94,7 @@ impl Default for SessionConfig {
             active_profile_hash: None,
             playback_gain_db: -3.0,
             tail_s: 0.75,
+            playback_tier: PlaybackTier::TierAFilterIsolation,
         }
     }
 }
@@ -95,6 +118,7 @@ pub struct CapturedPass {
 pub struct CapturedSession {
     pub dac_name: String,
     pub mic_name: String,
+    pub playback_tier: PlaybackTier,
     pub render_rate_hz: u32,
     pub capture_rate_hz: u32,
     pub mic_angle_deg: f64,
@@ -350,8 +374,25 @@ impl AcousticTransceiver for SimulatedRoomTransceiver {
     }
 }
 
+struct PreparedIrFactory {
+    ir: Arc<PreparedStereoIr>,
+}
+
+impl StereoConvolverFactory for PreparedIrFactory {
+    fn create_for_rate(&self, target_rate_hz: u32) -> Result<Box<dyn StereoConvolver>, String> {
+        if target_rate_hz != self.ir.sample_rate_hz {
+            return Err(format!(
+                "Tier B AudioPipeline rate mismatch: pipeline target {target_rate_hz} Hz != FIR {} Hz",
+                self.ir.sample_rate_hz
+            ));
+        }
+        Ok(Box::new(PartitionedStereoConvolver::new(Arc::clone(&self.ir))))
+    }
+}
+
 /// Run a complete 6-pass (`L`, `R`, `Both` × `Bypass`, `FilterActive`) closed-loop acoustic
-/// verification session using Tier A UPOLS filter application (`ap-dsp`) and `transceiver`.
+/// verification session using either Tier A UPOLS filter isolation (`ap-dsp`) or Tier B full-chain
+/// `audiophile_player` rendering (`ap_dsp::pipeline::AudioPipeline`).
 pub fn run_verification_session<T: AcousticTransceiver>(
     transceiver: &mut T,
     filter_left_8fs: &[f64],
@@ -392,13 +433,58 @@ pub fn run_verification_session<T: AcousticTransceiver>(
         level_dbfs: cfg.verify.sweep_level_dbfs,
     })?;
 
-    // Upsample excitation sweep cleanly to render_rate_hz and apply the recorded playback headroom gain.
-    let mut sweep_render = resample_fft_exact(&sweep.samples, capture_rate_hz, render_rate_hz)?;
-    let gain_lin = db_to_mag(cfg.playback_gain_db);
-    for v in &mut sweep_render {
-        *v *= gain_lin;
-    }
-    let record_duration_s = cfg.verify.sweep_duration_s + cfg.tail_s;
+    // Tier B full-chain setup: build real `AudioPipeline` (upsampler + headroom + UPOLS + quantizer)
+    // and lock both Bypass and FilterActive to the exact same `HeadroomDecision` (SV §3 & §4).
+    let tier_b_state = if cfg.playback_tier == PlaybackTier::TierBFullPlayerPipeline {
+        let active_pipe = AudioPipeline::with_factories(
+            UpsamplerPolicy::default(),
+            Box::new(PreparedIrFactory {
+                ir: Arc::clone(&prepared_ir),
+            }),
+            Box::new(NullChannelDelayerFactory),
+        )?;
+        let bypass_pipe = AudioPipeline::with_factories(
+            UpsamplerPolicy::default(),
+            Box::new(NullConvolverFactory),
+            Box::new(NullChannelDelayerFactory),
+        )?;
+        let spec = StreamSpec {
+            sample_rate_hz: capture_rate_hz,
+            channels: 2,
+            bits_per_sample: 24,
+        };
+        let probe = active_pipe.start_track(spec, &TrackPeakMetadata::default(), false)?;
+        let out_rate = probe.report().output_rate_hz;
+        if out_rate != render_rate_hz {
+            return Err(format!(
+                "Tier B AudioPipeline output rate ({out_rate} Hz) != render rate ({render_rate_hz} Hz)"
+            ));
+        }
+        let locked_headroom = probe.report().headroom.clone();
+        let extra_lat_s = (probe.report().upsampler_latency_samples as f64) / f64::from(out_rate);
+        Some((active_pipe, bypass_pipe, spec, locked_headroom, extra_lat_s))
+    } else {
+        None
+    };
+
+    let effective_playback_gain_db = match tier_b_state.as_ref() {
+        Some((_, _, _, hr, _)) => hr.total_gain_db(),
+        None => cfg.playback_gain_db,
+    };
+    let gain_lin = db_to_mag(effective_playback_gain_db);
+
+    // Tier A pre-upsamples excitation sweep once to render_rate_hz with recorded playback headroom gain.
+    let sweep_render = if tier_b_state.is_none() {
+        let mut s = resample_fft_exact(&sweep.samples, capture_rate_hz, render_rate_hz)?;
+        for v in &mut s {
+            *v *= gain_lin;
+        }
+        s
+    } else {
+        Vec::new()
+    };
+    let extra_tier_b_s = tier_b_state.as_ref().map(|t| t.4).unwrap_or(0.0);
+    let record_duration_s = cfg.verify.sweep_duration_s + cfg.tail_s + extra_tier_b_s;
 
     let selected_cal = dual_cal.select_for_angle(Some(cfg.mic_angle_deg)).cloned();
     let cal_source_name = selected_cal.as_ref().map(|c| c.source_name.clone());
@@ -408,30 +494,68 @@ pub fn run_verification_session<T: AcousticTransceiver>(
         if stop_flag.load(Ordering::Relaxed) {
             return Err("verification session stopped by user".to_string());
         }
-        let n_r = sweep_render.len();
-        let mut buf_l = match excitation {
-            ExcitationChannel::Left | ExcitationChannel::Both => sweep_render.clone(),
-            ExcitationChannel::Right => vec![0.0_f64; n_r],
-        };
-        let mut buf_r = match excitation {
-            ExcitationChannel::Right | ExcitationChannel::Both => sweep_render.clone(),
-            ExcitationChannel::Left => vec![0.0_f64; n_r],
-        };
-
-        if mode == PassMode::FilterActive {
-            // Tier A: convolve through ap-dsp's real UPOLS convolver (exact player math).
-            let mut conv = PartitionedStereoConvolver::new(Arc::clone(&prepared_ir));
-            let out = conv.process_block(StereoF64Buffer {
-                sample_rate_hz: render_rate_hz,
-                left: buf_l,
-                right: buf_r,
+        let (buf_l, buf_r) = if let Some((ref active_pipe, ref bypass_pipe, spec, ref locked_hr, _)) =
+            tier_b_state
+        {
+            // Tier B: route capture-rate sweep through `audiophile_player`'s real `AudioPipeline`
+            // (headroom -> polyphase upsampler -> UPOLS/null convolver -> TPDF/noise-shaped i32 quantizer).
+            let n_c = sweep.samples.len();
+            let in_l = match excitation {
+                ExcitationChannel::Left | ExcitationChannel::Both => sweep.samples.clone(),
+                ExcitationChannel::Right => vec![0.0_f64; n_c],
+            };
+            let in_r = match excitation {
+                ExcitationChannel::Right | ExcitationChannel::Both => sweep.samples.clone(),
+                ExcitationChannel::Left => vec![0.0_f64; n_c],
+            };
+            let pipe = match mode {
+                PassMode::FilterActive => active_pipe,
+                PassMode::Bypass => bypass_pipe,
+            };
+            let mut sess = pipe.start_track(spec, &TrackPeakMetadata::default(), false)?;
+            sess.set_fixed_headroom(locked_hr.clone());
+            let mut pcm = sess.process_block(StereoF64Buffer {
+                sample_rate_hz: capture_rate_hz,
+                left: in_l,
+                right: in_r,
             })?;
-            let tail = conv.flush()?;
-            buf_l = out.left;
-            buf_l.extend_from_slice(&tail.left);
-            buf_r = out.right;
-            buf_r.extend_from_slice(&tail.right);
-        }
+            let tail_pcm = sess.flush()?;
+            pcm.frames.extend_from_slice(&tail_pcm.frames);
+            let inv_i32 = 1.0 / 2_147_483_647.0_f64;
+            let mut out_l = Vec::with_capacity(pcm.frames.len());
+            let mut out_r = Vec::with_capacity(pcm.frames.len());
+            for [li, ri] in pcm.frames {
+                out_l.push((f64::from(li) * inv_i32).clamp(-1.0, 1.0));
+                out_r.push((f64::from(ri) * inv_i32).clamp(-1.0, 1.0));
+            }
+            (out_l, out_r)
+        } else {
+            let n_r = sweep_render.len();
+            let mut bl = match excitation {
+                ExcitationChannel::Left | ExcitationChannel::Both => sweep_render.clone(),
+                ExcitationChannel::Right => vec![0.0_f64; n_r],
+            };
+            let mut br = match excitation {
+                ExcitationChannel::Right | ExcitationChannel::Both => sweep_render.clone(),
+                ExcitationChannel::Left => vec![0.0_f64; n_r],
+            };
+
+            if mode == PassMode::FilterActive {
+                // Tier A: convolve through ap-dsp's real UPOLS convolver (exact player math).
+                let mut conv = PartitionedStereoConvolver::new(Arc::clone(&prepared_ir));
+                let out = conv.process_block(StereoF64Buffer {
+                    sample_rate_hz: render_rate_hz,
+                    left: bl,
+                    right: br,
+                })?;
+                let tail = conv.flush()?;
+                bl = out.left;
+                bl.extend_from_slice(&tail.left);
+                br = out.right;
+                br.extend_from_slice(&tail.right);
+            }
+            (bl, br)
+        };
 
         let mut playback_peak_abs = 0.0_f64;
         let mut playback_clipped_samples = 0usize;
@@ -521,12 +645,13 @@ pub fn run_verification_session<T: AcousticTransceiver>(
     Ok(CapturedSession {
         dac_name,
         mic_name,
+        playback_tier: cfg.playback_tier,
         render_rate_hz,
         capture_rate_hz,
         mic_angle_deg: cfg.mic_angle_deg,
         cal_source_name,
         cal_content_hash,
-        playback_gain_db: cfg.playback_gain_db,
+        playback_gain_db: effective_playback_gain_db,
         active_profile_hash: cfg.active_profile_hash.clone(),
         left_bypass,
         right_bypass,

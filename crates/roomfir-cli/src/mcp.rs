@@ -294,6 +294,7 @@ fn call_verify_acoustic(args: &Value) -> Result<(String, bool), String> {
         playback_gain_db: opt_f64_strict(args, "playback_gain_db")?.unwrap_or(-3.0),
         simulate_seed: opt_bool_strict(args, "simulate_seed")?.unwrap_or(false),
         confirm_playback: opt_bool_strict(args, "confirm_playback")?.unwrap_or(false),
+        through_player: opt_bool_strict(args, "through_player")?.unwrap_or(false),
         timing_ref: opt_bool_strict(args, "timing_ref")?.unwrap_or(false),
     })?;
     let is_error = !res.report.c9_passed;
@@ -473,6 +474,7 @@ fn tool_definitions() -> Value {
                     "playback_gain_db": { "type": "number", "description": "Recorded headroom gain in dB <= 0.0 (default -3.0)." },
                     "simulate_seed": { "type": "boolean", "description": "Run deterministic hardware-free simulation against seed IRs (default false)." },
                     "confirm_playback": { "type": "boolean", "description": "Required explicit confirmation before seizing live DAC in WASAPI Exclusive mode." },
+                    "through_player": { "type": "boolean", "description": "Route sweeps through audiophile_player's full AudioPipeline (Tier B: upsampler + headroom + UPOLS + quantizer)." },
                     "timing_ref": { "type": "boolean", "description": "Mark mono WAV seed inputs as having a shared timing reference." }
                 },
                 "required": ["profile_dir"]

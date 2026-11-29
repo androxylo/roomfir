@@ -16,7 +16,7 @@ use roomfir_core::design::design_stereo_filters;
 use roomfir_core::io::cal::{DualMicCalibration, MicCalibration};
 use roomfir_core::io::{CalibrationState, Channel, Measurement, MeasurementSet};
 use roomfir_core::measure::session::{
-    SessionConfig, SimulatedRoomTransceiver, run_verification_session,
+    PlaybackTier, SessionConfig, SimulatedRoomTransceiver, run_verification_session,
 };
 use roomfir_core::report::acoustic_verify::{
     AcousticReference, evaluate_acoustic_verification, export_acoustic_verification_report,
@@ -234,6 +234,7 @@ fn phase4_matching_room_passes_all_t1_to_t9_and_c8_c9_and_exports_atomically() {
         playback_gain_db: -3.0,
         active_profile_hash: Some(active_hash.clone()),
         tail_s: 0.45,
+        playback_tier: PlaybackTier::TierAFilterIsolation,
     };
     let stop = AtomicBool::new(false);
     let session = run_verification_session(
@@ -318,6 +319,7 @@ fn phase4_negative_tests_genuinely_fail_t1_t2_t4_t6_t8_t9_and_c9() {
         playback_gain_db: -3.0,
         active_profile_hash: Some(active_hash.clone()),
         tail_s: 0.45,
+        playback_tier: PlaybackTier::TierAFilterIsolation,
     };
     let stop = AtomicBool::new(false);
 
@@ -439,4 +441,90 @@ fn phase4_negative_tests_genuinely_fail_t1_t2_t4_t6_t8_t9_and_c9() {
     assert!(!rep_clip.t8_passed, "T8 MUST fail on high THD / capture clipping");
     assert!(!rep_clip.t9_passed, "T9 MUST fail on capture overs");
     assert!(!rep_clip.c9_passed);
+}
+
+#[test]
+fn phase6_tier_a_and_tier_b_full_player_pipeline_agree_and_pass_c8_c9() {
+    let sr = 48_000u32;
+    let cfg = fast_test_config();
+    let room_l = peaking_biquad_ir(sr, 120.0, 6.0, 3.0, 8_192);
+    let room_r = peaking_biquad_ir(sr, 120.0, 6.0, 3.0, 8_192);
+
+    let seed_meas = MeasurementSet {
+        left: vec![make_seed_measurement("L_main", Channel::Left, sr, room_l.clone())],
+        right: vec![make_seed_measurement("R_main", Channel::Right, sr, room_r.clone())],
+        unassigned: vec![],
+    };
+    let design = design_stereo_filters(&seed_meas, &cfg).expect("design");
+    let f384 = &design.filter_384000;
+    let active_hash = stereo_ir_fingerprint(f384.sample_rate_hz, &f384.left, &f384.right);
+    let reference =
+        AcousticReference::from_design(&design, &cfg, Some(active_hash.clone())).expect("ref");
+    let no_cal = DualMicCalibration::default();
+    let stop = AtomicBool::new(false);
+
+    // Run Tier A (deterministic filter isolation)
+    let mut sim_a = SimulatedRoomTransceiver::new(sr, room_l.clone(), room_r.clone());
+    let sess_a = run_verification_session(
+        &mut sim_a,
+        &f384.left,
+        &f384.right,
+        f384.sample_rate_hz,
+        &no_cal,
+        &SessionConfig {
+            verify: cfg.verify.clone(),
+            mic_angle_deg: 90.0,
+            position_label: "main".to_string(),
+            playback_gain_db: -3.0,
+            active_profile_hash: Some(active_hash.clone()),
+            tail_s: 0.45,
+            playback_tier: PlaybackTier::TierAFilterIsolation,
+        },
+        &stop,
+    )
+    .expect("Tier A session");
+    let rep_a = evaluate_acoustic_verification(&sess_a, &reference, &cfg).expect("Tier A eval");
+    assert!(rep_a.c8_passed && rep_a.c9_passed, "Tier A failed: {:?}", rep_a.checks);
+
+    // Run Tier B (authentic full audiophile_player AudioPipeline: headroom + polyphase upsampler + UPOLS + quantizer)
+    let mut sim_b = SimulatedRoomTransceiver::new(sr, room_l, room_r);
+    let sess_b = run_verification_session(
+        &mut sim_b,
+        &f384.left,
+        &f384.right,
+        f384.sample_rate_hz,
+        &no_cal,
+        &SessionConfig {
+            verify: cfg.verify.clone(),
+            mic_angle_deg: 90.0,
+            position_label: "main".to_string(),
+            playback_gain_db: -3.0,
+            active_profile_hash: Some(active_hash),
+            tail_s: 0.45,
+            playback_tier: PlaybackTier::TierBFullPlayerPipeline,
+        },
+        &stop,
+    )
+    .expect("Tier B session");
+    let rep_b = evaluate_acoustic_verification(&sess_b, &reference, &cfg).expect("Tier B eval");
+    assert_eq!(rep_b.playback_tier, "tier_b_full_player_pipeline");
+    assert!(
+        rep_b.c8_passed && rep_b.c9_passed,
+        "Tier B full-chain AudioPipeline failed: {:?}",
+        rep_b.checks
+    );
+
+    // SV §9 Phase 6 acceptance: Tier A vs Tier B realized active curves must agree tightly (< 0.25 dB across 40 Hz - 15 kHz).
+    let mut max_tier_diff = 0.0_f64;
+    for (i, &f) in rep_a.freqs_hz.iter().enumerate() {
+        if (40.0..=15_000.0).contains(&f) {
+            max_tier_diff = max_tier_diff
+                .max((rep_a.left_active_db[i] - rep_b.left_active_db[i]).abs())
+                .max((rep_a.right_active_db[i] - rep_b.right_active_db[i]).abs());
+        }
+    }
+    assert!(
+        max_tier_diff < 0.25,
+        "Tier A vs Tier B max diff (40 Hz - 15 kHz) = {max_tier_diff:.3} dB (expected < 0.25 dB)"
+    );
 }

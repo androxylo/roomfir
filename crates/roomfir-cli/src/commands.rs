@@ -14,7 +14,8 @@ use roomfir_core::design::{ChannelAnalysis, design_stereo_filters, inspect_measu
 use roomfir_core::io::cal::{DualMicCalibration, MicCalibration};
 use roomfir_core::io::{MeasurementSet, load_input_paths};
 use roomfir_core::measure::session::{
-    SessionConfig, SimulatedRoomTransceiver, WasapiHardwareTransceiver, run_verification_session,
+    PlaybackTier, SessionConfig, SimulatedRoomTransceiver, WasapiHardwareTransceiver,
+    run_verification_session,
 };
 use roomfir_core::report::acoustic_verify::{
     AcousticReference, AcousticVerificationReport, evaluate_acoustic_verification,
@@ -112,6 +113,7 @@ pub struct VerifyAcousticArgs {
     pub playback_gain_db: f64,
     pub simulate_seed: bool,
     pub confirm_playback: bool,
+    pub through_player: bool,
     pub timing_ref: bool,
 }
 
@@ -509,7 +511,12 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
         position_label: "listening_position".to_string(),
         playback_gain_db: args.playback_gain_db,
         active_profile_hash: Some(actual_hash),
-        tail_s: 0.5,
+        tail_s: 0.75,
+        playback_tier: if args.through_player {
+            PlaybackTier::TierBFullPlayerPipeline
+        } else {
+            PlaybackTier::TierAFilterIsolation
+        },
     };
     let stop = AtomicBool::new(false);
 
@@ -534,8 +541,8 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
             .sample_rate_hz
             .or(r_meas.sample_rate_hz)
             .unwrap_or(48_000);
-        // Truncate very long room tails to 0.5 s for crisp deterministic loopback simulation.
-        let max_sim_len = ((0.5 * f64::from(cap_sr)).round() as usize).max(4_096);
+        // Preserve full FDW pre-window (>= 42 ms) + 0.75 s room decay tail for deterministic loopback simulation.
+        let max_sim_len = ((0.75 * f64::from(cap_sr)).round() as usize).max(4_096);
         let sim_l = trim_ir_around_peak(ir_l, l_meas.ir_peak_index, max_sim_len);
         let sim_r = trim_ir_around_peak(ir_r, r_meas.ir_peak_index, max_sim_len);
         let mut sim = SimulatedRoomTransceiver::new(cap_sr, sim_l, sim_r);
@@ -598,7 +605,7 @@ fn trim_ir_around_peak(ir: &[f64], hint_peak: Option<usize>, max_len: usize) -> 
             .map(|(i, _)| i)
             .unwrap_or(0)
     });
-    let pre = peak.min(512);
+    let pre = peak.min(2_048);
     let start = peak - pre;
     let end = (start + max_len).min(ir.len());
     ir[start..end].to_vec()

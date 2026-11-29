@@ -172,6 +172,9 @@ enum Commands {
         /// Explicit safety confirmation required before seizing the DAC in WASAPI Exclusive mode for live sweeps.
         #[arg(long)]
         confirm_playback: bool,
+        /// Route sweeps through audiophile_player's full AudioPipeline (Tier B: upsampler + headroom + UPOLS + quantizer).
+        #[arg(long)]
+        through_player: bool,
         /// Mark mono WAV seed inputs as having a shared timing reference.
         #[arg(long)]
         timing_ref: bool,
@@ -325,6 +328,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             playback_gain_db,
             simulate_seed,
             confirm_playback,
+            through_player,
             timing_ref,
             json,
         } => {
@@ -343,6 +347,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 playback_gain_db,
                 simulate_seed,
                 confirm_playback,
+                through_player,
                 timing_ref,
             })?;
             if json {

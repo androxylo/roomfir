@@ -20,8 +20,9 @@ use crate::analysis::reflections::{
 use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::analysis::{LogFreqGrid, db_to_power, find_direct_arrival, power_to_db};
 use crate::config::RoomfirConfig;
+use crate::design::kirkeby::{KirkebyConfig, design_kirkeby_magnitude};
 use crate::design::{DesignResult, InspectionResult};
-use crate::measure::session::{CapturedPass, CapturedSession};
+use crate::measure::session::{CapturedPass, CapturedSession, PlaybackTier};
 use crate::report::criteria::{
     CriterionCheck, DEFAULT_SCHROEDER_HZ, realized_response_db_on_grid,
 };
@@ -110,19 +111,36 @@ impl AcousticReference {
             .max(inspection.right.bass.lf_rolloff_hz)
             .max(cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans);
 
+        let k_cfg = KirkebyConfig::from(&cfg.design);
+        let left_corr = design_kirkeby_magnitude(
+            &grid.freqs_hz,
+            &inspection.left.smoothed_mag_db,
+            &inspection.left_target,
+            &inspection.left.null_guard,
+            meas_sr,
+            &k_cfg,
+        )?;
+        let right_corr = design_kirkeby_magnitude(
+            &grid.freqs_hz,
+            &inspection.right.smoothed_mag_db,
+            &inspection.right_target,
+            &inspection.right.null_guard,
+            meas_sr,
+            &k_cfg,
+        )?;
+
         let build_guard_mask = |tgt: &[f64],
                                 meas_sm: &[f64],
-                                boost_cap: &[f64],
+                                eff_cap: &[f64],
                                 ng: &crate::design::null_guard::NullGuardMap|
          -> Vec<bool> {
             (0..grid.len())
                 .map(|i| {
                     let desired = tgt[i] - meas_sm[i];
-                    let eff_cap = cfg.design.max_boost_db.min(boost_cap[i]);
                     ng.is_non_min_phase_null[i]
                         || ng.is_position_null[i]
                         || ng.null_severity_01[i] > 0.1
-                        || desired > eff_cap - 0.25
+                        || desired > eff_cap[i] - 0.25
                         || desired < -cfg.design.max_cut_db + 0.25
                 })
                 .collect()
@@ -131,20 +149,21 @@ impl AcousticReference {
         let guarded_or_capped_left = build_guard_mask(
             &inspection.left_target.target_db,
             &inspection.left.smoothed_mag_db,
-            &inspection.left_target.max_boost_cap_db,
+            &left_corr.effective_boost_cap_db,
             &inspection.left.null_guard,
         );
         let guarded_or_capped_right = build_guard_mask(
             &inspection.right_target.target_db,
             &inspection.right.smoothed_mag_db,
-            &inspection.right_target.max_boost_cap_db,
+            &right_corr.effective_boost_cap_db,
             &inspection.right.null_guard,
         );
 
         Ok(Self {
             grid,
-            seed_left_smoothed_db: Some(inspection.left.smoothed_mag_db.clone()),
-            seed_right_smoothed_db: Some(inspection.right.smoothed_mag_db.clone()),
+            // Use unsmoothed FDW seed response so T1 applies the exact same 1/6-oct smoother to both seed & bypass.
+            seed_left_smoothed_db: Some(inspection.left.spatial.power_avg_db.clone()),
+            seed_right_smoothed_db: Some(inspection.right.spatial.power_avg_db.clone()),
             target_left_db: inspection.left_target.target_db.clone(),
             target_right_db: inspection.right_target.target_db.clone(),
             predicted_corr_left_db,
@@ -163,6 +182,7 @@ impl AcousticReference {
 pub struct AcousticVerificationReport {
     pub dac_name: String,
     pub mic_name: String,
+    pub playback_tier: String,
     pub render_rate_hz: u32,
     pub capture_rate_hz: u32,
     pub mic_angle_deg: f64,
@@ -661,9 +681,16 @@ pub fn evaluate_acoustic_verification(
         },
     ];
 
+    let playback_tier = match session.playback_tier {
+        PlaybackTier::TierAFilterIsolation => "tier_a_filter_isolation",
+        PlaybackTier::TierBFullPlayerPipeline => "tier_b_full_player_pipeline",
+    }
+    .to_string();
+
     Ok(AcousticVerificationReport {
         dac_name: session.dac_name.clone(),
         mic_name: session.mic_name.clone(),
+        playback_tier,
         render_rate_hz: session.render_rate_hz,
         capture_rate_hz: session.capture_rate_hz,
         mic_angle_deg: session.mic_angle_deg,
