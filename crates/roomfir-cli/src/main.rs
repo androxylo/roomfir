@@ -102,16 +102,16 @@ enum Commands {
         #[arg(long)]
         taps: Option<usize>,
         /// Override maximum positive boost cap in dB (C3).
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         max_boost: Option<f64>,
         /// Override psychoacoustic bass bump in dB.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         bass_bump: Option<f64>,
         /// Override target level anchor mode (prefer-cuts or midband).
         #[arg(long, value_enum)]
         anchor: Option<CliAnchorMode>,
         /// Explicit L/R delay override in microseconds (>0 delays Left, <0 delays Right).
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         delay_us: Option<f64>,
         /// Publish filters even if one or more C1-C7 criteria fail (default: refuse to overwrite live filters and exit 3).
         #[arg(long)]
@@ -158,13 +158,13 @@ enum Commands {
         #[arg(long)]
         mic_angle: Option<f64>,
         /// Exponential sine sweep playback level in dBFS (default -18.0, capped by verify.max_sweep_level_dbfs).
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         level_dbfs: Option<f64>,
         /// Sweep duration in seconds (default 3.0).
         #[arg(long)]
         duration: Option<f64>,
         /// Recorded headroom gain applied identically to bypass and active passes (dB, <= 0.0, default -3.0).
-        #[arg(long, default_value_t = -3.0)]
+        #[arg(long, allow_hyphen_values = true, default_value_t = -3.0)]
         playback_gain_db: f64,
         /// Run deterministic hardware-free loopback simulation against the seed room IRs instead of live audio hardware.
         #[arg(long)]

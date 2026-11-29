@@ -201,10 +201,38 @@ fn compute_schroeder_decay(tail: &[f64], sr: f64) -> (f64, f64, f64) {
     if tail.len() < 4 {
         return (0.0, 0.0, -60_000.0);
     }
-    let mut cum = vec![0.0_f64; tail.len()];
+    // Estimate ambient noise-floor power per sample from the final 15% of the tail and truncate
+    // backward Schroeder integration at the noise-floor knee (Lundeby-style) so ambient room noise
+    // does not artificially flatten the -5..-25 dB decay curve and inflate T20.
+    let floor_start = (tail.len() * 85) / 100;
+    let floor_slice = &tail[floor_start..];
+    let noise_p = if !floor_slice.is_empty() {
+        floor_slice.iter().map(|v| v * v).sum::<f64>() / (floor_slice.len() as f64)
+    } else {
+        0.0
+    };
+    let win = ((0.020 * sr).round() as usize).clamp(8, (tail.len() / 4).max(8));
+    let mut trunc_len = tail.len();
+    if noise_p > 1e-18 && tail.len() > win * 2 {
+        let knee_thresh = noise_p * 2.0; // +3 dB above ambient noise floor
+        let mut cur_sum: f64 = tail[..win].iter().map(|v| v * v).sum();
+        for start in 0..(tail.len() - win) {
+            if start > 0 {
+                cur_sum += tail[start + win - 1] * tail[start + win - 1]
+                    - tail[start - 1] * tail[start - 1];
+            }
+            let local_p = (cur_sum / (win as f64)).max(0.0);
+            if start >= win && local_p <= knee_thresh {
+                trunc_len = (start + win / 2).min(tail.len());
+                break;
+            }
+        }
+    }
+    let active = &tail[..trunc_len.max(4)];
+    let mut cum = vec![0.0_f64; active.len()];
     let mut running = 0.0_f64;
-    for i in (0..tail.len()).rev() {
-        running += tail[i] * tail[i];
+    for i in (0..active.len()).rev() {
+        running += (active[i] * active[i] - noise_p).max(0.0);
         cum[i] = running;
     }
     let e0 = cum[0].max(1e-30);
