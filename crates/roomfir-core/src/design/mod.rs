@@ -294,13 +294,7 @@ fn analyze_channel(
                 channel_ir_sr = Some(sr);
             }
             let arr = find_direct_arrival(ir, m.ir_peak_index)?;
-            let mut fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, grid, &fdw_cfg)?;
-            // IO1 / AN2: apply external microphone calibration to the IR/FDW spectrum!
-            if let Some(cal) = m.applied_cal.as_ref() {
-                for (mag, &f) in fdw.mag_db.iter_mut().zip(grid.freqs_hz.iter()) {
-                    *mag -= cal.gain_db_at(f);
-                }
-            }
+            let fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, grid, &fdw_cfg)?;
             let sm6 = smooth_fractional_octave(&grid.freqs_hz, &fdw.mag_db, 1.0 / 6.0)?;
             pos_raw_curves.push(fdw.mag_db);
             pos_smooth6_curves.push(sm6);

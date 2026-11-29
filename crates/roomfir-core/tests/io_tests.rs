@@ -5,7 +5,10 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
 
-use roomfir_core::io::cal::{MicCalibration, should_apply_external_cal};
+use roomfir_core::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
+use roomfir_core::analysis::{LogFreqGrid, find_direct_arrival};
+use roomfir_core::config::{RoomGeometryConfig, RoomfirConfig};
+use roomfir_core::io::cal::{DualMicCalibration, MicCalibration, should_apply_external_cal};
 use roomfir_core::io::fallback::{load_fr_txt, load_ir_wav, parse_fr_txt};
 use roomfir_core::io::mdat::{load_mdat, parse_mdat_bytes};
 use roomfir_core::io::{CalibrationState, Channel, FrequencyResponse, Measurement, classify_channel};
@@ -248,6 +251,83 @@ fn mic_calibration_parses_imm6_and_umik_formats_and_interpolates_log_freq() {
     let umik_cal = MicCalibration::parse(umik, "7211809.txt").unwrap();
     assert_eq!(umik_cal.sensitivity_db, Some(-0.45));
     assert!(umik_cal.phase_deg.is_some());
+    assert!(umik_cal.content_hash().starts_with("fnv1a128:"));
+
+    // Phase 0 (SV §6): IR-domain calibration recovers flat FR to < 0.1 dB and preserves idempotence.
+    let cal_hf = MicCalibration::parse(
+        "20.0 0.0\n1000.0 0.0\n5000.0 3.0\n10000.0 6.0\n20000.0 6.0\n",
+        "umik_90deg.txt",
+    )
+    .unwrap();
+    // Create an IR with the mic error baked in (so applying cal must flatten it back to 0.0 dB!).
+    let mut delta = vec![0.0_f64; 8_192];
+    delta[1_024] = 1.0;
+    let inv_cal = MicCalibration::parse(
+        "20.0 0.0\n1000.0 0.0\n5000.0 -3.0\n10000.0 -6.0\n20000.0 -6.0\n",
+        "mic_sim.txt",
+    )
+    .unwrap();
+    let mic_colored_ir = inv_cal.apply_to_ir(&delta, 48_000).unwrap();
+    let mut ir_meas = Measurement {
+        label: "L_capture".to_string(),
+        channel: Some(Channel::Left),
+        sample_rate_hz: Some(48_000),
+        ir: Some(mic_colored_ir),
+        ir_peak_index: Some(1_024),
+        ir_start_time_s: 0.0,
+        used_timing_ref: false,
+        timing_offset_s: 0.0,
+        uses_embedded_cal: false,
+        cal_state: CalibrationState::Uncalibrated,
+        applied_cal: None,
+        spl_offset_db: 0.0,
+        output_name: None,
+        input_source_name: None,
+        active_profile_hash: Some("fnv1a128:test".to_string()),
+        mic_angle_deg: Some(90.0),
+        position_label: Some("main_seat".to_string()),
+        fr: None,
+        distortion: None,
+    };
+    let dual = DualMicCalibration {
+        direct_0deg: Some(umik_cal.clone()),
+        vertical_90deg: Some(cal_hf.clone()),
+    };
+    assert!(ir_meas.apply_dual_calibration(&dual, false).unwrap());
+    assert_eq!(ir_meas.cal_state, CalibrationState::ExternalApplied);
+    assert_eq!(ir_meas.applied_cal.as_ref().unwrap().source_name, "umik_90deg.txt");
+    // Double-apply must be strictly blocked even with force=true.
+    assert!(!ir_meas.apply_dual_calibration(&dual, true).unwrap());
+
+    let grid = LogFreqGrid::standard_audio();
+    let cal_ir = ir_meas.ir.as_deref().unwrap();
+    let arr = find_direct_arrival(cal_ir, ir_meas.ir_peak_index).unwrap();
+    let fdw = compute_fdw_spectrum(cal_ir, 48_000, arr.peak_index, &grid, &FdwConfig::default()).unwrap();
+    for &f_check in &[100.0, 1_000.0, 5_000.0, 10_000.0, 15_000.0] {
+        let idx = grid.nearest_index(f_check);
+        assert!(
+            fdw.mag_db[idx].abs() < 0.1,
+            "Phase 0 IR-domain cal residual at {f_check} Hz = {:+.3} dB (expected < 0.1 dB)",
+            fdw.mag_db[idx]
+        );
+    }
+
+    // Verify [verify] and [geometry] config round-trip and bounds validation.
+    let mut cfg = RoomfirConfig::default();
+    cfg.geometry = Some(RoomGeometryConfig {
+        dims_m: [4.2, 5.5, 2.7],
+        speaker_l_m: [1.1, 0.8, 1.0],
+        speaker_r_m: [3.1, 0.8, 1.0],
+        listener_m: [2.1, 3.2, 1.0],
+        surface_absorption: 0.18,
+    });
+    let toml_str = cfg.to_toml_string().unwrap();
+    let parsed = RoomfirConfig::from_toml_str(&toml_str).unwrap();
+    assert_eq!(parsed, cfg);
+    // Out-of-room speaker coordinate must fail validation.
+    let mut bad_cfg = cfg;
+    bad_cfg.geometry.as_mut().unwrap().speaker_l_m[0] = 9.0;
+    assert!(bad_cfg.validate().is_err());
 }
 
 #[test]

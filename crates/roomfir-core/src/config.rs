@@ -19,6 +19,8 @@ pub struct RoomfirConfig {
     pub target: AdaptiveTargetConfig,
     pub penalties: PenaltyConfig,
     pub design: FilterDesignConfig,
+    pub verify: VerifyConfig,
+    pub geometry: Option<RoomGeometryConfig>,
 }
 
 impl RoomfirConfig {
@@ -29,13 +31,20 @@ impl RoomfirConfig {
             .map_err(|e| format!("failed to read config '{}': {e}", path.display()))?;
         let mut cfg = Self::from_toml_str(&text)
             .map_err(|e| format!("invalid config '{}': {e}", path.display()))?;
-        if let Some(ref rel) = cfg.target.custom_curve_path {
-            let p = Path::new(rel);
-            if p.is_relative()
-                && let Some(parent) = path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                cfg.target.custom_curve_path = Some(parent.join(p).to_string_lossy().into_owned());
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            for opt_path in [
+                &mut cfg.target.custom_curve_path,
+                &mut cfg.verify.cal_direct_path,
+                &mut cfg.verify.cal_vertical_path,
+            ] {
+                if let Some(ref rel) = *opt_path {
+                    let p = Path::new(rel);
+                    if p.is_relative() {
+                        *opt_path = Some(parent.join(p).to_string_lossy().into_owned());
+                    }
+                }
             }
         }
         Ok(cfg)
@@ -178,6 +187,10 @@ impl RoomfirConfig {
                 "design.taps must be a power of two in [16384, 1048576], got {}",
                 self.design.taps
             ));
+        }
+        self.verify.validate()?;
+        if let Some(ref geom) = self.geometry {
+            geom.validate()?;
         }
         Ok(())
     }
@@ -323,5 +336,181 @@ impl Default for FilterDesignConfig {
             spatial_null_spread_db: 6.0,
             override_lr_delay_us: None,
         }
+    }
+}
+
+/// Acoustic self-verification (`verify-acoustic`) sweep, calibration, and T1–T9 / C8–C9 pass thresholds (SV §5–§8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VerifyConfig {
+    /// Optional 0° (direct on-axis) microphone calibration file path.
+    pub cal_direct_path: Option<String>,
+    /// Optional 90° (vertical listening-position) microphone calibration file path.
+    pub cal_vertical_path: Option<String>,
+    /// Default microphone orientation angle in degrees (`90.0` = vertical at listening position).
+    pub default_mic_angle_deg: f64,
+    /// Conservative ESS sweep playback level in dBFS (default `-18.0` dBFS).
+    pub sweep_level_dbfs: f64,
+    /// Hard safety ceiling on sweep playback level in dBFS (default `-6.0` dBFS).
+    pub max_sweep_level_dbfs: f64,
+    /// Exponential sine sweep duration in seconds (default `3.0` s).
+    pub sweep_duration_s: f64,
+    /// Sweep start frequency in Hz (default `20.0` Hz).
+    pub sweep_start_hz: f64,
+    /// Sweep stop frequency in Hz (default `20_000.0` Hz).
+    pub sweep_end_hz: f64,
+    /// T1 bypass-vs-seed sanity gate max tolerance in dB across 40 Hz–10 kHz (default `2.0` dB).
+    pub t1_bypass_tol_db: f64,
+    /// T2 (C8) corrected magnitude tolerance above Schroeder in dB (default `1.0` dB).
+    pub t2_above_schroeder_tol_db: f64,
+    /// T2 (C8) corrected magnitude tolerance below Schroeder in dB (default `2.0` dB).
+    pub t2_below_schroeder_tol_db: f64,
+    /// T3 (filter-active − bypass) vs predicted correction RMS tolerance in dB (default `1.5` dB).
+    pub t3_delta_rms_tol_db: f64,
+    /// T4 (acoustic C5) max pre-ringing energy relative to main impulse peak in dB (default `-20.0` dB).
+    pub t4_max_prering_db: f64,
+    /// T6 (acoustic C6) max L/R 1/3-octave level mismatch in 200 Hz–10 kHz (default `0.5` dB).
+    pub t6_lr_level_tol_db: f64,
+    /// T6 (acoustic C6) max inter-channel acoustic arrival delay error in microseconds (default `150.0` us).
+    pub t6_lr_delay_tol_us: f64,
+    /// T8 max broadband THD+N percentage allowed during verification sweep (default `5.0`%).
+    pub t8_max_thd_percent: f64,
+}
+
+impl Default for VerifyConfig {
+    fn default() -> Self {
+        Self {
+            cal_direct_path: None,
+            cal_vertical_path: None,
+            default_mic_angle_deg: 90.0,
+            sweep_level_dbfs: -18.0,
+            max_sweep_level_dbfs: -6.0,
+            sweep_duration_s: 3.0,
+            sweep_start_hz: 20.0,
+            sweep_end_hz: 20_000.0,
+            t1_bypass_tol_db: 2.0,
+            t2_above_schroeder_tol_db: 1.0,
+            t2_below_schroeder_tol_db: 2.0,
+            t3_delta_rms_tol_db: 1.5,
+            t4_max_prering_db: -20.0,
+            t6_lr_level_tol_db: 0.5,
+            t6_lr_delay_tol_us: 150.0,
+            t8_max_thd_percent: 5.0,
+        }
+    }
+}
+
+impl VerifyConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.default_mic_angle_deg.is_finite() || !(0.0..=180.0).contains(&self.default_mic_angle_deg) {
+            return Err(format!(
+                "verify.default_mic_angle_deg must be in [0, 180], got {}",
+                self.default_mic_angle_deg
+            ));
+        }
+        if !self.max_sweep_level_dbfs.is_finite() || !(-40.0..=-1.0).contains(&self.max_sweep_level_dbfs) {
+            return Err(format!(
+                "verify.max_sweep_level_dbfs must be in [-40, -1], got {}",
+                self.max_sweep_level_dbfs
+            ));
+        }
+        if !self.sweep_level_dbfs.is_finite()
+            || self.sweep_level_dbfs < -60.0
+            || self.sweep_level_dbfs > self.max_sweep_level_dbfs
+        {
+            return Err(format!(
+                "verify.sweep_level_dbfs ({}) must be in [-60, max_sweep_level_dbfs={}]",
+                self.sweep_level_dbfs, self.max_sweep_level_dbfs
+            ));
+        }
+        if !self.sweep_duration_s.is_finite() || !(0.25..=30.0).contains(&self.sweep_duration_s) {
+            return Err(format!(
+                "verify.sweep_duration_s must be in [0.25, 30], got {}",
+                self.sweep_duration_s
+            ));
+        }
+        if !self.sweep_start_hz.is_finite()
+            || !self.sweep_end_hz.is_finite()
+            || self.sweep_start_hz < 10.0
+            || self.sweep_end_hz <= self.sweep_start_hz
+            || self.sweep_end_hz > 24_000.0
+        {
+            return Err(format!(
+                "invalid verify sweep range [{}, {}] Hz",
+                self.sweep_start_hz, self.sweep_end_hz
+            ));
+        }
+        for (name, val) in [
+            ("verify.t1_bypass_tol_db", self.t1_bypass_tol_db),
+            ("verify.t2_above_schroeder_tol_db", self.t2_above_schroeder_tol_db),
+            ("verify.t2_below_schroeder_tol_db", self.t2_below_schroeder_tol_db),
+            ("verify.t3_delta_rms_tol_db", self.t3_delta_rms_tol_db),
+            ("verify.t6_lr_level_tol_db", self.t6_lr_level_tol_db),
+            ("verify.t6_lr_delay_tol_us", self.t6_lr_delay_tol_us),
+            ("verify.t8_max_thd_percent", self.t8_max_thd_percent),
+        ] {
+            if !val.is_finite() || val <= 0.0 {
+                return Err(format!("{name} must be finite and > 0, got {val}"));
+            }
+        }
+        if !self.t4_max_prering_db.is_finite() || !(-120.0..=0.0).contains(&self.t4_max_prering_db) {
+            return Err(format!(
+                "verify.t4_max_prering_db must be in [-120, 0], got {}",
+                self.t4_max_prering_db
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Optional shoebox room geometry for future image-source reflection simulation (SV §7, Phase 7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomGeometryConfig {
+    /// Room dimensions `[width_x_m, depth_y_m, height_z_m]` in meters.
+    pub dims_m: [f64; 3],
+    /// Left speaker acoustic center `[x, y, z]` in meters inside `[0..dims_m]`.
+    pub speaker_l_m: [f64; 3],
+    /// Right speaker acoustic center `[x, y, z]` in meters inside `[0..dims_m]`.
+    pub speaker_r_m: [f64; 3],
+    /// Listening position `[x, y, z]` in meters inside `[0..dims_m]`.
+    pub listener_m: [f64; 3],
+    /// Mean broadband wall absorption coefficient in `[0.0, 1.0)` (default `0.15`).
+    #[serde(default = "default_surface_absorption")]
+    pub surface_absorption: f64,
+}
+
+fn default_surface_absorption() -> f64 {
+    0.15
+}
+
+impl RoomGeometryConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        for (axis, &d) in ["width", "depth", "height"].iter().zip(self.dims_m.iter()) {
+            if !d.is_finite() || !(0.5..=50.0).contains(&d) {
+                return Err(format!("geometry.dims_m {axis} must be in [0.5, 50] m, got {d}"));
+            }
+        }
+        for (name, pt) in [
+            ("speaker_l_m", self.speaker_l_m),
+            ("speaker_r_m", self.speaker_r_m),
+            ("listener_m", self.listener_m),
+        ] {
+            for i in 0..3 {
+                if !pt[i].is_finite() || pt[i] < 0.0 || pt[i] > self.dims_m[i] {
+                    return Err(format!(
+                        "geometry.{name}[{i}]={} must lie within [0, {}] m",
+                        pt[i], self.dims_m[i]
+                    ));
+                }
+            }
+        }
+        if !self.surface_absorption.is_finite() || !(0.0..1.0).contains(&self.surface_absorption) {
+            return Err(format!(
+                "geometry.surface_absorption must be in [0, 1), got {}",
+                self.surface_absorption
+            ));
+        }
+        Ok(())
     }
 }

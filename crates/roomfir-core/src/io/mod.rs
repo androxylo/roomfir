@@ -10,7 +10,8 @@ pub mod mdat;
 
 use std::path::{Path, PathBuf};
 
-use crate::io::cal::MicCalibration;
+use crate::analysis::argmax_abs;
+use crate::io::cal::{DualMicCalibration, MicCalibration};
 use crate::io::fallback::{load_fr_txt, load_ir_wav};
 use crate::io::mdat::load_mdat;
 
@@ -133,8 +134,9 @@ pub struct Measurement {
 }
 
 impl Measurement {
-    /// Apply an external [`MicCalibration`] curve to this measurement (both `fr` if present and
-    /// stored for the IR/FDW analysis path, IO1/AN2), strictly enforcing the double-calibration guard (M3).
+    /// Apply an external [`MicCalibration`] curve to this measurement directly in the IR domain
+    /// (via causal minimum-phase / complex deconvolution) and to `fr` when present (IO1/AN2/SV Phase 0),
+    /// strictly enforcing the double-calibration guard (M3).
     ///
     /// Returns `Ok(true)` if calibration was applied, `Ok(false)` if skipped because calibration
     /// is already embedded/applied or unknown (unless `force == true`).
@@ -157,6 +159,17 @@ impl Measurement {
                         self.label
                     ));
                 }
+                if let Some(ir) = self.ir.as_deref() {
+                    let sr = self.sample_rate_hz.ok_or_else(|| {
+                        format!(
+                            "cannot apply IR mic calibration to '{}' without sample_rate_hz",
+                            self.label
+                        )
+                    })?;
+                    let cal_ir = cal.apply_to_ir(ir, sr)?;
+                    self.ir_peak_index = argmax_abs(&cal_ir);
+                    self.ir = Some(cal_ir);
+                }
                 if let Some(fr) = self.fr.as_mut() {
                     cal.apply_to_fr_raw(fr);
                 }
@@ -165,6 +178,19 @@ impl Measurement {
                 Ok(true)
             }
         }
+    }
+
+    /// Select and apply the matching `0°` or `90°` calibration curve from a [`DualMicCalibration`]
+    /// according to `self.mic_angle_deg` (SV §6).
+    pub fn apply_dual_calibration(
+        &mut self,
+        dual: &DualMicCalibration,
+        force: bool,
+    ) -> Result<bool, String> {
+        let Some(cal) = dual.select_for_angle(self.mic_angle_deg) else {
+            return Ok(false);
+        };
+        self.apply_calibration(cal, force)
     }
 }
 
