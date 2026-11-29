@@ -159,6 +159,98 @@ fn ess_farina_deconv_separates_injected_h2_and_h3_harmonics() {
         "expected broadband THD ~1-2%, got {:.3}%",
         dec.distortion.broadband_thd_percent
     );
+
+    // Frequency-resolved Farina H2 & H3 spectrum must also be populated and accurate across midband!
+    let spec = dec
+        .harmonic_spectrum
+        .as_ref()
+        .expect("deconvolve_sweep should emit frequency-resolved harmonic_spectrum");
+    let mid_idx = spec
+        .freqs_hz
+        .iter()
+        .position(|&f| f >= 800.0)
+        .expect("800 Hz bin");
+    let h2_800 = spec.harmonic_dbc(2, mid_idx).expect("H2 at 800 Hz");
+    let h3_800 = spec.harmonic_dbc(3, mid_idx).expect("H3 at 800 Hz");
+    assert!(
+        h2_800 > -48.0 && h2_800 < -24.0,
+        "expected H2(800 Hz) around -36 dBc, got {h2_800:.2} dBc"
+    );
+    assert!(
+        h3_800 > -62.0 && h3_800 < -35.0,
+        "expected H3(800 Hz) around -48 dBc, got {h3_800:.2} dBc"
+    );
+}
+
+#[test]
+fn csd_waterfall_and_multi_method_resonance_fusion_identify_ringing_mode() {
+    use roomfir_core::analysis::decay::{DecayConfig, analyze_decay, compute_csd_waterfall};
+    use roomfir_core::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
+    use roomfir_core::analysis::phase::analyze_direct_phase;
+    use roomfir_core::analysis::resonance::{
+        ResonanceConfig, analyze_bass, detect_room_resonances_multi_method,
+    };
+    use roomfir_core::analysis::{LogFreqGrid, find_direct_arrival};
+
+    let sr = 48_000u32;
+    let fs = f64::from(sr);
+    let mut ir = vec![0.0_f64; 48_000];
+    let peak = 2_048usize;
+    ir[peak] = 1.0;
+    // Inject a slow-decaying 65 Hz room mode (tau = 200 ms).
+    let w0 = 2.0 * std::f64::consts::PI * 65.0 / fs;
+    for (k, dst) in ir[peak..].iter_mut().enumerate() {
+        let t = (k as f64) / fs;
+        *dst += 0.05 * (-t / 0.200).exp() * (w0 * (k as f64)).sin();
+    }
+
+    let times = [0.0, 50.0, 120.0, 200.0, 300.0];
+    let wf = compute_csd_waterfall(&ir, sr, peak, 20.0, 500.0, &times).unwrap();
+    let i65 = wf.freqs_hz.partition_point(|&f| f < 65.0).min(wf.freqs_hz.len() - 1);
+    let i250 = wf.freqs_hz.partition_point(|&f| f < 250.0).min(wf.freqs_hz.len() - 1);
+    // At 200 ms (slice 3), the lingering 65 Hz room mode must stand > 15 dB above clean 250 Hz!
+    assert!(
+        wf.slices_db[3][i65] > wf.slices_db[3][i250] + 15.0,
+        "expected 65 Hz waterfall ridge at 200 ms ({:.1} dB) >> 250 Hz ({:.1} dB)",
+        wf.slices_db[3][i65],
+        wf.slices_db[3][i250]
+    );
+
+    // Multi-method resonance fusion must detect 65 Hz with BOTH magnitude_prominence & csd_slow_decay!
+    let grid = LogFreqGrid::standard_audio();
+    let arr = find_direct_arrival(&ir, Some(peak)).unwrap();
+    let fdw = compute_fdw_spectrum(&ir, sr, peak, &grid, &FdwConfig::default()).unwrap();
+    let decay = analyze_decay(&ir, sr, peak, &grid, &DecayConfig::default()).unwrap();
+    let phase = analyze_direct_phase(&ir, sr, arr, &grid).unwrap();
+    let bass = analyze_bass(&grid.freqs_hz, &fdw.mag_db, Some(&decay), &ResonanceConfig::default()).unwrap();
+    let fake_corr: Vec<f64> = grid
+        .freqs_hz
+        .iter()
+        .map(|&f| if (f - 65.0).abs() < 6.0 { -7.5 } else { 0.0 })
+        .collect();
+    let fused = detect_room_resonances_multi_method(
+        &grid.freqs_hz,
+        &bass,
+        Some(&decay),
+        Some(&phase),
+        None,
+        Some(&fake_corr),
+        None,
+    );
+    let mode65 = fused
+        .iter()
+        .find(|r| (r.freq_hz - 65.0).abs() < 8.0)
+        .expect("expected 65 Hz mode in multi-method fused resonances");
+    assert!(
+        mode65.methods.len() >= 2,
+        "expected >= 2 independent detection methods on 65 Hz mode, got {:?}",
+        mode65.methods
+    );
+    assert!(
+        mode65.dampening_applied_db.unwrap_or(0.0) < -5.0,
+        "expected FIR dampening recorded on 65 Hz mode, got {:?}",
+        mode65.dampening_applied_db
+    );
 }
 
 #[test]

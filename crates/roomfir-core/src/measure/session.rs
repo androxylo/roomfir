@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use ap_capture::{CaptureSource, CapturedAudio, WasapiCaptureSource};
+use ap_capture::{
+    CaptureSource, CapturedAudio, WasapiCaptureSource, enumerate_wasapi_capture_devices,
+};
 use ap_core::buffer::{InterleavedInt32Buffer, StereoF64Buffer};
 use ap_core::format::{DacWireFormat, StreamSpec};
 use ap_core::headroom::TrackPeakMetadata;
@@ -28,7 +30,7 @@ use ap_dsp::selector::UpsamplerPolicy;
 use ap_output_win::hygiene::OptimizationLevel;
 use ap_output_win::sink::ZeroMixerAudioSink;
 use ap_output_win::wasapi_exclusive::{
-    WasapiExclusiveSink, probe_wasapi_device_capabilities,
+    WasapiExclusiveSink, enumerate_wasapi_render_devices, probe_wasapi_device_capabilities,
 };
 use realfft::RealFftPlanner;
 
@@ -132,6 +134,20 @@ pub struct CapturedSession {
     pub left_active: CapturedPass,
     pub right_active: CapturedPass,
     pub both_active: CapturedPass,
+}
+
+/// Enumerate active WASAPI Exclusive playback DAC endpoints via `ap-output-win`.
+pub fn list_render_devices() -> Result<Vec<String>, String> {
+    enumerate_wasapi_render_devices()
+        .map(|devs| devs.into_iter().map(|d| d.friendly_name).collect())
+        .map_err(|e| format!("failed to enumerate WASAPI render devices: {e}"))
+}
+
+/// Enumerate active WASAPI capture microphone endpoints via `ap-capture`.
+pub fn list_capture_devices() -> Result<Vec<String>, String> {
+    enumerate_wasapi_capture_devices()
+        .map(|devs| devs.into_iter().map(|d| d.friendly_name).collect())
+        .map_err(|e| format!("failed to enumerate WASAPI capture devices: {e}"))
 }
 
 /// Hardware-abstracted simultaneous stereo playback + mono capture transceiver.
@@ -800,7 +816,7 @@ pub fn run_verification_session<T: AcousticTransceiver>(
             mic_angle_deg: Some(cfg.mic_angle_deg),
             position_label: Some(cfg.position_label.clone()),
             fr: None,
-            distortion: None,
+            distortion: dec.harmonic_spectrum,
         };
 
         if let Some(ref cal) = selected_cal {

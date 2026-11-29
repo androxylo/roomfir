@@ -15,7 +15,9 @@
 use std::f64::consts::PI;
 
 use realfft::RealFftPlanner;
+use serde::{Deserialize, Serialize};
 
+use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::analysis::{LogFreqGrid, mag_to_db};
 
 /// Parameters controlling cycle-normalized spectral decay analysis.
@@ -228,6 +230,100 @@ pub fn analyze_decay(
         excess_db,
         anomaly_score_01,
         peaks,
+    })
+}
+
+/// Multi-slice Cumulative Spectral Decay (CSD) room waterfall matrix (`times_ms × freqs_hz`),
+/// normalized so peak `0 ms` energy = `0.0 dB` for room-mode ridge visualization and decay comparison.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaterfallMatrix {
+    pub freqs_hz: Vec<f64>,
+    pub times_ms: Vec<f64>,
+    /// `slices_db[t_idx][f_idx]` in dB relative to `peak_ref_db` (clamped to `[-54.0, 0.0]`).
+    pub slices_db: Vec<Vec<f64>>,
+    pub peak_ref_db: f64,
+}
+
+/// Compute a Cumulative Spectral Decay (CSD) room waterfall matrix across `[f_min_hz, f_max_hz]`
+/// (typically `20..500 Hz`) at the requested post-peak delay slices `times_ms`.
+pub fn compute_csd_waterfall(
+    ir: &[f64],
+    sample_rate_hz: u32,
+    peak_index: usize,
+    f_min_hz: f64,
+    f_max_hz: f64,
+    times_ms: &[f64],
+) -> Result<WaterfallMatrix, String> {
+    if ir.is_empty() || sample_rate_hz == 0 || peak_index >= ir.len() {
+        return Err("compute_csd_waterfall requires valid non-empty IR and peak_index".to_string());
+    }
+    if times_ms.is_empty() {
+        return Err("compute_csd_waterfall requires at least one time slice".to_string());
+    }
+    let fs = f64::from(sample_rate_hz);
+    let post_avail = ir.len() - peak_index;
+    if post_avail < 128 {
+        return Err("compute_csd_waterfall requires at least 128 post-peak samples".to_string());
+    }
+
+    let grid = LogFreqGrid::new(f_min_hz.max(15.0), f_max_hz.min(0.45 * fs), 36.0)?;
+    // Use a 180 ms analysis window so 20-500 Hz room modes resolve cleanly across every slice.
+    let win_samples = ((0.180 * fs).round() as usize)
+        .min(post_avail)
+        .max(128)
+        .min(1 << 16);
+    let fft_len = (win_samples * 2).next_power_of_two().clamp(8_192, 1 << 17);
+    let bin_hz = fs / (fft_len as f64);
+    let max_bin = fft_len / 2;
+
+    let mut planner = RealFftPlanner::<f64>::new();
+    let r2c = planner.plan_fft_forward(fft_len);
+    let mut scratch = r2c.make_scratch_vec();
+    let mut time_buf = vec![0.0_f64; fft_len];
+
+    let mut raw_slices: Vec<Vec<f64>> = Vec::with_capacity(times_ms.len());
+    for (s_idx, &t_ms) in times_ms.iter().enumerate() {
+        let start_off = ((t_ms.max(0.0) * 1e-3 * fs).round() as usize).min(post_avail.saturating_sub(1));
+        let is_early = s_idx == 0 && t_ms <= 0.5;
+        let spec_db = compute_windowed_slice_db(
+            ir,
+            peak_index,
+            start_off,
+            win_samples,
+            is_early,
+            &*r2c,
+            &mut time_buf,
+            &mut scratch,
+        )?;
+        let raw_grid: Vec<f64> = grid
+            .freqs_hz
+            .iter()
+            .map(|&f| eval_mag_db(&spec_db, f, bin_hz, max_bin))
+            .collect();
+        let smoothed = smooth_fractional_octave(&grid.freqs_hz, &raw_grid, 1.0 / 12.0)?;
+        raw_slices.push(smoothed);
+    }
+
+    // Normalize relative to the maximum level of the initial (0 ms) slice.
+    let peak_ref_db = raw_slices[0]
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    let norm_ref = if peak_ref_db.is_finite() {
+        peak_ref_db
+    } else {
+        0.0
+    };
+    let slices_db: Vec<Vec<f64>> = raw_slices
+        .into_iter()
+        .map(|s| s.into_iter().map(|v| (v - norm_ref).clamp(-54.0, 0.0)).collect())
+        .collect();
+
+    Ok(WaterfallMatrix {
+        freqs_hz: grid.freqs_hz,
+        times_ms: times_ms.to_vec(),
+        slices_db,
+        peak_ref_db: norm_ref,
     })
 }
 

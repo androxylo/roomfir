@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::db_to_power;
 use crate::analysis::decay::{DecayAnalysis, local_log_median};
+use crate::analysis::harmonics::HarmonicAnalysis;
+use crate::analysis::phase::PhaseAnalysis;
 use crate::analysis::smoothing::smooth_fractional_octave;
 
 /// Configuration for bass resonance and natural LF rolloff detection.
@@ -494,4 +496,217 @@ fn median_in_range(freqs_hz: &[f64], vals: &[f64], f_lo: f64, f_hi: f64) -> f64 
     }
     slice.sort_by(f64::total_cmp);
     slice[slice.len() / 2]
+}
+
+/// Multi-method fused room resonance record combining magnitude prominence, CSD slow decay,
+/// excess group delay, and harmonic distortion excitation — plus exact FIR dampening applied!
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FusedRoomResonance {
+    pub freq_hz: f64,
+    pub prominence_db: f64,
+    pub decay_excess_db: f64,
+    pub excess_gd_ms: f64,
+    pub harmonic_annoyance_01: f64,
+    pub q_factor: f64,
+    /// Names of independent acoustic methods that confirmed this resonance.
+    pub methods: Vec<String>,
+    /// Multi-method consensus confidence in `0.0..=1.0`.
+    pub confidence_01: f64,
+    /// True if confirmed as a resonant room mode (magnitude + slow CSD decay or >= 2 methods).
+    pub is_true_room_mode: bool,
+    /// FIR attenuation applied at this frequency (dB, negative = dampened / cut).
+    pub dampening_applied_db: Option<f64>,
+    /// Measured live acoustic change `active_db - bypass_db` at this frequency (dB, negative = reduced).
+    pub measured_reduction_db: Option<f64>,
+}
+
+/// Detect and cross-validate room resonances across up to 4 independent acoustic methods:
+/// 1. `magnitude_prominence` (1/12-oct bass + sub-100 Hz dual/sub-50 Hz resonance peaks)
+/// 2. `csd_slow_decay` (8-cycle Cumulative Spectral Decay lingering energy ridges)
+/// 3. `excess_group_delay` (phase/group-delay anomaly peaks in `20–350 Hz`)
+/// 4. `harmonic_excitation` (elevated perceptually weighted H2/H3 distortion coincidence)
+///
+/// Optionally annotates each resonance with the FIR cut applied (`correction_db`) and measured
+/// closed-loop acoustic reduction (`active_minus_bypass_db`) so reports clearly show which
+/// frequencies were dampened to fix the room.
+#[allow(clippy::too_many_arguments)]
+pub fn detect_room_resonances_multi_method(
+    freqs_hz: &[f64],
+    bass: &BassAnalysis,
+    decay: Option<&DecayAnalysis>,
+    phase: Option<&PhaseAnalysis>,
+    harmonics: Option<&HarmonicAnalysis>,
+    correction_db: Option<&[f64]>,
+    active_minus_bypass_db: Option<&[f64]>,
+) -> Vec<FusedRoomResonance> {
+    // Collect candidate resonance frequencies from all independent methods across 18..400 Hz.
+    let mut seed_freqs: Vec<f64> = Vec::new();
+    for r in &bass.resonances {
+        if r.freq_hz <= 400.0 {
+            seed_freqs.push(r.freq_hz);
+        }
+    }
+    for r in &bass.sub_100_resonances {
+        seed_freqs.push(r.freq_hz);
+    }
+    if let Some(s50) = bass.sub_50_resonance {
+        seed_freqs.push(s50.freq_hz);
+    }
+    if let Some(d) = decay {
+        for p in &d.peaks {
+            if (20.0..=400.0).contains(&p.freq_hz) && p.excess_db >= 4.5 {
+                seed_freqs.push(p.freq_hz);
+            }
+        }
+    }
+    if let Some(ph) = phase {
+        // Local excess GD peaks in 25..350 Hz (phase-domain room mode signature).
+        let gd = &ph.excess_gd_ms;
+        for i in 1..gd.len().saturating_sub(1) {
+            let f = ph.freqs_hz[i];
+            if (25.0..=350.0).contains(&f)
+                && gd[i] >= gd[i - 1]
+                && gd[i] >= gd[i + 1]
+                && gd[i] >= 1.5
+                && gd[i] <= 25.0
+            {
+                seed_freqs.push(f);
+            }
+        }
+    }
+
+    seed_freqs.sort_by(f64::total_cmp);
+    // Cluster nearby detections within 1/5 octave (15%) into unified physical modes.
+    let mut clusters: Vec<f64> = Vec::new();
+    for f in seed_freqs {
+        if !clusters
+            .iter()
+            .any(|&c| (f / c).log2().abs() < 0.20)
+        {
+            clusters.push(f);
+        }
+    }
+
+    let nearest = |f_target: f64| -> usize {
+        let p = freqs_hz.partition_point(|&f| f < f_target);
+        if p == 0 {
+            0
+        } else if p >= freqs_hz.len() {
+            freqs_hz.len() - 1
+        } else if (freqs_hz[p] - f_target).abs() < (freqs_hz[p - 1] - f_target).abs() {
+            p
+        } else {
+            p - 1
+        }
+    };
+
+    let mut fused = Vec::new();
+    for f_c in clusters {
+        let idx = nearest(f_c);
+        // Find matching magnitude resonance (if any within 0.22 oct).
+        let mag_match = bass
+            .resonances
+            .iter()
+            .chain(bass.sub_100_resonances.iter())
+            .chain(bass.sub_50_resonance.iter())
+            .filter(|r| (r.freq_hz / f_c).log2().abs() < 0.22)
+            .max_by(|a, b| a.prominence_db.total_cmp(&b.prominence_db));
+
+        let prominence_db = mag_match.map(|r| r.prominence_db).unwrap_or(0.0);
+        let q_factor = mag_match.map(|r| r.q_factor).unwrap_or(6.0);
+
+        // Local max CSD decay excess within ±0.15 oct.
+        let decay_excess_db = decay
+            .map(|d| {
+                d.freqs_hz
+                    .iter()
+                    .zip(d.excess_db.iter())
+                    .filter(|&(&f, _)| (f / f_c).log2().abs() <= 0.15)
+                    .map(|(_, &e)| e)
+                    .fold(0.0_f64, f64::max)
+            })
+            .unwrap_or(0.0);
+
+        // Local max excess group delay within ±0.15 oct.
+        let excess_gd_ms = phase
+            .map(|ph| {
+                ph.freqs_hz
+                    .iter()
+                    .zip(ph.excess_gd_ms.iter())
+                    .filter(|&(&f, _)| (f / f_c).log2().abs() <= 0.15)
+                    .map(|(_, &g)| g.abs())
+                    .fold(0.0_f64, f64::max)
+            })
+            .unwrap_or(0.0);
+
+        let harmonic_annoyance_01 = harmonics
+            .map(|h| {
+                h.freqs_hz
+                    .iter()
+                    .zip(h.annoyance_score_01.iter())
+                    .filter(|&(&f, _)| (f / f_c).log2().abs() <= 0.15)
+                    .map(|(_, &s)| s)
+                    .fold(0.0_f64, f64::max)
+            })
+            .unwrap_or(0.0);
+
+        let mut methods = Vec::new();
+        if prominence_db >= 2.0 {
+            methods.push("magnitude_prominence".to_string());
+        }
+        if decay_excess_db >= 3.0 {
+            methods.push("csd_slow_decay".to_string());
+        }
+        if excess_gd_ms >= 0.85 {
+            methods.push("excess_group_delay".to_string());
+        }
+        if harmonic_annoyance_01 >= 0.15 {
+            methods.push("harmonic_excitation".to_string());
+        }
+        if methods.is_empty() {
+            continue;
+        }
+
+        let mag_score = (prominence_db / 10.0).clamp(0.0, 1.0);
+        let dec_score = (decay_excess_db / 12.0).clamp(0.0, 1.0);
+        let gd_score = (excess_gd_ms / 4.0).clamp(0.0, 1.0);
+        let method_bonus = ((methods.len().saturating_sub(1)) as f64 * 0.15).clamp(0.0, 0.35);
+        let confidence_01 = (0.45 * mag_score + 0.30 * dec_score + 0.15 * gd_score + method_bonus)
+            .clamp(0.0, 1.0);
+        let is_true_room_mode = methods.len() >= 2 || prominence_db >= 5.0 || decay_excess_db >= 6.0;
+
+        let dampening_applied_db = correction_db.and_then(|c| c.get(idx).copied());
+        let measured_reduction_db = active_minus_bypass_db.and_then(|d| d.get(idx).copied());
+
+        fused.push(FusedRoomResonance {
+            freq_hz: mag_match.map(|r| r.freq_hz).unwrap_or(f_c),
+            prominence_db,
+            decay_excess_db,
+            excess_gd_ms,
+            harmonic_annoyance_01,
+            q_factor,
+            methods,
+            confidence_01,
+            is_true_room_mode,
+            dampening_applied_db,
+            measured_reduction_db,
+        });
+    }
+
+    fused.sort_by(|a, b| {
+        b.confidence_01
+            .total_cmp(&a.confidence_01)
+            .then_with(|| a.freq_hz.total_cmp(&b.freq_hz))
+    });
+    // Deduplicate entries whose resolved `freq_hz` snapped to the same physical mode (within 0.15 oct).
+    let mut deduped: Vec<FusedRoomResonance> = Vec::with_capacity(fused.len());
+    for item in fused {
+        if !deduped
+            .iter()
+            .any(|existing| (item.freq_hz / existing.freq_hz).log2().abs() < 0.15)
+        {
+            deduped.push(item);
+        }
+    }
+    deduped
 }

@@ -12,17 +12,27 @@ use roomfir_core::WavOutputFormat;
 use roomfir_core::config::TargetAnchorMode;
 
 use crate::commands::{
-    CaptureArgs, DesignArgs, OptimizeArgs, VerifyAcousticArgs, format_capture_human,
-    format_design_human, format_inspect_human, format_optimize_human, format_verify_acoustic_human,
-    format_verify_human, run_capture, run_config_init, run_design, run_inspect, run_optimize,
-    run_verify, run_verify_acoustic,
+    CaptureArgs, DesignArgs, OptimizeArgs, RoomReportArgs, VerifyAcousticArgs,
+    format_capture_human, format_design_human, format_devices_human, format_inspect_human,
+    format_optimize_human, format_room_report_human, format_verify_acoustic_human,
+    format_verify_human, run_agent_guide, run_capture, run_config_init, run_design, run_devices,
+    run_inspect, run_optimize, run_room_report, run_verify, run_verify_acoustic,
 };
 
 #[derive(Debug, Parser)]
 #[command(
     name = "roomfir",
     version,
-    about = "Measurement-driven room-correction FIR filter generator for 352.8/384 kHz convolution"
+    about = "AI-ready measurement-driven room-correction FIR generator, closed-loop acoustic verifier & room report engine",
+    long_about = "Measurement-driven room-correction FIR filter generator, closed-loop acoustic verifier, \
+recursive self-improving optimizer, and AI-driven speakers & room report generator backed by \
+audiophile_player's WASAPI Exclusive (ap-output-win), UMIK capture (ap-capture), and 8fS UPOLS/AudioPipeline (ap-dsp) libraries.",
+    after_help = "AI AGENT QUICKSTART:\n  \
+  1. Run `roomfir agent-guide` for the complete workflow & customization playbook.\n  \
+  2. Run `roomfir devices --json` to enumerate WASAPI DACs, UMIK mics & player config.\n  \
+  3. Run `roomfir room-report --profile filters --mic-angle 90 --through-player --confirm-playback` \
+to generate a complete Markdown report with 5 SVG plots (response, dampened modes, H2/H3 distortion, CSD waterfall, crossover GD).\n  \
+  4. Run `roomfir mcp` to expose all 10 tools + MCP prompts & resources to any AI assistant."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -192,7 +202,7 @@ enum Commands {
         #[arg(long, default_value = "filters")]
         profile: PathBuf,
         /// Optional seed REW measurement file(s) (.mdat / WAV / FR .txt); defaults to profile.yaml input_source.
-        #[arg(long)]
+        #[arg(long, num_args = 1..)]
         seed: Vec<PathBuf>,
         /// Optional TOML config override (defaults to config embedded in profile.yaml).
         #[arg(long)]
@@ -329,6 +339,81 @@ enum Commands {
         /// Output IEEE float WAV precision (f64 default, or f32).
         #[arg(long, value_enum, default_value_t = CliWavFormat::F64)]
         format: CliWavFormat,
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enumerate live WASAPI Exclusive DACs, WASAPI capture microphones, and active audiophile_player config.
+    Devices {
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate a full Markdown Speakers & Room Report with 5 SVG charts (final response, dampened modes, H2/H3 distortion, CSD waterfall, crossover GD) + JSON data for AI agents.
+    RoomReport {
+        /// Path to the ap.room_profile/1 directory (defaults to ./filters).
+        #[arg(long, default_value = "filters")]
+        profile: PathBuf,
+        /// Optional seed measurement file(s) (.mdat / WAV / FR .txt); defaults to profile.yaml input_source.
+        #[arg(long, num_args = 1..)]
+        seed: Vec<PathBuf>,
+        /// Output directory for speakers_room_report.{md,json} and charts/*.svg (defaults to <profile>/room_report).
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Custom title for the Markdown report.
+        #[arg(long)]
+        title: Option<String>,
+        /// Optional TOML config override (resolves [calibration] direct/vertical paths).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Optional substring filter for the WASAPI Exclusive DAC render device.
+        #[arg(long)]
+        dac: Option<String>,
+        /// Optional substring filter for the WASAPI capture microphone (defaults to UMIK-1).
+        #[arg(long)]
+        mic: Option<String>,
+        /// Optional 0-degree (direct on-axis) microphone calibration .txt file.
+        #[arg(long)]
+        cal_direct: Option<PathBuf>,
+        /// Optional 90-degree (vertical listening-position) microphone calibration .txt file.
+        #[arg(long)]
+        cal_vertical: Option<PathBuf>,
+        /// Microphone orientation angle in degrees (default 90.0 = vertical at listening position).
+        #[arg(long)]
+        mic_angle: Option<f64>,
+        /// Override sweep start frequency in Hz (e.g. 25.0).
+        #[arg(long)]
+        start_hz: Option<f64>,
+        /// Sweep playback level in dBFS (e.g. -10.0).
+        #[arg(long, allow_hyphen_values = true)]
+        level_dbfs: Option<f64>,
+        /// Sweep duration in seconds (e.g. 3.5).
+        #[arg(long)]
+        duration: Option<f64>,
+        /// Recorded headroom gain in dB <= 0.0 (default -3.0).
+        #[arg(long, allow_hyphen_values = true, default_value_t = -3.0)]
+        playback_gain_db: f64,
+        /// Generate report purely offline from existing profile + seed (no live sweeps).
+        #[arg(long)]
+        offline: bool,
+        /// Run deterministic hardware-free simulation against seed room IRs instead of live hardware.
+        #[arg(long)]
+        simulate_seed: bool,
+        /// Explicit safety confirmation required before seizing the DAC in WASAPI Exclusive mode.
+        #[arg(long)]
+        confirm_playback: bool,
+        /// Route sweeps through audiophile_player's full AudioPipeline (Tier B).
+        #[arg(long)]
+        through_player: bool,
+        /// Mark mono WAV seed inputs as having a shared timing reference.
+        #[arg(long)]
+        timing_ref: bool,
+        /// Emit machine-readable JSON summary to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the AI-agent playbook describing every CLI command, MCP tool, safety rule, and report customization workflow.
+    AgentGuide {
         /// Emit machine-readable JSON to stdout.
         #[arg(long)]
         json: bool,
@@ -635,6 +720,80 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 println!("{s}");
             } else {
                 print!("{}", format_optimize_human(&res));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Devices { json } => {
+            let out = run_devices()?;
+            if json {
+                let s = serde_json::to_string_pretty(&out)
+                    .map_err(|e| format!("JSON serialize failed: {e}"))?;
+                println!("{s}");
+            } else {
+                print!("{}", format_devices_human(&out));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::RoomReport {
+            profile,
+            seed,
+            out,
+            title,
+            config,
+            dac,
+            mic,
+            cal_direct,
+            cal_vertical,
+            mic_angle,
+            start_hz,
+            level_dbfs,
+            duration,
+            playback_gain_db,
+            offline,
+            simulate_seed,
+            confirm_playback,
+            through_player,
+            timing_ref,
+            json,
+        } => {
+            let rep = run_room_report(&RoomReportArgs {
+                profile_dir: profile,
+                seed_inputs: seed,
+                out_dir: out,
+                title,
+                config_path: config,
+                dac_filter: dac,
+                mic_filter: mic,
+                cal_direct_path: cal_direct,
+                cal_vertical_path: cal_vertical,
+                mic_angle_deg: mic_angle,
+                sweep_start_hz: start_hz,
+                sweep_level_dbfs: level_dbfs,
+                sweep_duration_s: duration,
+                playback_gain_db,
+                offline,
+                simulate_seed,
+                confirm_playback,
+                through_player,
+                timing_ref,
+            })?;
+            if json {
+                let s = serde_json::to_string_pretty(&rep)
+                    .map_err(|e| format!("JSON serialize failed: {e}"))?;
+                println!("{s}");
+            } else {
+                print!("{}", format_room_report_human(&rep));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::AgentGuide { json } => {
+            let out = run_agent_guide();
+            if json {
+                let s = serde_json::to_string_pretty(&out)
+                    .map_err(|e| format!("JSON serialize failed: {e}"))?;
+                println!("{s}");
+            } else {
+                print!("{}", out.markdown_guide);
             }
             Ok(ExitCode::SUCCESS)
         }

@@ -114,7 +114,7 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     let ping_resp = recv();
     assert_eq!(ping_resp["id"], 2);
 
-    // 2. tools/list
+    // 2. tools/list — verify all 10 AI-agent tools are exported!
     send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" })).unwrap());
     let list_resp = recv();
     let tools = list_resp["result"]["tools"].as_array().unwrap();
@@ -125,13 +125,54 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     assert_eq!(
         names,
         vec![
+            "list_audio_devices",
             "inspect_measurements",
+            "capture_room",
             "design_filters",
+            "optimize_room",
             "verify_filter",
             "verify_acoustic",
-            "default_config"
+            "generate_room_report",
+            "default_config",
+            "agent_guide"
         ]
     );
+
+    // 2b. prompts/list, prompts/get, resources/list, resources/read & agent_guide
+    send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 31, "method": "prompts/list" })).unwrap());
+    let pr_resp = recv();
+    assert!(pr_resp["result"]["prompts"].as_array().unwrap().len() >= 2);
+
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 32,
+        "method": "prompts/get",
+        "params": { "name": "generate_speakers_and_room_report", "arguments": { "mic_angle_deg": "90" } }
+    })).unwrap());
+    let pg_resp = recv();
+    assert!(pg_resp["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("generate_room_report"));
+
+    send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 33, "method": "resources/list" })).unwrap());
+    let rl_resp = recv();
+    assert!(rl_resp["result"]["resources"].as_array().unwrap().len() >= 2);
+
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 34,
+        "method": "resources/read",
+        "params": { "uri": "roomfir://guide/agent-playbook" }
+    })).unwrap());
+    let rr_resp = recv();
+    assert!(rr_resp["result"]["contents"][0]["text"].as_str().unwrap().contains("speakers_room_report.md"));
+
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 35,
+        "method": "tools/call",
+        "params": { "name": "agent_guide", "arguments": {} }
+    })).unwrap());
+    let ag_resp = recv();
+    assert_eq!(ag_resp["result"]["isError"], false);
 
     // 3. default_config
     send_raw(&serde_json::to_string(&json!({
@@ -204,6 +245,51 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
         serde_json::from_str(ver_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(ver_json["upols_impulse_ok"], true);
     assert!(ver_json["gc_parity_err_db"].as_f64().unwrap() < 1e-9);
+
+    // 6b. generate_room_report (simulated closed-loop via MCP -> MD + JSON + 5 SVG charts!)
+    let rep_dir = tmp.join("mcp_room_report");
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 71,
+        "method": "tools/call",
+        "params": {
+            "name": "generate_room_report",
+            "arguments": {
+                "profile_dir": prof_dir.to_str().unwrap(),
+                "out_dir": rep_dir.to_str().unwrap(),
+                "simulate_seed": true,
+                "sweep_duration_s": 1.0,
+                "mic_angle_deg": 90.0,
+                "timing_ref": true
+            }
+        }
+    })).unwrap());
+    let rrep_resp = recv();
+    assert_eq!(rrep_resp["result"]["isError"], false, "generate_room_report failed: {rrep_resp}");
+    let rrep_json: Value =
+        serde_json::from_str(rrep_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let md_path = PathBuf::from(rrep_json["markdown_path"].as_str().unwrap());
+    assert!(md_path.is_file(), "speakers_room_report.md must exist");
+    let md_body = fs::read_to_string(&md_path).unwrap();
+    assert!(md_body.contains("charts/speakers_response.svg"));
+    assert!(md_body.contains("charts/correction_and_dampening.svg"));
+    assert!(md_body.contains("charts/distortion_h2_h3.svg"));
+    assert!(md_body.contains("charts/room_waterfall.svg"));
+    assert!(md_body.contains("charts/crossover_phase_gd.svg"));
+    for rel in [
+        "charts/speakers_response.svg",
+        "charts/correction_and_dampening.svg",
+        "charts/distortion_h2_h3.svg",
+        "charts/room_waterfall.svg",
+        "charts/crossover_phase_gd.svg",
+    ] {
+        let svg_text = fs::read_to_string(rep_dir.join(rel)).unwrap();
+        assert!(svg_text.starts_with("<svg ") && svg_text.contains("</svg>"));
+    }
+    assert!(
+        !rrep_json["dampened_frequencies"].as_array().unwrap().is_empty(),
+        "expected 75 Hz synthetic mode to appear in dampened_frequencies"
+    );
 
     // 7. Protocol & tool error handling without crashing the server loop.
     send_raw("{not valid json");

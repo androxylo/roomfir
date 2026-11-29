@@ -22,7 +22,8 @@ use roomfir_core::io::{CalibrationState, Channel, Measurement, MeasurementSet, l
 use roomfir_core::measure::deconv::deconvolve_sweep;
 use roomfir_core::measure::session::{
     AcousticTransceiver, PlaybackTier, SessionConfig, SimulatedRoomTransceiver,
-    WasapiHardwareTransceiver, resample_fft_exact, run_verification_session,
+    WasapiHardwareTransceiver, list_capture_devices, list_render_devices, resample_fft_exact,
+    run_verification_session,
 };
 use roomfir_core::measure::sweep::{SweepConfig, generate_exponential_sweep};
 use roomfir_core::report::acoustic_verify::{
@@ -33,6 +34,9 @@ use roomfir_core::report::peak_expansion::PeakExpansionTable;
 use roomfir_core::report::rew_export::{
     ExportOptions, RoomProfileManifest, export_room_profile_with_options,
     load_room_profile_manifest, stereo_ir_fingerprint,
+};
+use roomfir_core::report::room_report::{
+    RoomReportData, RoomReportInput, default_report_dir, generate_room_report,
 };
 use roomfir_core::report::{WavVerificationReport, verify_filter_wav};
 use roomfir_core::{WavOutputFormat, load_stereo_wav};
@@ -242,6 +246,49 @@ pub struct OptimizeOutput {
     pub simulated: bool,
     pub experiment: ExperimentLogSummary,
     pub best_verify_report: AcousticVerificationReport,
+}
+
+/// JSON-serializable summary of available WASAPI playback DACs, capture microphones, and player config.
+#[derive(Debug, Clone, Serialize)]
+pub struct DevicesOutput {
+    pub render_dacs: Vec<String>,
+    pub capture_mics: Vec<String>,
+    pub player_config_path: Option<String>,
+    pub player_config_toml: Option<String>,
+}
+
+/// Parameters for generating a complete AI-driven Markdown Speakers & Room Report with SVG charts.
+#[derive(Debug, Clone)]
+pub struct RoomReportArgs {
+    pub profile_dir: PathBuf,
+    pub seed_inputs: Vec<PathBuf>,
+    pub out_dir: Option<PathBuf>,
+    pub title: Option<String>,
+    pub config_path: Option<PathBuf>,
+    pub dac_filter: Option<String>,
+    pub mic_filter: Option<String>,
+    pub cal_direct_path: Option<PathBuf>,
+    pub cal_vertical_path: Option<PathBuf>,
+    pub mic_angle_deg: Option<f64>,
+    pub sweep_start_hz: Option<f64>,
+    pub sweep_level_dbfs: Option<f64>,
+    pub sweep_duration_s: Option<f64>,
+    pub playback_gain_db: f64,
+    pub offline: bool,
+    pub simulate_seed: bool,
+    pub confirm_playback: bool,
+    pub through_player: bool,
+    pub timing_ref: bool,
+}
+
+/// JSON-serializable AI-agent integration playbook & command/MCP catalog (`roomfir agent-guide`).
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentGuideOutput {
+    pub version: String,
+    pub mcp_command: String,
+    pub markdown_guide: String,
+    pub cli_commands: Vec<String>,
+    pub mcp_tools: Vec<String>,
 }
 
 pub fn load_or_default_config(config_path: Option<&Path>) -> Result<RoomfirConfig, String> {
@@ -1364,6 +1411,345 @@ pub fn format_optimize_human(out: &OptimizeOutput) -> String {
         out.experiment_report_md, out.verify_report_md
     );
     s
+}
+
+pub fn run_devices() -> Result<DevicesOutput, String> {
+    let render_dacs = list_render_devices().unwrap_or_default();
+    let capture_mics = list_capture_devices().unwrap_or_default();
+    let player_cfg = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .map(|p| p.join("audiophile-player").join("config.toml"))
+        .filter(|p| p.is_file());
+    let player_config_toml = player_cfg
+        .as_ref()
+        .and_then(|p| fs::read_to_string(p).ok());
+    Ok(DevicesOutput {
+        render_dacs,
+        capture_mics,
+        player_config_path: player_cfg.map(|p| p.display().to_string()),
+        player_config_toml,
+    })
+}
+
+pub fn format_devices_human(out: &DevicesOutput) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "roomfir audio hardware & player configuration");
+    let _ = writeln!(s, "  WASAPI Exclusive DACs ({}):", out.render_dacs.len());
+    for d in &out.render_dacs {
+        let _ = writeln!(s, "    - {d}");
+    }
+    let _ = writeln!(s, "  WASAPI Capture Mics ({}):", out.capture_mics.len());
+    for m in &out.capture_mics {
+        let _ = writeln!(s, "    - {m}");
+    }
+    if let Some(ref p) = out.player_config_path {
+        let _ = writeln!(s, "  audiophile-player config: {p}");
+    }
+    s
+}
+
+/// Generate a complete Markdown Speakers & Room Report (`speakers_room_report.md`,
+/// `speakers_room_report.json`, and 5 publication-grade SVG charts under `charts/`).
+pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> {
+    if !args.offline && !args.simulate_seed && !args.confirm_playback {
+        return Err(
+            "live room report seizes the DAC in WASAPI Exclusive mode and plays 6 calibrated sweeps; \
+             re-run with --confirm-playback, or use --simulate-seed (hardware-free simulation) or --offline (from existing profile + seed)"
+                .to_string(),
+        );
+    }
+
+    let manifest = load_room_profile_manifest(&args.profile_dir)?;
+    let mut cfg = match args.config_path.as_deref() {
+        Some(p) => RoomfirConfig::load(p)?,
+        None => manifest.config.clone(),
+    };
+    if let Some(ang) = args.mic_angle_deg {
+        cfg.calibration.default_mic_angle_deg = ang;
+        cfg.verify.default_mic_angle_deg = ang;
+    }
+    if let Some(f0) = args.sweep_start_hz {
+        cfg.verify.sweep_start_hz = f0;
+    }
+    if let Some(lvl) = args.sweep_level_dbfs {
+        cfg.verify.sweep_level_dbfs = lvl;
+    }
+    if let Some(dur) = args.sweep_duration_s {
+        cfg.verify.sweep_duration_s = dur;
+    }
+    cfg.validate()?;
+
+    let wav_384_path = args.profile_dir.join(&manifest.filter_384000.file);
+    let wav_352_path = args.profile_dir.join(&manifest.filter_352800.file);
+    let (wav_path, expected_hash) = if wav_384_path.is_file() {
+        (wav_384_path, manifest.filter_384000.content_hash.clone())
+    } else if wav_352_path.is_file() {
+        (wav_352_path, manifest.filter_352800.content_hash.clone())
+    } else {
+        return Err(format!(
+            "profile '{}' missing FIR WAV '{}' (and '{}')",
+            args.profile_dir.display(),
+            manifest.filter_384000.file,
+            manifest.filter_352800.file
+        ));
+    };
+    let wav = load_stereo_wav(&wav_path)?;
+    let actual_hash = stereo_ir_fingerprint(wav.sample_rate_hz, &wav.left, &wav.right);
+    if actual_hash != expected_hash {
+        return Err(format!(
+            "FIR WAV '{}' hash mismatch vs profile.yaml (actual={actual_hash}, manifest={expected_hash})",
+            wav_path.display()
+        ));
+    }
+
+    let seed_paths: Vec<PathBuf> = if !args.seed_inputs.is_empty() {
+        args.seed_inputs.clone()
+    } else {
+        let parsed: Vec<PathBuf> = manifest
+            .input_source
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        if parsed.is_empty() || !parsed.iter().all(|p| p.is_file()) {
+            return Err(format!(
+                "cannot resolve seed measurements from profile input_source '{}'; pass --seed <path>",
+                manifest.input_source
+            ));
+        }
+        parsed
+    };
+    let inferred_timing_ref =
+        args.timing_ref || manifest.criteria.c6_delay_source == "timing_reference";
+    let seed_set = load_input_paths(&seed_paths, None, false, inferred_timing_ref)?;
+    let inspection = inspect_measurement_set(&seed_set, &cfg)?;
+
+    let dual_cal = resolve_dual_calibration(
+        args.cal_direct_path.as_deref(),
+        args.cal_vertical_path.as_deref(),
+        None,
+        &cfg,
+    )?;
+    let mic_angle = cfg.effective_mic_angle_deg();
+    let cal_name = dual_cal
+        .select_for_angle(Some(mic_angle))
+        .map(|c| c.source_name.clone());
+
+    let (session_opt, verify_opt) = if args.offline {
+        (None, None)
+    } else {
+        let reference = AcousticReference::from_inspection_and_fir(
+            &inspection,
+            &wav.left,
+            &wav.right,
+            wav.sample_rate_hz,
+            &cfg,
+            Some(expected_hash.clone()),
+        )?;
+        let playback_tier = if args.through_player {
+            PlaybackTier::TierBFullPlayerPipeline
+        } else {
+            PlaybackTier::TierAFilterIsolation
+        };
+        let sess_cfg = SessionConfig {
+            verify: cfg.verify.clone(),
+            mic_angle_deg: mic_angle,
+            position_label: "listening_position".to_string(),
+            active_profile_hash: Some(expected_hash.clone()),
+            playback_gain_db: args.playback_gain_db,
+            tail_s: 0.75,
+            playback_tier,
+        };
+        let stop = AtomicBool::new(false);
+        let session = if args.simulate_seed {
+            let ir_l = seed_set.left[0]
+                .ir
+                .clone()
+                .ok_or_else(|| "simulated room-report requires time-domain IR on Left seed".to_string())?;
+            let ir_r = seed_set.right[0]
+                .ir
+                .clone()
+                .ok_or_else(|| "simulated room-report requires time-domain IR on Right seed".to_string())?;
+            let sr = seed_set.left[0]
+                .sample_rate_hz
+                .or(seed_set.right[0].sample_rate_hz)
+                .unwrap_or(48_000);
+            let mut sim = SimulatedRoomTransceiver::new(sr, ir_l, ir_r);
+            run_verification_session(
+                &mut sim,
+                &wav.left,
+                &wav.right,
+                wav.sample_rate_hz,
+                &DualMicCalibration::default(),
+                &sess_cfg,
+                &stop,
+            )?
+        } else {
+            let mut hw = WasapiHardwareTransceiver::open(
+                args.dac_filter.as_deref(),
+                args.mic_filter.as_deref(),
+                wav.sample_rate_hz,
+            )?;
+            let render_rate = hw.render_rate_hz();
+            run_verification_session(
+                &mut hw,
+                &wav.left,
+                &wav.right,
+                render_rate,
+                &dual_cal,
+                &sess_cfg,
+                &stop,
+            )?
+        };
+        let vrep = evaluate_acoustic_verification(&session, &reference, &cfg)?;
+        (Some(session), Some(vrep))
+    };
+
+    // Load sibling experiment_log.json if present (e.g. produced by `roomfir optimize`).
+    let exp_summary = fs::read_to_string(args.profile_dir.join("experiment_log.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<ExperimentLogSummary>(&s).ok());
+
+    let out_dir = args
+        .out_dir
+        .clone()
+        .unwrap_or_else(|| default_report_dir(&args.profile_dir));
+    let title = args
+        .title
+        .clone()
+        .unwrap_or_else(|| "Speakers & Room Acoustic Report".to_string());
+
+    generate_room_report(
+        &out_dir,
+        &RoomReportInput {
+            title,
+            inspection: &inspection,
+            fir_left_8fs: &wav.left,
+            fir_right_8fs: &wav.right,
+            fir_sample_rate_hz: wav.sample_rate_hz,
+            max_boost_cap_db: cfg.design.max_boost_db,
+            session: session_opt.as_ref(),
+            seed_left: seed_set.left.first(),
+            seed_right: seed_set.right.first(),
+            verify_report: verify_opt.as_ref(),
+            experiment_summary: exp_summary.as_ref(),
+            mic_angle_deg: mic_angle,
+            cal_source_name: cal_name,
+        },
+    )
+}
+
+pub fn format_room_report_human(r: &RoomReportData) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "roomfir speakers & room report generated -> {}", r.markdown_path);
+    let _ = writeln!(
+        s,
+        "  DAC: '{}' | Mic: '{}' ({:.0} deg, cal={})",
+        r.dac_name,
+        r.mic_name,
+        r.mic_angle_deg,
+        r.cal_source_name.as_deref().unwrap_or("none")
+    );
+    let _ = writeln!(
+        s,
+        "  multi-method room resonances: L={}, R={} | dampened frequencies: {}",
+        r.left_resonances.len(),
+        r.right_resonances.len(),
+        r.dampened_frequencies.len()
+    );
+    let _ = writeln!(
+        s,
+        "  charts: {}, {}, {}, {}, {}",
+        r.charts.speakers_response_svg,
+        r.charts.correction_dampening_svg,
+        r.charts.distortion_h2_h3_svg,
+        r.charts.room_waterfall_svg,
+        r.charts.crossover_phase_gd_svg
+    );
+    let _ = writeln!(s, "  json: {}", r.json_path);
+    s
+}
+
+pub fn run_agent_guide() -> AgentGuideOutput {
+    let md = r#"# RoomFIR + Audiophile Player AI-Agent Playbook
+
+`roomfir` exports both a rich self-documenting CLI (`roomfir <cmd> --help`) and a full JSON-RPC 2.0 MCP stdio server (`roomfir mcp`) backed by `audiophile_player`'s hardware WASAPI Exclusive (`ap-output-win`), calibrated UMIK capture (`ap-capture`), and 8fS UPOLS/AudioPipeline (`ap-dsp`) crates.
+
+## 1. Recommended End-to-End AI Agent Workflow
+
+1. **Discover hardware & current player state:**
+   - CLI: `roomfir devices --json`
+   - MCP tool: `list_audio_devices`
+2. **Capture or inspect room measurements (vertical 90° mic at listening position):**
+   - Live capture: `roomfir capture --config roomfir.example.toml --dac "Gungnir" --mic "UMIK-1" --mic-angle 90 --start-hz 18 --level-dbfs -10 --confirm-playback`
+   - MCP tool: `capture_room` / `inspect_measurements`
+   - Inspects per-channel **3-way vs 2-way topology**, **dual `< 100 Hz` resonances + sub-50 Hz mode**, **CSD slow decay ridges**, and **H2/H3 distortion**.
+3. **Design or recursively optimize paired 352.8 kHz / 384 kHz FIR filters:**
+   - One-shot: `roomfir design <L.wav> <R.wav> --timing-ref --crossover-phase --inter-resonance-bump 2.5 --out filters` (MCP: `design_filters`)
+   - Recursive closed-loop self-improvement: `roomfir optimize --seed <L.wav> <R.wav> --timing-ref --config roomfir.example.toml --dac "Gungnir" --mic "UMIK-1" --inter-resonance-bump 2.5 --crossover-phase --through-player --confirm-playback` (MCP: `optimize_room`)
+4. **Verify DSP & closed-loop acoustics:**
+   - Filter DSP audit: `roomfir verify filters/ir_384000.f64.wav` (MCP: `verify_filter`)
+   - 6-pass closed-loop T1–T9 / C8 / C9 audit: `roomfir verify-acoustic --profile filters --through-player --confirm-playback` (MCP: `verify_acoustic`)
+5. **Generate the complete Markdown Speakers & Room Report with SVG charts:**
+   - Live: `roomfir room-report --profile filters --config roomfir.example.toml --dac "Gungnir" --mic "UMIK-1" --mic-angle 90 --through-player --confirm-playback`
+   - Offline / Simulated: pass `--offline` or `--simulate-seed`
+   - MCP tool: `generate_room_report`
+   - Outputs `speakers_room_report.md`, `speakers_room_report.json`, and 5 vector SVG charts under `charts/`:
+     - `speakers_response.svg` (final L/R corrected vs raw response + target + crossover markers)
+     - `correction_and_dampening.svg` (FIR correction + dampened room modes + inter-resonance lift)
+     - `distortion_h2_h3.svg` (2nd harmonic H2, 3rd harmonic H3, THD & noise floor)
+     - `room_waterfall.svg` (3D isometric 20–500 Hz × 0–350 ms CSD room waterfall)
+     - `crossover_phase_gd.svg` (3-way / 2-way crossover excess group delay before vs after)
+
+## 2. Customizing Reports for Any User Request
+
+Every `generate_room_report` / `roomfir room-report` invocation emits **both** a ready-to-read Markdown report (`speakers_room_report.md`) **and** a complete structured JSON file (`speakers_room_report.json`) containing:
+- `left_topology` / `right_topology` (3-way vs 2-way crossover frequencies & excess GD)
+- `left_resonances` / `right_resonances` (cross-validated across `magnitude_prominence`, `csd_slow_decay`, `excess_group_delay`, and `harmonic_excitation`)
+- `dampened_frequencies` (exact frequencies cut by the FIR filter, cut depth dB, measured acoustic reduction dB, decay improvement dB)
+- `distortion_left` / `distortion_right` (broadband + peak H2, H3, THD)
+- `waterfall_left` / `waterfall_right` (EDT, T20, raw vs corrected CSD decay ridges)
+- `charts` (paths to all 5 SVG plots ready to embed in custom Markdown!)
+
+An AI agent can either deliver `speakers_room_report.md` directly or read `speakers_room_report.json` to synthesize a custom Markdown report (e.g. executive summary, DIY crossover tuning advice, acoustic room-treatment plan, or before/after comparison) while embedding the generated SVG charts.
+
+## 3. Hardware Safety Contract
+
+- Live WASAPI Exclusive playback (`capture_room`, `verify_acoustic`, `optimize_room`, live `generate_room_report`) ALWAYS requires explicit `confirm_playback: true` (`--confirm-playback`).
+- All filter designs enforce strict C3 boost caps (`G_c <= max_boost_db`), C4 non-minimum-phase null guards, C5 pre-ringing limits, and exact `0.0000 dB` ultrasonic unity (C7).
+- Use `simulate_seed: true` or `offline: true` whenever testing without live audio hardware.
+"#;
+    AgentGuideOutput {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        mcp_command: "roomfir mcp".to_string(),
+        markdown_guide: md.to_string(),
+        cli_commands: vec![
+            "devices".into(),
+            "capture".into(),
+            "inspect".into(),
+            "design".into(),
+            "optimize".into(),
+            "verify".into(),
+            "verify-acoustic".into(),
+            "room-report".into(),
+            "config-init".into(),
+            "agent-guide".into(),
+            "mcp".into(),
+        ],
+        mcp_tools: vec![
+            "list_audio_devices".into(),
+            "inspect_measurements".into(),
+            "capture_room".into(),
+            "design_filters".into(),
+            "optimize_room".into(),
+            "verify_filter".into(),
+            "verify_acoustic".into(),
+            "generate_room_report".into(),
+            "default_config".into(),
+            "agent_guide".into(),
+        ],
+    }
 }
 
 pub fn run_config_init(out_path: Option<&Path>, force: bool) -> Result<String, String> {

@@ -7,7 +7,9 @@
 use realfft::RealFftPlanner;
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::argmax_abs;
+use crate::analysis::smoothing::smooth_fractional_octave;
+use crate::analysis::{LogFreqGrid, argmax_abs, mag_to_db};
+use crate::io::HarmonicDistortion;
 use crate::measure::sweep::ExponentialSweep;
 
 /// Summary of harmonic distortion extracted from Farina pre-impulse windows.
@@ -37,6 +39,9 @@ pub struct DeconvolvedSweep {
     /// Recovered loop latency in milliseconds.
     pub lag_ms: f64,
     pub distortion: SweepDistortionMetrics,
+    /// Frequency-resolved fundamental, H2, H3, and noise-floor curves extracted from Farina ESS
+    /// pre-impulse harmonic windows (ready for `analyze_harmonics` and H2/H3 distortion plots).
+    pub harmonic_spectrum: Option<HarmonicDistortion>,
 }
 
 /// Deconvolve a recorded mono microphone capture against the [`ExponentialSweep`] that produced it,
@@ -308,6 +313,19 @@ pub fn deconvolve_sweep(
 
     let broadband_thd_percent = 100.0 * total_harm_ratio.sqrt();
 
+    // Frequency-resolved H1, H2, H3, and noise-floor curves from Farina pre-impulse windows.
+    // Exact Farina ESS frequency mapping: order-k energy at FFT bin `k * f_fund` inside the
+    // pre-impulse window centered at `peak_idx - L * ln(k)` corresponds to fundamental `f_fund`!
+    let harmonic_spectrum = extract_farina_harmonic_spectrum(
+        &full_ir,
+        peak_idx,
+        noise_center,
+        sweep,
+        fs,
+        &mut planner,
+    )
+    .ok();
+
     Ok(DeconvolvedSweep {
         sample_rate_hz: sweep.config.sample_rate_hz,
         ir,
@@ -321,5 +339,120 @@ pub fn deconvolve_sweep(
             capture_peak_abs,
             capture_clipped_samples,
         },
+        harmonic_spectrum,
+    })
+}
+
+fn extract_farina_harmonic_spectrum(
+    full_ir: &[f64],
+    peak_idx: usize,
+    noise_center: usize,
+    sweep: &ExponentialSweep,
+    fs: f64,
+    planner: &mut RealFftPlanner<f64>,
+) -> Result<HarmonicDistortion, String> {
+    let conv_len = full_ir.len();
+    let f_min = (sweep.config.start_hz * 1.4).clamp(25.0, 100.0);
+    let f_max = (sweep.config.end_hz * 0.45).min(10_000.0).max(f_min * 2.0);
+    let grid = LogFreqGrid::new(f_min, f_max, 24.0)?;
+
+    // Use a generous window (up to 40 ms half-width, clamped safely inside H2/H3 separation gaps)
+    // so bass harmonics down to 30-40 Hz have clean spectral resolution without window overlap!
+    let off2 = (sweep.rate_l_s * 2.0_f64.ln() * fs).round() as usize;
+    let off3 = (sweep.rate_l_s * 3.0_f64.ln() * fs).round() as usize;
+    let off4 = (sweep.rate_l_s * 4.0_f64.ln() * fs).round() as usize;
+    if off3 >= peak_idx {
+        return Err("sweep too short to separate H2/H3 pre-impulses".to_string());
+    }
+    let gap_23 = off3.saturating_sub(off2);
+    let gap_34 = off4.saturating_sub(off3);
+    let max_half = ((0.045 * fs).round() as usize)
+        .min((gap_23.min(gap_34) as f64 * 0.35) as usize)
+        .min(peak_idx.saturating_sub(off3))
+        .min(conv_len.saturating_sub(1 + peak_idx));
+    if max_half < 64 {
+        return Err("harmonic separation window too narrow for frequency-resolved spectrum".to_string());
+    }
+
+    let fft_len = ((2 * max_half + 1) * 2).next_power_of_two().clamp(4_096, 32_768);
+    let r2c = planner.plan_fft_forward(fft_len);
+    let mut scratch = r2c.make_scratch_vec();
+    let mut buf = vec![0.0_f64; fft_len];
+    let bin_hz = fs / (fft_len as f64);
+    let max_bin = fft_len / 2;
+
+    let mut fft_window_mag_db = |center: usize| -> Result<Vec<f64>, String> {
+        buf.fill(0.0);
+        let len = 2 * max_half + 1;
+        let denom = (len - 1).max(1) as f64;
+        let mut win_sum = 0.0_f64;
+        for (i, dst) in buf.iter_mut().enumerate().take(len) {
+            let w = 0.5 * (1.0 - (2.0 * std::f64::consts::PI * (i as f64) / denom).cos());
+            *dst = full_ir[center - max_half + i] * w;
+            win_sum += w;
+        }
+        let mut spec = r2c.make_output_vec();
+        r2c.process_with_scratch(&mut buf, &mut spec, &mut scratch)
+            .map_err(|e| format!("harmonic spectrum FFT failed: {e}"))?;
+        let norm = 1.0 / win_sum.max(1e-12);
+        Ok(spec.iter().map(|c| mag_to_db(c.norm() * norm)).collect())
+    };
+
+    let spec_h1 = fft_window_mag_db(peak_idx)?;
+    let spec_h2 = fft_window_mag_db(peak_idx - off2)?;
+    let spec_h3 = fft_window_mag_db(peak_idx - off3)?;
+    let spec_noise = if noise_center >= max_half && noise_center + max_half < conv_len {
+        fft_window_mag_db(noise_center)?
+    } else {
+        spec_h1.iter().map(|&v| v - 80.0).collect()
+    };
+
+    let interp_bin = |spec_db: &[f64], freq_hz: f64| -> f64 {
+        if freq_hz >= fs * 0.47 || freq_hz <= 0.0 {
+            return -140.0;
+        }
+        let bf = (freq_hz / bin_hz).clamp(0.0, max_bin as f64);
+        let i0 = (bf.floor() as usize).min(max_bin);
+        let i1 = (i0 + 1).min(max_bin);
+        let frac = bf - (i0 as f64);
+        spec_db[i0] + frac * (spec_db[i1] - spec_db[i0])
+    };
+
+    let n = grid.len();
+    let mut raw_h1 = Vec::with_capacity(n);
+    let mut raw_h2 = Vec::with_capacity(n);
+    let mut raw_h3 = Vec::with_capacity(n);
+    let mut raw_nf = Vec::with_capacity(n);
+
+    for &f in &grid.freqs_hz {
+        let h1 = interp_bin(&spec_h1, f);
+        let nf = interp_bin(&spec_noise, f);
+        let h2 = if 2.0 * f <= sweep.config.end_hz * 0.95 {
+            interp_bin(&spec_h2, 2.0 * f)
+        } else {
+            -140.0
+        };
+        let h3 = if 3.0 * f <= sweep.config.end_hz * 0.95 {
+            interp_bin(&spec_h3, 3.0 * f)
+        } else {
+            -140.0
+        };
+        raw_h1.push(h1);
+        raw_h2.push(h2);
+        raw_h3.push(h3);
+        raw_nf.push(nf);
+    }
+
+    // 1/6-oct power smoothing produces clean, readable distortion curves without hiding real peaks.
+    let fundamental_spl_db = smooth_fractional_octave(&grid.freqs_hz, &raw_h1, 1.0 / 6.0)?;
+    let h2_sm = smooth_fractional_octave(&grid.freqs_hz, &raw_h2, 1.0 / 6.0)?;
+    let h3_sm = smooth_fractional_octave(&grid.freqs_hz, &raw_h3, 1.0 / 6.0)?;
+    let noise_floor_spl_db = smooth_fractional_octave(&grid.freqs_hz, &raw_nf, 1.0 / 3.0)?;
+
+    Ok(HarmonicDistortion {
+        freqs_hz: grid.freqs_hz,
+        fundamental_spl_db,
+        harmonics_spl_db: vec![h2_sm, h3_sm],
+        noise_floor_spl_db,
     })
 }

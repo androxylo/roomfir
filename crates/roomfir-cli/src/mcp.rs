@@ -3,12 +3,29 @@
 
 //! JSON-RPC 2.0 stdio Model Context Protocol (MCP) server (`roomfir mcp`).
 //!
-//! Allows AI assistants to invoke `roomfir` directly via structured tools:
+//! Exports a complete AI-agent acoustic engineering toolkit backed by `audiophile_player`'s
+//! hardware WASAPI Exclusive (`ap-output-win`), calibrated UMIK capture (`ap-capture`), and
+//! 8fS UPOLS/AudioPipeline (`ap-dsp`) crates:
+//!
+//! **Tools (10):**
+//! - `list_audio_devices`
 //! - `inspect_measurements`
+//! - `capture_room`
 //! - `design_filters`
+//! - `optimize_room`
 //! - `verify_filter`
 //! - `verify_acoustic`
+//! - `generate_room_report`
 //! - `default_config`
+//! - `agent_guide`
+//!
+//! **Prompts (2):**
+//! - `generate_speakers_and_room_report`
+//! - `optimize_asymmetric_speakers`
+//!
+//! **Resources (2):**
+//! - `roomfir://guide/agent-playbook`
+//! - `roomfir://config/default`
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -18,8 +35,9 @@ use roomfir_core::config::{RoomfirConfig, TargetAnchorMode};
 use serde_json::{Value, json};
 
 use crate::commands::{
-    DesignArgs, VerifyAcousticArgs, run_config_init, run_design, run_inspect, run_verify,
-    run_verify_acoustic,
+    CaptureArgs, DesignArgs, OptimizeArgs, RoomReportArgs, VerifyAcousticArgs, run_agent_guide,
+    run_capture, run_config_init, run_design, run_devices, run_inspect, run_optimize,
+    run_room_report, run_verify, run_verify_acoustic,
 };
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -96,17 +114,27 @@ pub fn handle_json_line(line: &str) -> Option<Value> {
             json!({
                 "protocolVersion": DEFAULT_PROTOCOL_VERSION,
                 "capabilities": {
-                    "tools": { "listChanged": false }
+                    "tools": { "listChanged": false },
+                    "prompts": { "listChanged": false },
+                    "resources": { "subscribe": false, "listChanged": false }
                 },
                 "serverInfo": {
                     "name": "roomfir",
                     "version": env!("CARGO_PKG_VERSION")
-                }
+                },
+                "instructions": "Use agent_guide or roomfir://guide/agent-playbook for workflows. Call list_audio_devices first to discover DACs/mics, inspect_measurements or capture_room to characterize speakers (auto-detecting 3-way vs 2-way & dual <100 Hz resonances), design_filters or optimize_room to synthesize 352.8/384 kHz FIRs, and generate_room_report to emit Markdown + 5 SVG plots + structured JSON."
             }),
         )),
         "ping" => Some(json_rpc_ok(req_id, json!({}))),
         "tools/list" => Some(json_rpc_ok(req_id, json!({ "tools": tool_definitions() }))),
         "tools/call" => Some(handle_tools_call(req_id, &params)),
+        "prompts/list" => Some(json_rpc_ok(req_id, json!({ "prompts": prompt_definitions() }))),
+        "prompts/get" => Some(handle_prompts_get(req_id, &params)),
+        "resources/list" => Some(json_rpc_ok(
+            req_id,
+            json!({ "resources": resource_definitions() }),
+        )),
+        "resources/read" => Some(handle_resources_read(req_id, &params)),
         other => Some(json_rpc_error(
             req_id,
             -32601,
@@ -128,11 +156,16 @@ fn handle_tools_call(req_id: Value, params: &Value) -> Value {
     };
 
     let result: Result<(String, bool), String> = match name {
+        "list_audio_devices" => call_list_devices().map(|s| (s, false)),
         "inspect_measurements" => call_inspect(&args).map(|s| (s, false)),
+        "capture_room" => call_capture(&args).map(|s| (s, false)),
         "design_filters" => call_design(&args),
+        "optimize_room" => call_optimize(&args),
         "verify_filter" => call_verify(&args),
         "verify_acoustic" => call_verify_acoustic(&args),
+        "generate_room_report" => call_generate_room_report(&args).map(|s| (s, false)),
         "default_config" => call_default_config().map(|s| (s, false)),
+        "agent_guide" => call_agent_guide().map(|s| (s, false)),
         other => Err(format!("Unknown tool: '{other}'")),
     };
 
@@ -152,6 +185,108 @@ fn handle_tools_call(req_id: Value, params: &Value) -> Value {
             }),
         ),
     }
+}
+
+fn handle_prompts_get(req_id: Value, params: &Value) -> Value {
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        return json_rpc_error(req_id, -32602, "Invalid params: missing prompt 'name'");
+    };
+    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    let mic_angle = args
+        .get("mic_angle_deg")
+        .and_then(Value::as_str)
+        .unwrap_or("90");
+    let profile_dir = args
+        .get("profile_dir")
+        .and_then(Value::as_str)
+        .unwrap_or("filters");
+
+    match name {
+        "generate_speakers_and_room_report" => json_rpc_ok(
+            req_id,
+            json!({
+                "description": "End-to-end AI-driven speakers & room report workflow with embedded SVG curves, multi-method resonances, H2/H3 distortion, and CSD waterfall.",
+                "messages": [{
+                    "role": "user",
+                    "content": {
+                        "type": "text",
+                        "text": format!(
+                            "Run a complete Speakers & Room Acoustic Report for profile '{profile_dir}' with microphone at {mic_angle}° listening position:\n\
+                             1. Call `list_audio_devices` to identify the WASAPI Exclusive DAC and calibrated UMIK microphone.\n\
+                             2. Call `generate_room_report` with `profile_dir`, `mic_angle_deg: {mic_angle}`, `through_player: true`, and `confirm_playback: true` (or `simulate_seed: true` / `offline: true` if no live hardware).\n\
+                             3. Read the returned JSON (`left_topology`, `right_topology`, `left_resonances`, `right_resonances`, `dampened_frequencies`, `distortion_left/right`, `waterfall_left/right`, `charts`) and the generated `speakers_room_report.md`.\n\
+                             4. Summarize or customize the Markdown report for the user, highlighting multi-method room resonances, which frequencies were dampened, final corrected response curves, H2/H3 harmonic distortion, and room waterfall decay."
+                        )
+                    }
+                }]
+            }),
+        ),
+        "optimize_asymmetric_speakers" => json_rpc_ok(
+            req_id,
+            json!({
+                "description": "Recursive closed-loop optimization workflow for asymmetric DIY (e.g. 3-way Left / 2-way Right) speakers with dual <100 Hz resonances.",
+                "messages": [{
+                    "role": "user",
+                    "content": {
+                        "type": "text",
+                        "text": format!(
+                            "Optimize an asymmetric speaker pair with vertical {mic_angle}° listening-position microphone:\n\
+                             1. Call `list_audio_devices` and `capture_room` (18 Hz – 20 kHz, -10 dBFS, mic_angle_deg={mic_angle}) if fresh seed IRs are needed.\n\
+                             2. Call `inspect_measurements` to confirm per-channel 3-way vs 2-way crossover topology, dual <100 Hz resonance pair, and sub-50 Hz mode.\n\
+                             3. Call `optimize_room` with `crossover_phase_linearize: true`, `inter_resonance_bump_db: 2.5`, `max_iterations: 3`, `through_player: true`, and `confirm_playback: true`.\n\
+                             4. Call `generate_room_report` to publish final curves, dampened modes, H2/H3 distortion plots, and CSD waterfall."
+                        )
+                    }
+                }]
+            }),
+        ),
+        other => json_rpc_error(req_id, -32602, &format!("Unknown prompt: '{other}'")),
+    }
+}
+
+fn handle_resources_read(req_id: Value, params: &Value) -> Value {
+    let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+        return json_rpc_error(req_id, -32602, "Invalid params: missing resource 'uri'");
+    };
+    match uri {
+        "roomfir://guide/agent-playbook" => {
+            let guide = run_agent_guide();
+            json_rpc_ok(
+                req_id,
+                json!({
+                    "contents": [{
+                        "uri": uri,
+                        "mimeType": "text/markdown",
+                        "text": guide.markdown_guide
+                    }]
+                }),
+            )
+        }
+        "roomfir://config/default" => match run_config_init(None, false) {
+            Ok(toml_text) => json_rpc_ok(
+                req_id,
+                json!({
+                    "contents": [{
+                        "uri": uri,
+                        "mimeType": "text/plain",
+                        "text": toml_text
+                    }]
+                }),
+            ),
+            Err(e) => json_rpc_error(req_id, -32603, &e),
+        },
+        other => json_rpc_error(req_id, -32602, &format!("Unknown resource URI: '{other}'")),
+    }
+}
+
+fn call_list_devices() -> Result<String, String> {
+    let out = run_devices()?;
+    serde_json::to_string_pretty(&out).map_err(|e| format!("JSON serialize error: {e}"))
+}
+
+fn call_agent_guide() -> Result<String, String> {
+    let out = run_agent_guide();
+    serde_json::to_string_pretty(&out).map_err(|e| format!("JSON serialize error: {e}"))
 }
 
 fn call_inspect(args: &Value) -> Result<String, String> {
@@ -175,18 +310,29 @@ fn call_inspect(args: &Value) -> Result<String, String> {
     serde_json::to_string_pretty(&out).map_err(|e| format!("JSON serialize error: {e}"))
 }
 
+fn call_capture(args: &Value) -> Result<String, String> {
+    let out_dir = require_abs_path(args, "out_dir")?;
+    let out = run_capture(&CaptureArgs {
+        out_dir,
+        config_path: opt_path_strict(args, "config_path")?,
+        dac_filter: opt_str_strict(args, "dac_filter")?.map(str::to_string),
+        mic_filter: opt_str_strict(args, "mic_filter")?.map(str::to_string),
+        cal_direct_path: opt_path_strict(args, "cal_direct_path")?,
+        cal_vertical_path: opt_path_strict(args, "cal_vertical_path")?,
+        mic_angle_deg: opt_f64_strict(args, "mic_angle_deg")?,
+        start_hz: opt_f64_strict(args, "start_hz")?.unwrap_or(20.0),
+        end_hz: opt_f64_strict(args, "end_hz")?.unwrap_or(20_000.0),
+        level_dbfs: opt_f64_strict(args, "level_dbfs")?.unwrap_or(-10.0),
+        duration_s: opt_f64_strict(args, "duration_s")?.unwrap_or(3.5),
+        playback_gain_db: opt_f64_strict(args, "playback_gain_db")?.unwrap_or(-3.0),
+        confirm_playback: opt_bool_strict(args, "confirm_playback")?.unwrap_or(false),
+    })?;
+    serde_json::to_string_pretty(&out).map_err(|e| format!("JSON serialize error: {e}"))
+}
+
 fn call_design(args: &Value) -> Result<(String, bool), String> {
     let inputs = extract_path_list(args, "inputs")?;
-    let out_dir = match args.get("out_dir") {
-        Some(Value::String(s)) if !s.is_empty() => PathBuf::from(s),
-        _ => return Err("missing required non-empty string parameter 'out_dir'".to_string()),
-    };
-    if !out_dir.is_absolute() {
-        return Err(format!(
-            "MCP 'out_dir' must be an absolute path, got '{}'",
-            out_dir.display()
-        ));
-    }
+    let out_dir = require_abs_path(args, "out_dir")?;
 
     let wav_format = match opt_str_strict(args, "format")?.unwrap_or("f64") {
         "f64" | "float64" => WavOutputFormat::Float64,
@@ -203,15 +349,7 @@ fn call_design(args: &Value) -> Result<(String, bool), String> {
             ));
         }
     };
-    let taps = match args.get("taps") {
-        None | Some(Value::Null) => None,
-        Some(v) => {
-            let n = v
-                .as_u64()
-                .ok_or_else(|| "'taps' must be a positive integer".to_string())?;
-            Some(usize::try_from(n).map_err(|_| "'taps' overflow".to_string())?)
-        }
-    };
+    let taps = opt_usize_strict(args, "taps")?;
     let allow_fail = opt_bool_strict(args, "allow_fail")?.unwrap_or(false);
 
     let res = run_design(&DesignArgs {
@@ -242,6 +380,50 @@ fn call_design(args: &Value) -> Result<(String, bool), String> {
     Ok((text, is_error))
 }
 
+fn call_optimize(args: &Value) -> Result<(String, bool), String> {
+    let seed_inputs = extract_path_list(args, "seed_inputs")?;
+    let out_dir = require_abs_path(args, "out_dir")?;
+    let wav_format = match opt_str_strict(args, "format")?.unwrap_or("f64") {
+        "f64" | "float64" => WavOutputFormat::Float64,
+        "f32" | "float32" => WavOutputFormat::Float32,
+        other => return Err(format!("invalid 'format' '{other}' (expected 'f64' or 'f32')")),
+    };
+    let res = run_optimize(&OptimizeArgs {
+        seed_inputs,
+        out_dir,
+        config_path: opt_path_strict(args, "config_path")?,
+        dac_filter: opt_str_strict(args, "dac_filter")?.map(str::to_string),
+        mic_filter: opt_str_strict(args, "mic_filter")?.map(str::to_string),
+        cal_direct_path: opt_path_strict(args, "cal_direct_path")?,
+        cal_vertical_path: opt_path_strict(args, "cal_vertical_path")?,
+        mic_angle_deg: opt_f64_strict(args, "mic_angle_deg")?,
+        corr_min_hz: opt_f64_strict(args, "corr_min_hz")?,
+        max_boost_db: opt_f64_strict(args, "max_boost_db")?,
+        bass_bump_db: opt_f64_strict(args, "bass_bump_db")?,
+        inter_resonance_bump_db: opt_f64_strict(args, "inter_resonance_bump_db")?,
+        crossover_phase_linearize: opt_bool_strict(args, "crossover_phase_linearize")?,
+        crossover_hz_override: opt_f64_strict(args, "crossover_hz_override")?,
+        taps: opt_usize_strict(args, "taps")?,
+        sweep_start_hz: opt_f64_strict(args, "sweep_start_hz")?,
+        sweep_level_dbfs: opt_f64_strict(args, "sweep_level_dbfs")?,
+        sweep_duration_s: opt_f64_strict(args, "sweep_duration_s")?,
+        playback_gain_db: opt_f64_strict(args, "playback_gain_db")?.unwrap_or(-3.0),
+        max_iterations: opt_usize_strict(args, "max_iterations")?.unwrap_or(3),
+        mag_damping: opt_f64_strict(args, "mag_damping")?.unwrap_or(0.55),
+        phase_damping: opt_f64_strict(args, "phase_damping")?.unwrap_or(0.50),
+        simulate_seed: opt_bool_strict(args, "simulate_seed")?.unwrap_or(false),
+        confirm_playback: opt_bool_strict(args, "confirm_playback")?.unwrap_or(false),
+        through_player: opt_bool_strict(args, "through_player")?.unwrap_or(false),
+        timing_ref: opt_bool_strict(args, "timing_ref")?.unwrap_or(false),
+        allow_fail: opt_bool_strict(args, "allow_fail")?.unwrap_or(true),
+        wav_format,
+    })?;
+    let is_error = !res.published;
+    let text = serde_json::to_string_pretty(&res)
+        .map_err(|e| format!("JSON serialize error: {e}"))?;
+    Ok((text, is_error))
+}
+
 fn call_verify(args: &Value) -> Result<(String, bool), String> {
     let wav_path = match args.get("wav_path") {
         Some(Value::String(s)) if !s.is_empty() => PathBuf::from(s),
@@ -258,26 +440,8 @@ fn call_verify(args: &Value) -> Result<(String, bool), String> {
 }
 
 fn call_verify_acoustic(args: &Value) -> Result<(String, bool), String> {
-    let profile_dir = match args.get("profile_dir") {
-        Some(Value::String(s)) if !s.is_empty() => PathBuf::from(s),
-        _ => return Err("missing required non-empty string parameter 'profile_dir'".to_string()),
-    };
-    if !profile_dir.is_absolute() {
-        return Err(format!(
-            "MCP 'profile_dir' must be an absolute path, got '{}'",
-            profile_dir.display()
-        ));
-    }
-    let out_dir = opt_path_strict(args, "out_dir")?;
-    if let Some(ref od) = out_dir
-        && !od.is_absolute()
-    {
-        return Err(format!(
-            "MCP 'out_dir' must be an absolute path, got '{}'",
-            od.display()
-        ));
-    }
-
+    let profile_dir = require_abs_path(args, "profile_dir")?;
+    let out_dir = opt_abs_path(args, "out_dir")?;
     let seed_inputs = match args.get("seed_inputs") {
         None | Some(Value::Null) => Vec::new(),
         Some(_) => extract_path_list(args, "seed_inputs")?,
@@ -308,6 +472,37 @@ fn call_verify_acoustic(args: &Value) -> Result<(String, bool), String> {
     Ok((text, is_error))
 }
 
+fn call_generate_room_report(args: &Value) -> Result<String, String> {
+    let profile_dir = require_abs_path(args, "profile_dir")?;
+    let out_dir = opt_abs_path(args, "out_dir")?;
+    let seed_inputs = match args.get("seed_inputs") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(_) => extract_path_list(args, "seed_inputs")?,
+    };
+    let rep = run_room_report(&RoomReportArgs {
+        profile_dir,
+        seed_inputs,
+        out_dir,
+        title: opt_str_strict(args, "title")?.map(str::to_string),
+        config_path: opt_path_strict(args, "config_path")?,
+        dac_filter: opt_str_strict(args, "dac_filter")?.map(str::to_string),
+        mic_filter: opt_str_strict(args, "mic_filter")?.map(str::to_string),
+        cal_direct_path: opt_path_strict(args, "cal_direct_path")?,
+        cal_vertical_path: opt_path_strict(args, "cal_vertical_path")?,
+        mic_angle_deg: opt_f64_strict(args, "mic_angle_deg")?,
+        sweep_start_hz: opt_f64_strict(args, "sweep_start_hz")?,
+        sweep_level_dbfs: opt_f64_strict(args, "sweep_level_dbfs")?,
+        sweep_duration_s: opt_f64_strict(args, "sweep_duration_s")?,
+        playback_gain_db: opt_f64_strict(args, "playback_gain_db")?.unwrap_or(-3.0),
+        offline: opt_bool_strict(args, "offline")?.unwrap_or(false),
+        simulate_seed: opt_bool_strict(args, "simulate_seed")?.unwrap_or(false),
+        confirm_playback: opt_bool_strict(args, "confirm_playback")?.unwrap_or(false),
+        through_player: opt_bool_strict(args, "through_player")?.unwrap_or(false),
+        timing_ref: opt_bool_strict(args, "timing_ref")?.unwrap_or(false),
+    })?;
+    serde_json::to_string_pretty(&rep).map_err(|e| format!("JSON serialize error: {e}"))
+}
+
 fn call_default_config() -> Result<String, String> {
     let toml_text = run_config_init(None, false)?;
     let cfg = RoomfirConfig::default();
@@ -316,6 +511,33 @@ fn call_default_config() -> Result<String, String> {
         "config": cfg
     });
     serde_json::to_string_pretty(&payload).map_err(|e| format!("JSON serialize error: {e}"))
+}
+
+fn require_abs_path(args: &Value, key: &str) -> Result<PathBuf, String> {
+    let path = match args.get(key) {
+        Some(Value::String(s)) if !s.is_empty() => PathBuf::from(s),
+        _ => return Err(format!("missing required non-empty string parameter '{key}'")),
+    };
+    if !path.is_absolute() {
+        return Err(format!(
+            "MCP '{key}' must be an absolute path, got '{}'",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+fn opt_abs_path(args: &Value, key: &str) -> Result<Option<PathBuf>, String> {
+    let p = opt_path_strict(args, key)?;
+    if let Some(ref od) = p
+        && !od.is_absolute()
+    {
+        return Err(format!(
+            "MCP '{key}' must be an absolute path, got '{}'",
+            od.display()
+        ));
+    }
+    Ok(p)
 }
 
 fn extract_path_list(args: &Value, key: &str) -> Result<Vec<PathBuf>, String> {
@@ -371,6 +593,20 @@ fn opt_f64_strict(args: &Value, key: &str) -> Result<Option<f64>, String> {
     }
 }
 
+fn opt_usize_strict(args: &Value, key: &str) -> Result<Option<usize>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .ok_or_else(|| format!("'{key}' must be a positive integer"))?;
+            Ok(Some(
+                usize::try_from(n).map_err(|_| format!("'{key}' overflow"))?,
+            ))
+        }
+    }
+}
+
 fn json_rpc_ok(id: Value, result: Value) -> Value {
     json!({
         "jsonrpc": "2.0",
@@ -390,109 +626,233 @@ fn json_rpc_error(id: Value, code: i32, message: &str) -> Value {
     })
 }
 
-fn tool_definitions() -> Value {
+fn prompt_definitions() -> Value {
     json!([
         {
+            "name": "generate_speakers_and_room_report",
+            "description": "Guided workflow for an AI agent to measure/inspect a speaker system and generate a Markdown report with 5 SVG plots (final response, dampened room modes, H2/H3 distortion, CSD room waterfall, crossover GD).",
+            "arguments": [
+                { "name": "profile_dir", "description": "Path to ap.room_profile/1 directory (default 'filters').", "required": false },
+                { "name": "mic_angle_deg", "description": "Microphone angle in degrees (default '90').", "required": false }
+            ]
+        },
+        {
+            "name": "optimize_asymmetric_speakers",
+            "description": "Guided recursive self-improving workflow for asymmetric (e.g. 3-way Left / 2-way Right) DIY speakers with dual <100 Hz resonances and inter-resonance valley lift.",
+            "arguments": [
+                { "name": "mic_angle_deg", "description": "Microphone angle in degrees (default '90').", "required": false }
+            ]
+        }
+    ])
+}
+
+fn resource_definitions() -> Value {
+    json!([
+        {
+            "uri": "roomfir://guide/agent-playbook",
+            "name": "RoomFIR AI-Agent Playbook",
+            "description": "Complete command catalog, MCP workflow guide, safety contract, and report customization instructions.",
+            "mimeType": "text/markdown"
+        },
+        {
+            "uri": "roomfir://config/default",
+            "name": "RoomFIR Default TOML Configuration",
+            "description": "Default validated roomfir TOML configuration.",
+            "mimeType": "text/plain"
+        }
+    ])
+}
+
+fn tool_definitions() -> Value {
+    Value::Array(vec![
+        json!({
+            "name": "list_audio_devices",
+            "description": "Enumerate live WASAPI Exclusive DAC render devices (ap-output-win), WASAPI capture microphones (ap-capture), and active audiophile_player configuration.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
             "name": "inspect_measurements",
-            "description": "Inspect REW measurements (.mdat, mono IR .wav, or FR .txt) and report L/R natural LF rolloff, detected bass resonances, CSD decay ridges, perceptually weighted harmonic distortion peaks, guarded non-minimum-phase nulls, and L/R level/delay alignment.",
+            "description": "Inspect REW measurements (.mdat, mono IR .wav, or FR .txt) and report per-channel 3-way vs 2-way speaker topology, dual <100 Hz resonances + sub-50 Hz mode, LF rolloff, CSD decay ridges, harmonic distortion peaks, guarded nulls, and L/R alignment.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "inputs": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "minItems": 1,
-                        "description": "Paths to REW .mdat, mono IR .wav, or FR .txt measurement files."
-                    },
-                    "config_path": { "type": "string", "description": "Optional path to a roomfir TOML config file." },
-                    "cal_path": { "type": "string", "description": "Optional legacy external mic calibration .txt file." },
-                    "cal_direct_path": { "type": "string", "description": "Optional 0-degree (direct on-axis) mic calibration .txt file." },
-                    "cal_vertical_path": { "type": "string", "description": "Optional 90-degree (vertical listening-position) mic calibration .txt file." },
-                    "force_cal": { "type": "boolean", "description": "Force applying external cal even when embedded/unknown calibration is detected." },
-                    "timing_ref": { "type": "boolean", "description": "Mark mono WAV inputs as having a shared acoustic/loopback timing reference." }
+                    "inputs": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    "config_path": { "type": "string" },
+                    "cal_path": { "type": "string" },
+                    "cal_direct_path": { "type": "string" },
+                    "cal_vertical_path": { "type": "string" },
+                    "force_cal": { "type": "boolean" },
+                    "timing_ref": { "type": "boolean" }
                 },
                 "required": ["inputs"]
             }
-        },
-        {
-            "name": "design_filters",
-            "description": "Design paired 352,800 Hz and 384,000 Hz minimum-phase stereo room-correction FIR WAV filters and export a complete ap.room_profile/1 folder (profile.yaml, ir_352800.*.wav, ir_384000.*.wav, curve.csv, peak_expansion.csv, report.md, rew/*.txt).",
+        }),
+        json!({
+            "name": "capture_room",
+            "description": "Capture sample-locked, mic-calibrated L/R room impulse responses + frequency-resolved H2/H3 distortion from live WASAPI Exclusive DAC + UMIK microphone (requires confirm_playback=true).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "inputs": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "minItems": 1,
-                        "description": "Paths to REW .mdat, mono IR .wav, or FR .txt measurement files."
-                    },
+                    "out_dir": { "type": "string", "description": "Absolute output directory for L_umik.wav, R_umik.wav, and capture_report.json." },
+                    "config_path": { "type": "string" },
+                    "dac_filter": { "type": "string" },
+                    "mic_filter": { "type": "string" },
+                    "cal_direct_path": { "type": "string" },
+                    "cal_vertical_path": { "type": "string" },
+                    "mic_angle_deg": { "type": "number", "description": "Mic orientation angle (90.0 = vertical listening position, 0.0 = on-axis)." },
+                    "start_hz": { "type": "number" },
+                    "end_hz": { "type": "number" },
+                    "level_dbfs": { "type": "number" },
+                    "duration_s": { "type": "number" },
+                    "playback_gain_db": { "type": "number" },
+                    "confirm_playback": { "type": "boolean" }
+                },
+                "required": ["out_dir", "confirm_playback"]
+            }
+        }),
+        json!({
+            "name": "design_filters",
+            "description": "Design paired 352,800 Hz and 384,000 Hz stereo room-correction FIR WAV filters (with per-channel 3-way/2-way crossover phase linearization and inter-resonance target lift) and export an ap.room_profile/1 folder.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "inputs": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
                     "out_dir": { "type": "string", "description": "Absolute output directory path for the ap.room_profile/1 bundle." },
-                    "config_path": { "type": "string", "description": "Optional TOML configuration file path." },
-                    "cal_path": { "type": "string", "description": "Optional legacy external mic calibration .txt file." },
-                    "cal_direct_path": { "type": "string", "description": "Optional 0-degree (direct on-axis) mic calibration .txt file." },
-                    "cal_vertical_path": { "type": "string", "description": "Optional 90-degree (vertical listening-position) mic calibration .txt file." },
+                    "config_path": { "type": "string" },
+                    "cal_path": { "type": "string" },
+                    "cal_direct_path": { "type": "string" },
+                    "cal_vertical_path": { "type": "string" },
                     "force_cal": { "type": "boolean" },
                     "timing_ref": { "type": "boolean" },
-                    "format": { "type": "string", "enum": ["f64", "f32"], "description": "Output IEEE float WAV precision (default f64)." },
-                    "taps": { "type": "integer", "description": "Power-of-two tap count at 8fS in [16384, 1048576] (default 524288)." },
-                    "max_boost_db": { "type": "number", "description": "Maximum positive boost cap in dB (C3, default 6.0)." },
-                    "bass_bump_db": { "type": "number", "description": "Psychoacoustic bass bump in dB (default 3.0)." },
-                    "inter_resonance_bump_db": { "type": "number", "description": "Target lift in dB (0..=6) applied strictly in the valley between two < 100 Hz resonances." },
-                    "anchor_mode": { "type": "string", "enum": ["prefer_cuts", "midband"], "description": "Target level anchoring strategy (default prefer_cuts)." },
-                    "override_lr_delay_us": { "type": "number", "description": "Explicit L/R delay override in microseconds (>0 delays Left, <0 delays Right)." },
-                    "allow_fail": { "type": "boolean", "description": "Publish staged files even if C1-C7 criteria fail (default false)." }
+                    "format": { "type": "string", "enum": ["f64", "f32"] },
+                    "taps": { "type": "integer" },
+                    "max_boost_db": { "type": "number" },
+                    "bass_bump_db": { "type": "number" },
+                    "inter_resonance_bump_db": { "type": "number" },
+                    "corr_min_hz": { "type": "number" },
+                    "crossover_phase_linearize": { "type": "boolean" },
+                    "crossover_hz_override": { "type": "number" },
+                    "anchor_mode": { "type": "string", "enum": ["prefer_cuts", "midband"] },
+                    "override_lr_delay_us": { "type": "number" },
+                    "allow_fail": { "type": "boolean" }
                 },
                 "required": ["inputs", "out_dir"]
             }
-        },
-        {
+        }),
+        json!({
+            "name": "optimize_room",
+            "description": "Run the recursive self-improving closed-loop acoustic experiment (iteratively designs, plays sweeps via DAC or simulation, refines magnitude & 3-way/2-way crossover phase, publishes best 352.8k/384k FIRs + experiment_report.md).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "seed_inputs": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    "out_dir": { "type": "string", "description": "Absolute output directory for best published profile." },
+                    "config_path": { "type": "string" },
+                    "dac_filter": { "type": "string" },
+                    "mic_filter": { "type": "string" },
+                    "cal_direct_path": { "type": "string" },
+                    "cal_vertical_path": { "type": "string" },
+                    "mic_angle_deg": { "type": "number" },
+                    "corr_min_hz": { "type": "number" },
+                    "max_boost_db": { "type": "number" },
+                    "bass_bump_db": { "type": "number" },
+                    "inter_resonance_bump_db": { "type": "number" },
+                    "crossover_phase_linearize": { "type": "boolean" },
+                    "crossover_hz_override": { "type": "number" },
+                    "taps": { "type": "integer" },
+                    "sweep_start_hz": { "type": "number" },
+                    "sweep_level_dbfs": { "type": "number" },
+                    "sweep_duration_s": { "type": "number" },
+                    "playback_gain_db": { "type": "number" },
+                    "max_iterations": { "type": "integer" },
+                    "mag_damping": { "type": "number" },
+                    "phase_damping": { "type": "number" },
+                    "simulate_seed": { "type": "boolean" },
+                    "confirm_playback": { "type": "boolean" },
+                    "through_player": { "type": "boolean" },
+                    "timing_ref": { "type": "boolean" },
+                    "allow_fail": { "type": "boolean" },
+                    "format": { "type": "string", "enum": ["f64", "f32"] }
+                },
+                "required": ["seed_inputs", "out_dir"]
+            }
+        }),
+        json!({
             "name": "verify_filter",
             "description": "Verify a stereo FIR WAV filter through audiophile_player's real ap-dsp UPOLS convolver, checking exact G_c parity, L1 norm, active taps, worst 1/3-octave transient peak expansion, and deterministic content hash.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "wav_path": { "type": "string", "description": "Path to the stereo FIR WAV file to verify." }
+                    "wav_path": { "type": "string" }
                 },
                 "required": ["wav_path"]
             }
-        },
-        {
+        }),
+        json!({
             "name": "verify_acoustic",
-            "description": "Run closed-loop acoustic self-verification (T1-T9, real C8, acoustic C5/C6, ETC reflections, and aggregate C9) on an exported ap.room_profile/1 folder using either live WASAPI Exclusive DAC + UMIK-1 capture (requires confirm_playback=true) or offline seed-room simulation (simulate_seed=true), atomically publishing verify_report.{json,md} and REW overlays.",
+            "description": "Run 6-pass closed-loop acoustic self-verification (T1-T9, real C8, acoustic C5/C6, ETC reflections, and C9) on an exported ap.room_profile/1 folder via live WASAPI hardware or simulation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "profile_dir": { "type": "string", "description": "Absolute path to the ap.room_profile/1 directory under test." },
-                    "seed_inputs": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Optional seed REW measurement paths (defaults to profile.yaml input_source)."
-                    },
-                    "config_path": { "type": "string", "description": "Optional TOML config override." },
-                    "out_dir": { "type": "string", "description": "Optional absolute output directory for verify_report.{json,md} (defaults to profile_dir)." },
-                    "dac_filter": { "type": "string", "description": "Optional substring filter for WASAPI Exclusive DAC device." },
-                    "mic_filter": { "type": "string", "description": "Optional substring filter for WASAPI capture microphone (defaults to UMIK-1)." },
-                    "cal_direct_path": { "type": "string", "description": "Optional 0-degree direct mic calibration .txt file." },
-                    "cal_vertical_path": { "type": "string", "description": "Optional 90-degree vertical mic calibration .txt file." },
-                    "mic_angle_deg": { "type": "number", "description": "Microphone angle in degrees (default 90.0)." },
-                    "sweep_level_dbfs": { "type": "number", "description": "ESS playback level in dBFS (default -18.0)." },
-                    "sweep_duration_s": { "type": "number", "description": "ESS duration in seconds (default 3.0)." },
-                    "playback_gain_db": { "type": "number", "description": "Recorded headroom gain in dB <= 0.0 (default -3.0)." },
-                    "simulate_seed": { "type": "boolean", "description": "Run deterministic hardware-free simulation against seed IRs (default false)." },
-                    "confirm_playback": { "type": "boolean", "description": "Required explicit confirmation before seizing live DAC in WASAPI Exclusive mode." },
-                    "through_player": { "type": "boolean", "description": "Route sweeps through audiophile_player's full AudioPipeline (Tier B: upsampler + headroom + UPOLS + quantizer)." },
-                    "timing_ref": { "type": "boolean", "description": "Mark mono WAV seed inputs as having a shared timing reference." }
+                    "profile_dir": { "type": "string" },
+                    "seed_inputs": { "type": "array", "items": { "type": "string" } },
+                    "config_path": { "type": "string" },
+                    "out_dir": { "type": "string" },
+                    "dac_filter": { "type": "string" },
+                    "mic_filter": { "type": "string" },
+                    "cal_direct_path": { "type": "string" },
+                    "cal_vertical_path": { "type": "string" },
+                    "mic_angle_deg": { "type": "number" },
+                    "sweep_start_hz": { "type": "number" },
+                    "sweep_level_dbfs": { "type": "number" },
+                    "sweep_duration_s": { "type": "number" },
+                    "playback_gain_db": { "type": "number" },
+                    "simulate_seed": { "type": "boolean" },
+                    "confirm_playback": { "type": "boolean" },
+                    "through_player": { "type": "boolean" },
+                    "timing_ref": { "type": "boolean" }
                 },
                 "required": ["profile_dir"]
             }
-        },
-        {
-            "name": "default_config",
-            "description": "Return the default validated roomfir configuration in both TOML and JSON formats.",
+        }),
+        json!({
+            "name": "generate_room_report",
+            "description": "Generate a comprehensive AI-ready Markdown Speakers & Room Report (speakers_room_report.md + speakers_room_report.json + 5 vector SVG charts: final speakers response, dampened room resonances, 2nd & 3rd harmonic distortion, 3D room CSD waterfall, and crossover excess group delay). Supports live 90-deg sweeps (confirm_playback=true), hardware-free simulation (simulate_seed=true), or offline profile analysis (offline=true).",
             "inputSchema": {
                 "type": "object",
-                "properties": {}
+                "properties": {
+                    "profile_dir": { "type": "string", "description": "Absolute path to the ap.room_profile/1 directory." },
+                    "seed_inputs": { "type": "array", "items": { "type": "string" } },
+                    "out_dir": { "type": "string", "description": "Optional absolute output directory (defaults to <profile_dir>/room_report)." },
+                    "title": { "type": "string", "description": "Optional custom Markdown report title." },
+                    "config_path": { "type": "string" },
+                    "dac_filter": { "type": "string" },
+                    "mic_filter": { "type": "string" },
+                    "cal_direct_path": { "type": "string" },
+                    "cal_vertical_path": { "type": "string" },
+                    "mic_angle_deg": { "type": "number", "description": "Microphone orientation angle (default 90.0 = vertical listening position)." },
+                    "sweep_start_hz": { "type": "number" },
+                    "sweep_level_dbfs": { "type": "number" },
+                    "sweep_duration_s": { "type": "number" },
+                    "playback_gain_db": { "type": "number" },
+                    "offline": { "type": "boolean" },
+                    "simulate_seed": { "type": "boolean" },
+                    "confirm_playback": { "type": "boolean" },
+                    "through_player": { "type": "boolean" },
+                    "timing_ref": { "type": "boolean" }
+                },
+                "required": ["profile_dir"]
             }
-        }
+        }),
+        json!({
+            "name": "default_config",
+            "description": "Return the default validated roomfir configuration in both TOML and JSON formats.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "agent_guide",
+            "description": "Return the complete AI-agent workflow playbook, CLI/MCP catalog, hardware safety rules, and custom Markdown report authoring guide.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
     ])
 }
