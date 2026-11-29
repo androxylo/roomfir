@@ -276,6 +276,10 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     assert!(md_body.contains("charts/distortion_h2_h3.svg"));
     assert!(md_body.contains("charts/room_waterfall.svg"));
     assert!(md_body.contains("charts/crossover_phase_gd.svg"));
+    assert!(
+        md_body.contains("Midband H2 (100Hz–5kHz)") && md_body.contains("Midband H3 (100Hz–5kHz)"),
+        "expected midband H2/H3 distortion metrics in markdown report"
+    );
     for rel in [
         "charts/speakers_response.svg",
         "charts/correction_and_dampening.svg",
@@ -286,6 +290,21 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
         let svg_text = fs::read_to_string(rep_dir.join(rel)).unwrap();
         assert!(svg_text.starts_with("<svg ") && svg_text.contains("</svg>"));
     }
+    let gd_svg = fs::read_to_string(rep_dir.join("charts/crossover_phase_gd.svg")).unwrap();
+    assert!(
+        gd_svg.contains("0.5 ms") && !gd_svg.contains("-0 ms"),
+        "expected decimal ms ticks without '-0 ms' in crossover_phase_gd.svg"
+    );
+    let wf_svg = fs::read_to_string(rep_dir.join("charts/room_waterfall.svg")).unwrap();
+    assert!(
+        wf_svg.contains("Raw Room (Bypass)") && wf_svg.contains("Corrected Room (Filter Active)"),
+        "expected 2x2 Before-vs-After Raw vs Corrected waterfall panels"
+    );
+    assert!(
+        rrep_json["distortion_left"]["midband_h2_dbc"].is_number()
+            || rrep_json["distortion_left"]["broadband_h2_dbc"].is_number(),
+        "expected distortion summary fields in JSON"
+    );
     assert!(
         !rrep_json["dampened_frequencies"].as_array().unwrap().is_empty(),
         "expected 75 Hz synthetic mode to appear in dampened_frequencies"

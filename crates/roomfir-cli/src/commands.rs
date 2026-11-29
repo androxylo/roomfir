@@ -672,10 +672,14 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
     }
 
     let manifest = load_room_profile_manifest(&args.profile_dir)?;
-    let mut cfg = match args.config_path.as_deref() {
-        Some(p) => RoomfirConfig::load(p)?,
-        None => manifest.config.clone(),
-    };
+    // Preserve the profile's exact design & target settings (e.g. max_boost_db, inter_resonance_bump_db,
+    // crossover_phase_linearize) while merging [calibration] and [verify] from any external --config!
+    let mut cfg = manifest.config.clone();
+    if let Some(p) = args.config_path.as_deref() {
+        let ext = RoomfirConfig::load(p)?;
+        cfg.calibration = ext.calibration;
+        cfg.verify = ext.verify;
+    }
     if let Some(ang) = args.mic_angle_deg {
         cfg.calibration.default_mic_angle_deg = ang;
         cfg.verify.default_mic_angle_deg = ang;
@@ -1460,10 +1464,14 @@ pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> 
     }
 
     let manifest = load_room_profile_manifest(&args.profile_dir)?;
-    let mut cfg = match args.config_path.as_deref() {
-        Some(p) => RoomfirConfig::load(p)?,
-        None => manifest.config.clone(),
-    };
+    // Preserve the profile's exact design & target settings (e.g. max_boost_db, inter_resonance_bump_db,
+    // crossover_phase_linearize) while merging [calibration] and [verify] from any external --config!
+    let mut cfg = manifest.config.clone();
+    if let Some(p) = args.config_path.as_deref() {
+        let ext = RoomfirConfig::load(p)?;
+        cfg.calibration = ext.calibration;
+        cfg.verify = ext.verify;
+    }
     if let Some(ang) = args.mic_angle_deg {
         cfg.calibration.default_mic_angle_deg = ang;
         cfg.verify.default_mic_angle_deg = ang;

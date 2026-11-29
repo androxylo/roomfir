@@ -1,0 +1,897 @@
+{
+  "title": "DIY 3-Way Left / 2-Way Right Speakers & Room Acoustic Report",
+  "dac_name": "Speakers (3- Gungnir 2 Unison 384)",
+  "mic_name": "Microphone (UMIK-1) [WASAPI Exclusive]",
+  "mic_angle_deg": 90.0,
+  "cal_source_name": "7211809_90deg.txt",
+  "playback_tier": "tier_b_full_player_pipeline",
+  "active_profile_hash": "fnv1a128:df7c396cca9de9896efae215cbb36811",
+  "left_topology": {
+    "kind": "three_way",
+    "low_mid_crossover_hz": 180.89533936270513,
+    "mid_high_crossover_hz": 2364.541523232188,
+    "low_mid_excess_gd_ms": 0.660379477446055,
+    "mid_high_excess_gd_ms": 0.1902050104649794
+  },
+  "right_topology": {
+    "kind": "two_way",
+    "crossover_hz": 2381.675965829593,
+    "excess_gd_ms": 0.17468562214474592
+  },
+  "left_lf_rolloff_hz": 41.98965179007395,
+  "right_lf_rolloff_hz": 38.164217039931444,
+  "left_sub100_pair": {
+    "low_res": {
+      "freq_hz": 48.60989439921913,
+      "prominence_db": 8.857127240399613,
+      "decay_excess_db": 0.0,
+      "bandwidth_oct": 0.22,
+      "q_factor": 6.5,
+      "severity_01": 0.8571409050499517
+    },
+    "high_res": {
+      "freq_hz": 76.05712120310089,
+      "prominence_db": 7.121382512321894,
+      "decay_excess_db": 0.0,
+      "bandwidth_oct": 0.22,
+      "q_factor": 6.5,
+      "severity_01": 0.6401728140402367
+    },
+    "valley_hz": 68.25020282090814,
+    "valley_depth_db": 4.1314759031700845
+  },
+  "right_sub100_pair": {
+    "low_res": {
+      "freq_hz": 48.60989439921913,
+      "prominence_db": 16.954167114378166,
+      "decay_excess_db": 0.0,
+      "bandwidth_oct": 0.22,
+      "q_factor": 6.5,
+      "severity_01": 1.0
+    },
+    "high_res": {
+      "freq_hz": 74.96670536441285,
+      "prominence_db": 15.260238799810722,
+      "decay_excess_db": 0.0,
+      "bandwidth_oct": 0.22,
+      "q_factor": 6.5,
+      "severity_01": 1.0
+    },
+    "valley_hz": 60.80401820596517,
+    "valley_depth_db": 12.007861044503976
+  },
+  "left_sub50_resonance": {
+    "freq_hz": 33.393870856179724,
+    "prominence_db": 7.533673489888663,
+    "decay_excess_db": 1.5292265935904545,
+    "bandwidth_oct": 0.22,
+    "q_factor": 6.5,
+    "severity_01": 0.6917091862360829
+  },
+  "right_sub50_resonance": {
+    "freq_hz": 22.77577269513386,
+    "prominence_db": 8.11363042925764,
+    "decay_excess_db": 3.0457611315679927,
+    "bandwidth_oct": 0.22,
+    "q_factor": 6.5,
+    "severity_01": 0.7687799168140043
+  },
+  "left_resonances": [
+    {
+      "freq_hz": 33.393870856179724,
+      "prominence_db": 7.533673489888663,
+      "decay_excess_db": 6.082219650963085,
+      "excess_gd_ms": 18.826690813135,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 6.5,
+      "methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "excess_group_delay"
+      ],
+      "confidence_01": 0.9410707983190669,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -0.0839837619064927,
+      "measured_reduction_db": -3.7348694523394954
+    },
+    {
+      "freq_hz": 48.60989439921913,
+      "prominence_db": 8.857127240399613,
+      "decay_excess_db": 2.7301591801228433,
+      "excess_gd_ms": 4.595375612885833,
+      "harmonic_annoyance_01": 1.0,
+      "q_factor": 6.5,
+      "methods": [
+        "magnitude_prominence",
+        "excess_group_delay",
+        "harmonic_excitation"
+      ],
+      "confidence_01": 0.9168247053210536,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -10.409113465643618,
+      "measured_reduction_db": -10.975608853525202
+    },
+    {
+      "freq_hz": 193.04072492808726,
+      "prominence_db": 7.34936768817396,
+      "decay_excess_db": 11.570439694904062,
+      "excess_gd_ms": 0.7003614600113865,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 11.26799022093303,
+      "methods": [
+        "magnitude_prominence",
+        "csd_slow_decay"
+      ],
+      "confidence_01": 0.7962460930908568,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -8.240629320021792,
+      "measured_reduction_db": -11.30060560171809
+    },
+    {
+      "freq_hz": 144.61714214257861,
+      "prominence_db": 6.480363036312499,
+      "decay_excess_db": 5.428296643320884,
+      "excess_gd_ms": 0.6696812809765917,
+      "harmonic_annoyance_01": 0.30931654233930245,
+      "q_factor": 14.589104598809513,
+      "methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "harmonic_excitation"
+      ],
+      "confidence_01": 0.7524368007537068,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -15.466077773689543,
+      "measured_reduction_db": -14.451256295387381
+    },
+    {
+      "freq_hz": 22.44924096618748,
+      "prominence_db": 6.624845249254562,
+      "decay_excess_db": 2.267079472133849,
+      "excess_gd_ms": 55.249941527643585,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 6.5,
+      "methods": [
+        "magnitude_prominence",
+        "excess_group_delay"
+      ],
+      "confidence_01": 0.6547950230198015,
+      "is_true_room_mode": true,
+      "dampening_applied_db": 0.0039399691451791966,
+      "measured_reduction_db": 8.562151900192347
+    },
+    {
+      "freq_hz": 110.71279055710819,
+      "prominence_db": 3.510290269281607,
+      "decay_excess_db": 3.1561576559890625,
+      "excess_gd_ms": 1.4991142130760815,
+      "harmonic_annoyance_01": 0.35,
+      "q_factor": 3.992167355683086,
+      "methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "excess_group_delay",
+        "harmonic_excitation"
+      ],
+      "confidence_01": 0.6430837865077519,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -10.119853524880428,
+      "measured_reduction_db": -9.625715167238596
+    },
+    {
+      "freq_hz": 27.678197639276718,
+      "prominence_db": 0.0,
+      "decay_excess_db": 11.281034028759453,
+      "excess_gd_ms": 44.87886680129072,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 6.0,
+      "methods": [
+        "csd_slow_decay",
+        "excess_group_delay"
+      ],
+      "confidence_01": 0.5820258507189864,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -0.037421069643584035,
+      "measured_reduction_db": -1.854012903789851
+    },
+    {
+      "freq_hz": 93.77261510554136,
+      "prominence_db": 0.0,
+      "decay_excess_db": 8.41145813499875,
+      "excess_gd_ms": 1.5620311673904612,
+      "harmonic_annoyance_01": 0.35,
+      "q_factor": 6.0,
+      "methods": [
+        "csd_slow_decay",
+        "excess_group_delay",
+        "harmonic_excitation"
+      ],
+      "confidence_01": 0.568862622152111,
+      "is_true_room_mode": true,
+      "dampening_applied_db": 0.06516144876735545,
+      "measured_reduction_db": -0.917477051850355
+    },
+    {
+      "freq_hz": 76.05712120310089,
+      "prominence_db": 7.121382512321894,
+      "decay_excess_db": 0.0,
+      "excess_gd_ms": 1.4331693661568008,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 6.5,
+      "methods": [
+        "magnitude_prominence",
+        "excess_group_delay"
+      ],
+      "confidence_01": 0.5242060642853653,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -5.847869185979044,
+      "measured_reduction_db": -4.256306191153833
+    },
+    {
+      "freq_hz": 354.0382505244354,
+      "prominence_db": 0.0,
+      "decay_excess_db": 10.703298055849103,
+      "excess_gd_ms": 0.17769739091653372,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 6.0,
+      "methods": [
+        "csd_slow_decay"
+      ],
+      "confidence_01": 0.2742461035555976,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -13.820553410543353,
+      "measured_reduction_db": -13.164536445050349
+    }
+  ],
+  "right_resonances": [
+    {
+      "freq_hz": 22.77577269513386,
+      "prominence_db": 8.11363042925764,
+      "decay_excess_db": 9.67108044872185,
+      "excess_gd_ms": 9.240713380820917,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 6.5,
+      "methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "excess_group_delay"
+      ],
+      "confidence_01": 1.0,
+      "is_true_room_mode": true,
+      "dampening_applied_db": 0.0003985361653148652,
+      "measured_reduction_db": 0.04904812039968931
+    },
+    {
+      "freq_hz": 48.60989439921913,
+      "prominence_db": 16.954167114378166,
+      "decay_excess_db": 7.6336728189692415,
+      "excess_gd_ms": 0.7156132137182597,
+      "harmonic_annoyance_01": 0.8784658615424108,
+      "q_factor": 6.5,
+      "methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "harmonic_excitation"
+      ],
+      "confidence_01": 0.9676773159886658,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -10.666696130675534,
+      "measured_reduction_db": -8.912615171968852
+    },
+    {
+      "freq_hz": 89.15093940767255,
+      "prominence_db": 7.134120912514049,
+      "decay_excess_db": 4.39293779620921,
+      "excess_gd_ms": 4.442385802552513,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 14.95024445463294,
+      "methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "excess_group_delay"
+      ],
+      "confidence_01": 0.8808588859683624,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -10.98016080880253,
+      "measured_reduction_db": -9.289274793712949
+    },
+    {
+      "freq_hz": 145.66509756915775,
+      "prominence_db": 12.603282964809406,
+      "decay_excess_db": 6.213708764669221,
+      "excess_gd_ms": 0.7735082226485828,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 9.444158918949958,
+      "methods": [
+        "magnitude_prominence",
+        "csd_slow_decay"
+      ],
+      "confidence_01": 0.7843492774660524,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -19.572305728590887,
+      "measured_reduction_db": -18.29732863216297
+    },
+    {
+      "freq_hz": 28.080786294406973,
+      "prominence_db": 4.21127364753233,
+      "decay_excess_db": 5.338508537958258,
+      "excess_gd_ms": 8.90548250430051,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 6.5,
+      "methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "excess_group_delay"
+      ],
+      "confidence_01": 0.7729700275879112,
+      "is_true_room_mode": true,
+      "dampening_applied_db": 0.00040025581375555314,
+      "measured_reduction_db": -0.8075976014938178
+    },
+    {
+      "freq_hz": 106.01893145278082,
+      "prominence_db": 0.0,
+      "decay_excess_db": 9.974686940640275,
+      "excess_gd_ms": 4.5925964707882825,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 6.0,
+      "methods": [
+        "csd_slow_decay",
+        "excess_group_delay"
+      ],
+      "confidence_01": 0.5493671735160068,
+      "is_true_room_mode": true,
+      "dampening_applied_db": 0.001611393707502354,
+      "measured_reduction_db": 0.4207359911027453
+    },
+    {
+      "freq_hz": 74.96670536441285,
+      "prominence_db": 15.260238799810722,
+      "decay_excess_db": 0.1779084206655277,
+      "excess_gd_ms": 0.7363871607939578,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 6.5,
+      "methods": [
+        "magnitude_prominence"
+      ],
+      "confidence_01": 0.4820622290464116,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -14.850365290399813,
+      "measured_reduction_db": -13.214945238801882
+    },
+    {
+      "freq_hz": 291.3301951383172,
+      "prominence_db": 0.0,
+      "decay_excess_db": 11.135439467134603,
+      "excess_gd_ms": 0.18242301296759145,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 6.0,
+      "methods": [
+        "csd_slow_decay"
+      ],
+      "confidence_01": 0.28522684966464973,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -9.401658798546995,
+      "measured_reduction_db": -9.877910846861333
+    },
+    {
+      "freq_hz": 188.90426025978283,
+      "prominence_db": 0.0,
+      "decay_excess_db": 7.796597582416364,
+      "excess_gd_ms": 0.2508662704377555,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 6.0,
+      "methods": [
+        "csd_slow_decay"
+      ],
+      "confidence_01": 0.20432242470182493,
+      "is_true_room_mode": true,
+      "dampening_applied_db": -11.310977608908667,
+      "measured_reduction_db": -11.838285664725355
+    }
+  ],
+  "dampened_frequencies": [
+    {
+      "channel": "Right",
+      "freq_hz": 145.66509756915775,
+      "fir_cut_db": -19.572305728590887,
+      "measured_reduction_db": -18.29732863216297,
+      "raw_prominence_db": 12.603282964809406,
+      "decay_excess_db": 6.213708764669221,
+      "decay_improvement_db": 2.437827089520674,
+      "detection_methods": [
+        "magnitude_prominence",
+        "csd_slow_decay"
+      ]
+    },
+    {
+      "channel": "Left",
+      "freq_hz": 193.04072492808726,
+      "fir_cut_db": -18.500927516827712,
+      "measured_reduction_db": -17.23038425449326,
+      "raw_prominence_db": 7.34936768817396,
+      "decay_excess_db": 11.570439694904062,
+      "decay_improvement_db": -1.778945063783958,
+      "detection_methods": [
+        "magnitude_prominence",
+        "csd_slow_decay"
+      ]
+    },
+    {
+      "channel": "Left",
+      "freq_hz": 239.72913230027416,
+      "fir_cut_db": -16.422507417323366,
+      "measured_reduction_db": -15.513292617782618,
+      "raw_prominence_db": 16.422507417323366,
+      "decay_excess_db": 0.0,
+      "decay_improvement_db": 0.0,
+      "detection_methods": [
+        "fir_peak_cut"
+      ]
+    },
+    {
+      "channel": "Left",
+      "freq_hz": 144.61714214257861,
+      "fir_cut_db": -15.466077773689543,
+      "measured_reduction_db": -14.451256295387381,
+      "raw_prominence_db": 6.480363036312499,
+      "decay_excess_db": 5.428296643320884,
+      "decay_improvement_db": 0.0,
+      "detection_methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "harmonic_excitation"
+      ]
+    },
+    {
+      "channel": "Right",
+      "freq_hz": 74.96670536441285,
+      "fir_cut_db": -14.850365290399813,
+      "measured_reduction_db": -13.214945238801882,
+      "raw_prominence_db": 15.260238799810722,
+      "decay_excess_db": 0.1779084206655277,
+      "decay_improvement_db": -1.0202475315694741,
+      "detection_methods": [
+        "magnitude_prominence"
+      ]
+    },
+    {
+      "channel": "Left",
+      "freq_hz": 354.0382505244354,
+      "fir_cut_db": -13.820553410543353,
+      "measured_reduction_db": -13.164536445050349,
+      "raw_prominence_db": 0.0,
+      "decay_excess_db": 10.703298055849103,
+      "decay_improvement_db": 0.5394764370517233,
+      "detection_methods": [
+        "csd_slow_decay"
+      ]
+    },
+    {
+      "channel": "Right",
+      "freq_hz": 188.90426025978283,
+      "fir_cut_db": -11.310977608908667,
+      "measured_reduction_db": -11.838285664725355,
+      "raw_prominence_db": 0.0,
+      "decay_excess_db": 7.796597582416364,
+      "decay_improvement_db": 4.113624954084639,
+      "detection_methods": [
+        "csd_slow_decay"
+      ]
+    },
+    {
+      "channel": "Right",
+      "freq_hz": 89.15093940767255,
+      "fir_cut_db": -10.98016080880253,
+      "measured_reduction_db": -9.289274793712949,
+      "raw_prominence_db": 7.134120912514049,
+      "decay_excess_db": 4.39293779620921,
+      "decay_improvement_db": 3.6273816851495795,
+      "detection_methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "excess_group_delay"
+      ]
+    },
+    {
+      "channel": "Right",
+      "freq_hz": 48.60989439921913,
+      "fir_cut_db": -10.666696130675534,
+      "measured_reduction_db": -8.912615171968852,
+      "raw_prominence_db": 16.954167114378166,
+      "decay_excess_db": 7.6336728189692415,
+      "decay_improvement_db": 0.0,
+      "detection_methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "harmonic_excitation"
+      ]
+    },
+    {
+      "channel": "Left",
+      "freq_hz": 48.60989439921913,
+      "fir_cut_db": -10.409113465643618,
+      "measured_reduction_db": -10.975608853525202,
+      "raw_prominence_db": 8.857127240399613,
+      "decay_excess_db": 2.7301591801228433,
+      "decay_improvement_db": -8.630733120546104,
+      "detection_methods": [
+        "magnitude_prominence",
+        "excess_group_delay",
+        "harmonic_excitation"
+      ]
+    },
+    {
+      "channel": "Left",
+      "freq_hz": 582.6603902766378,
+      "fir_cut_db": -10.197573239265601,
+      "measured_reduction_db": -9.258877798305548,
+      "raw_prominence_db": 10.197573239265601,
+      "decay_excess_db": 2.6455206968238603,
+      "decay_improvement_db": -0.5041011426672881,
+      "detection_methods": [
+        "fir_peak_cut"
+      ]
+    },
+    {
+      "channel": "Left",
+      "freq_hz": 110.71279055710819,
+      "fir_cut_db": -10.119853524880428,
+      "measured_reduction_db": -9.625715167238596,
+      "raw_prominence_db": 3.510290269281607,
+      "decay_excess_db": 3.1561576559890625,
+      "decay_improvement_db": 0.0,
+      "detection_methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "excess_group_delay",
+        "harmonic_excitation"
+      ]
+    },
+    {
+      "channel": "Right",
+      "freq_hz": 291.3301951383172,
+      "fir_cut_db": -9.401658798546995,
+      "measured_reduction_db": -9.877910846861333,
+      "raw_prominence_db": 0.0,
+      "decay_excess_db": 11.135439467134603,
+      "decay_improvement_db": 2.6218772431213626,
+      "detection_methods": [
+        "csd_slow_decay"
+      ]
+    },
+    {
+      "channel": "Right",
+      "freq_hz": 336.5891266333808,
+      "fir_cut_db": -7.187428904988496,
+      "measured_reduction_db": -6.61872512451319,
+      "raw_prominence_db": 7.187428904988496,
+      "decay_excess_db": 0.0,
+      "decay_improvement_db": -1.216412940729402,
+      "detection_methods": [
+        "fir_peak_cut"
+      ]
+    },
+    {
+      "channel": "Left",
+      "freq_hz": 766.6077439855552,
+      "fir_cut_db": -5.950423244443444,
+      "measured_reduction_db": -5.419073728759599,
+      "raw_prominence_db": 5.950423244443444,
+      "decay_excess_db": 2.616787676758854,
+      "decay_improvement_db": 0.6888460554969988,
+      "detection_methods": [
+        "fir_peak_cut"
+      ]
+    },
+    {
+      "channel": "Left",
+      "freq_hz": 76.05712120310089,
+      "fir_cut_db": -5.847869185979044,
+      "measured_reduction_db": -4.256306191153833,
+      "raw_prominence_db": 7.121382512321894,
+      "decay_excess_db": 0.0,
+      "decay_improvement_db": 0.0,
+      "detection_methods": [
+        "magnitude_prominence",
+        "excess_group_delay"
+      ]
+    },
+    {
+      "channel": "Left",
+      "freq_hz": 958.916529201108,
+      "fir_cut_db": -5.6322980708452235,
+      "measured_reduction_db": -5.1725300311454205,
+      "raw_prominence_db": 5.6322980708452235,
+      "decay_excess_db": 0.0,
+      "decay_improvement_db": 0.0,
+      "detection_methods": [
+        "fir_peak_cut"
+      ]
+    }
+  ],
+  "distortion_left": {
+    "broadband_thd_percent": 0.2422772615156794,
+    "broadband_h2_percent": 0.1089008873884073,
+    "broadband_h3_percent": 0.14164769917891007,
+    "midband_h2_dbc": -45.82354141224326,
+    "midband_h2_percent": 0.5114732550686792,
+    "midband_h3_dbc": -45.84182477796318,
+    "midband_h3_percent": 0.5103977616306479,
+    "peak_h2_hz": 41.66927761416524,
+    "peak_h2_dbc": -29.093236756519488,
+    "peak_h2_percent": 3.5102509226695657,
+    "peak_h3_hz": 58.9292575362421,
+    "peak_h3_dbc": -24.07716062774955,
+    "peak_h3_percent": 6.253770918915354,
+    "worst_thd_hz": 58.9292575362421,
+    "worst_thd_percent": 6.893322401705866
+  },
+  "distortion_right": {
+    "broadband_thd_percent": 0.27816137694347404,
+    "broadband_h2_percent": 0.13729439682590833,
+    "broadband_h3_percent": 0.10994471807666778,
+    "midband_h2_dbc": -46.675399307843705,
+    "midband_h2_percent": 0.46369246066261866,
+    "midband_h3_dbc": -46.331037102722064,
+    "midband_h3_percent": 0.48244537222658507,
+    "peak_h2_hz": 40.48303416695845,
+    "peak_h2_dbc": -23.50686055377119,
+    "peak_h2_percent": 6.678162342526909,
+    "peak_h3_hz": 58.9292575362421,
+    "peak_h3_dbc": -32.29575492424017,
+    "peak_h3_percent": 2.427796347934346,
+    "worst_thd_hz": 40.48303416695845,
+    "worst_thd_percent": 6.995857551135011
+  },
+  "waterfall_left": {
+    "edt_ms": 351.88632402320974,
+    "t20_ms": 292.9779610301608,
+    "top_raw_decay_ridges_hz": [
+      515.4,
+      167.1,
+      27.7,
+      354.0,
+      93.8
+    ],
+    "top_corrected_decay_ridges_hz": [
+      26.3,
+      167.1,
+      515.4,
+      95.1,
+      50.4
+    ]
+  },
+  "waterfall_right": {
+    "edt_ms": 311.4060470572069,
+    "t20_ms": 318.075842804602,
+    "top_raw_decay_ridges_hz": [
+      291.3,
+      106.0,
+      511.6,
+      188.9,
+      54.2
+    ],
+    "top_corrected_decay_ridges_hz": [
+      108.3,
+      289.2,
+      515.4,
+      28.9,
+      61.2
+    ]
+  },
+  "lr_balance_1_3_oct_db": 0.5198289878581406,
+  "lr_arrival_delay_us": 1.8415219633994075,
+  "t3_delta_rms_db": 0.9715905136411118,
+  "t4_prering_db": -25.459208966946107,
+  "max_boost_db": 4.901255145574973,
+  "c8_passed": false,
+  "c9_passed": false,
+  "verification_checks": [
+    {
+      "id": "T1",
+      "passed": true,
+      "summary": "bypass vs seed REW max err (40-10k Hz) = 1.14 dB (<=2.00 dB)"
+    },
+    {
+      "id": "T2/C8",
+      "passed": false,
+      "summary": "acoustic active vs target: above 250 Hz = 1.49 dB (<=1.00), below = 2.11 dB (<=2.00), 1/24-oct = 4.87 dB [68 guarded bins]"
+    },
+    {
+      "id": "T3",
+      "passed": true,
+      "summary": "realized delta (active-bypass) vs predicted FIR RMS = 0.97 dB (<=1.50 dB)"
+    },
+    {
+      "id": "T4/C5",
+      "passed": true,
+      "summary": "acoustic pre-ringing = -25.5 dB (<=-20.0 dB), median excess GD = 0.42 ms"
+    },
+    {
+      "id": "T5",
+      "passed": true,
+      "summary": "ETC reflections (report-only): L=6 (first=5.2ms/-17.2dB), R=10 (first=1.2ms/-19.5dB), T20=293/318 ms"
+    },
+    {
+      "id": "T6/C6",
+      "passed": false,
+      "summary": "acoustic L/R 1/3-oct diff = 0.52 dB (<=0.50), arrival delay diff = 1.8 us (<=150.0 us)"
+    },
+    {
+      "id": "T7",
+      "passed": true,
+      "summary": "stereo sum vs L+R power sum worst comb dip = 5.32 dB at 3977 Hz"
+    },
+    {
+      "id": "T8",
+      "passed": true,
+      "summary": "broadband THD = 0.28% (<=5.00%), H2=0.14%, H3=0.14%, capture_overs=0"
+    },
+    {
+      "id": "T9",
+      "passed": true,
+      "summary": "playback gain = -7.90 dB, peak = -13.17 dBFS, playback_overs = 0, capture_overs = 0"
+    },
+    {
+      "id": "C9",
+      "passed": false,
+      "summary": "aggregate closed-loop verification FAIL (active_profile_hash=fnv1a128:df7c396cca9de9896efae215cbb36811)"
+    }
+  ],
+  "experiment_summary": {
+    "opt_config": {
+      "max_iterations": 3,
+      "mag_damping": 0.55,
+      "phase_damping": 0.5,
+      "max_residual_trim_db": 3.0,
+      "min_score_improvement": 0.02
+    },
+    "left_topology": {
+      "kind": "three_way",
+      "low_mid_crossover_hz": 180.89533936270513,
+      "mid_high_crossover_hz": 2364.541523232188,
+      "low_mid_excess_gd_ms": 0.660379477446055,
+      "mid_high_excess_gd_ms": 0.1902050104649794
+    },
+    "right_topology": {
+      "kind": "two_way",
+      "crossover_hz": 2381.675965829593,
+      "excess_gd_ms": 0.17468562214474592
+    },
+    "left_sub100_pair": {
+      "low_res": {
+        "freq_hz": 48.60989439921913,
+        "prominence_db": 8.857127240399613,
+        "decay_excess_db": 0.0,
+        "bandwidth_oct": 0.22,
+        "q_factor": 6.5,
+        "severity_01": 0.8571409050499517
+      },
+      "high_res": {
+        "freq_hz": 76.05712120310089,
+        "prominence_db": 7.121382512321894,
+        "decay_excess_db": 0.0,
+        "bandwidth_oct": 0.22,
+        "q_factor": 6.5,
+        "severity_01": 0.6401728140402367
+      },
+      "valley_hz": 68.25020282090814,
+      "valley_depth_db": 4.1314759031700845
+    },
+    "right_sub100_pair": {
+      "low_res": {
+        "freq_hz": 48.60989439921913,
+        "prominence_db": 16.954167114378166,
+        "decay_excess_db": 0.0,
+        "bandwidth_oct": 0.22,
+        "q_factor": 6.5,
+        "severity_01": 1.0
+      },
+      "high_res": {
+        "freq_hz": 74.96670536441285,
+        "prominence_db": 15.260238799810722,
+        "decay_excess_db": 0.0,
+        "bandwidth_oct": 0.22,
+        "q_factor": 6.5,
+        "severity_01": 1.0
+      },
+      "valley_hz": 60.80401820596517,
+      "valley_depth_db": 12.007861044503976
+    },
+    "left_sub50_resonance": {
+      "freq_hz": 33.393870856179724,
+      "prominence_db": 7.533673489888663,
+      "decay_excess_db": 1.5292265935904543,
+      "bandwidth_oct": 0.22,
+      "q_factor": 6.5,
+      "severity_01": 0.6917091862360829
+    },
+    "right_sub50_resonance": {
+      "freq_hz": 22.77577269513386,
+      "prominence_db": 8.11363042925764,
+      "decay_excess_db": 3.0457611315679927,
+      "bandwidth_oct": 0.22,
+      "q_factor": 6.5,
+      "severity_01": 0.7687799168140043
+    },
+    "best_iteration": 2,
+    "iterations": [
+      {
+        "iteration": 0,
+        "score": 2.853908199806402,
+        "mag_rms_err_l_db": 0.6762328516708331,
+        "mag_rms_err_r_db": 0.7312287114551232,
+        "inter_res_err_l_db": 1.0579252811857438,
+        "inter_res_err_r_db": 1.9202191487985592,
+        "lr_match_rms_db": 1.16422792941625,
+        "xo_excess_gd_l_ms": 0.23811065453511637,
+        "xo_excess_gd_r_ms": 0.02392127601179901,
+        "t2_above_schroeder_max_err_db": 2.409857016102592,
+        "t2_below_schroeder_max_err_db": 4.199928545183965,
+        "t3_delta_rms_db": 1.1158083883274494,
+        "t4_prering_db": -25.23047842424985,
+        "t6_lr_delay_diff_us": 29.856606420689687,
+        "t8_max_thd_percent": 0.25051226263272275,
+        "t9_clipped": 0,
+        "max_boost_db": 4.65245394915263,
+        "c8_passed": false,
+        "c9_passed": false,
+        "improved": true
+      },
+      {
+        "iteration": 1,
+        "score": 2.069701171136036,
+        "mag_rms_err_l_db": 0.598979353802393,
+        "mag_rms_err_r_db": 0.483689367144686,
+        "inter_res_err_l_db": 1.1732583929754856,
+        "inter_res_err_r_db": 0.8928875844826817,
+        "lr_match_rms_db": 0.9032179633199218,
+        "xo_excess_gd_l_ms": 0.15544357903487444,
+        "xo_excess_gd_r_ms": 0.015751213824943395,
+        "t2_above_schroeder_max_err_db": 1.629935369587109,
+        "t2_below_schroeder_max_err_db": 2.36856836509844,
+        "t3_delta_rms_db": 1.1395401656586686,
+        "t4_prering_db": -25.653675749482865,
+        "t6_lr_delay_diff_us": 20.957271558132152,
+        "t8_max_thd_percent": 0.3696893268294193,
+        "t9_clipped": 0,
+        "max_boost_db": 4.652992988164687,
+        "c8_passed": false,
+        "c9_passed": false,
+        "improved": true
+      },
+      {
+        "iteration": 2,
+        "score": 2.030589793186008,
+        "mag_rms_err_l_db": 0.4373994159967942,
+        "mag_rms_err_r_db": 0.4875622055860622,
+        "inter_res_err_l_db": 0.7107123550467119,
+        "inter_res_err_r_db": 1.3183855821055062,
+        "lr_match_rms_db": 0.8886563987380148,
+        "xo_excess_gd_l_ms": 0.19954927728104463,
+        "xo_excess_gd_r_ms": 0.01274154715668183,
+        "t2_above_schroeder_max_err_db": 1.277928896663333,
+        "t2_below_schroeder_max_err_db": 2.18378623335002,
+        "t3_delta_rms_db": 1.0970412086262202,
+        "t4_prering_db": -26.02919618602076,
+        "t6_lr_delay_diff_us": 12.093592761951848,
+        "t8_max_thd_percent": 0.3291719766838454,
+        "t9_clipped": 0,
+        "max_boost_db": 4.903559894620902,
+        "c8_passed": false,
+        "c9_passed": false,
+        "improved": true
+      }
+    ]
+  },
+  "charts": {
+    "speakers_response_svg": "charts/speakers_response.svg",
+    "correction_dampening_svg": "charts/correction_and_dampening.svg",
+    "distortion_h2_h3_svg": "charts/distortion_h2_h3.svg",
+    "room_waterfall_svg": "charts/room_waterfall.svg",
+    "crossover_phase_gd_svg": "charts/crossover_phase_gd.svg"
+  },
+  "markdown_path": "\\\\?\\C:\\Users\\andro\\work\\roomfir\\samples\\room_report\\speakers_room_report.md",
+  "json_path": "\\\\?\\C:\\Users\\andro\\work\\roomfir\\samples\\room_report\\speakers_room_report.json"
+}

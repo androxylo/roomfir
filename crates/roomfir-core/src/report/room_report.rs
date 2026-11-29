@@ -52,6 +52,12 @@ pub struct ChannelDistortionSummary {
     pub broadband_thd_percent: Option<f64>,
     pub broadband_h2_percent: Option<f64>,
     pub broadband_h3_percent: Option<f64>,
+    /// Median 2nd harmonic distortion across `100 Hz – 5 kHz` passband (dBc / %).
+    pub midband_h2_dbc: Option<f64>,
+    pub midband_h2_percent: Option<f64>,
+    /// Median 3rd harmonic distortion across `100 Hz – 5 kHz` passband (dBc / %).
+    pub midband_h3_dbc: Option<f64>,
+    pub midband_h3_percent: Option<f64>,
     pub peak_h2_hz: Option<f64>,
     pub peak_h2_dbc: Option<f64>,
     pub peak_h2_percent: Option<f64>,
@@ -290,16 +296,22 @@ pub fn generate_room_report(
     // 5. Compute CSD Waterfalls (20-500 Hz, 0..350 ms) for Left & Right (using FilterActive if live,
     //    or Bypass/seed when offline — plus if live, render Left Active vs Right Active or Bypass vs Active).
     let wf_times = [0.0, 25.0, 50.0, 75.0, 100.0, 130.0, 165.0, 200.0, 240.0, 280.0, 320.0, 350.0];
+    let wf_l_raw = input
+        .session
+        .and_then(|s| compute_wf_for_meas(&s.left_bypass.measurement, &wf_times));
+    let wf_r_raw = input
+        .session
+        .and_then(|s| compute_wf_for_meas(&s.right_bypass.measurement, &wf_times));
     let wf_l = input
         .session
         .and_then(|s| compute_wf_for_meas(&s.left_active.measurement, &wf_times))
-        .or_else(|| input.session.and_then(|s| compute_wf_for_meas(&s.left_bypass.measurement, &wf_times)))
+        .or_else(|| wf_l_raw.clone())
         .or_else(|| input.seed_left.and_then(|m| compute_wf_for_meas(m, &wf_times)))
         .unwrap_or_else(|| flat_fallback_waterfall(&wf_times));
     let wf_r = input
         .session
         .and_then(|s| compute_wf_for_meas(&s.right_active.measurement, &wf_times))
-        .or_else(|| input.session.and_then(|s| compute_wf_for_meas(&s.right_bypass.measurement, &wf_times)))
+        .or_else(|| wf_r_raw.clone())
         .or_else(|| input.seed_right.and_then(|m| compute_wf_for_meas(m, &wf_times)))
         .unwrap_or_else(|| flat_fallback_waterfall(&wf_times));
 
@@ -342,7 +354,7 @@ pub fn generate_room_report(
 
     let damp_markers: Vec<(f64, f64, String)> = dampened_frequencies
         .iter()
-        .take(7)
+        .take(14)
         .map(|d| {
             (
                 d.freq_hz,
@@ -368,23 +380,25 @@ pub fn generate_room_report(
     );
 
     let wf_l_title = if input.session.is_some() {
-        "Left Speaker (Corrected Room CSD Waterfall)"
+        "Left Speaker — Corrected Room (Filter Active)"
     } else {
         "Left Speaker (Room CSD Waterfall)"
     };
     let wf_r_title = if input.session.is_some() {
-        "Right Speaker (Corrected Room CSD Waterfall)"
+        "Right Speaker — Corrected Room (Filter Active)"
     } else {
         "Right Speaker (Room CSD Waterfall)"
     };
     let svg_wf = render_csd_waterfall_svg(
         &wf_l,
         &wf_r,
+        wf_l_raw.as_ref(),
+        wf_r_raw.as_ref(),
         wf_l_title,
         wf_r_title,
         &left_resonances,
         &right_resonances,
-        "Back = 0 ms direct arrival (blue), Front = 350 ms late decay (red/orange); top badges mark detected room modes",
+        "Left column = Raw Room (Bypass), Right column = Corrected Room (Filter Active); Back = 0 ms (blue), Front = 350 ms (red)",
     );
 
     let zeros = vec![0.0_f64; freqs.len()];
@@ -680,11 +694,15 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
     );
     let _ = writeln!(
         md,
-        "| Channel | Broadband THD | Broadband H2 | Broadband H3 | Peak H2 (Freq / Level) | Peak H3 (Freq / Level) |"
+        "| Channel | Broadband THD | Midband H2 (100Hz–5kHz) | Midband H3 (100Hz–5kHz) | Peak H2 (Freq / Level) | Peak H3 (Freq / Level) |"
     );
     let _ = writeln!(md, "|---|---:|---:|---:|---:|---:|");
     for (name, ds) in [("Left", &r.distortion_left), ("Right", &r.distortion_right)] {
         let fmt_opt_pct = |o: Option<f64>| o.map(|v| format!("{v:.2}%")).unwrap_or_else(|| "—".to_string());
+        let fmt_mid = |dbc: Option<f64>, pct: Option<f64>| match (dbc, pct) {
+            (Some(d), Some(p)) => format!("{d:.1} dBc ({p:.2}%)"),
+            _ => "—".to_string(),
+        };
         let fmt_peak = |f: Option<f64>, dbc: Option<f64>, pct: Option<f64>| match (f, dbc, pct) {
             (Some(hz), Some(d), Some(p)) => format!("{hz:.0} Hz ({d:.1} dBc / {p:.2}%)"),
             _ => "—".to_string(),
@@ -693,8 +711,8 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
             md,
             "| {name} | {} | {} | {} | {} | {} |",
             fmt_opt_pct(ds.broadband_thd_percent),
-            fmt_opt_pct(ds.broadband_h2_percent),
-            fmt_opt_pct(ds.broadband_h3_percent),
+            fmt_mid(ds.midband_h2_dbc, ds.midband_h2_percent),
+            fmt_mid(ds.midband_h3_dbc, ds.midband_h3_percent),
             fmt_peak(ds.peak_h2_hz, ds.peak_h2_dbc, ds.peak_h2_percent),
             fmt_peak(ds.peak_h3_hz, ds.peak_h3_dbc, ds.peak_h3_percent),
         );
@@ -727,9 +745,45 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
         r.charts.crossover_phase_gd_svg
     );
 
-    // 7. Closed-Loop Acoustic Verification Scorecard (if live/simulated session present)
+    // 7. Recursive Self-Improving Optimization Convergence (when experiment_log.json is present)
+    if let Some(ref exp) = r.experiment_summary {
+        let _ = writeln!(
+            md,
+            "## 7. Recursive Self-Improving Optimization Convergence (Selected: Iteration {})\n",
+            exp.best_iteration
+        );
+        let _ = writeln!(
+            md,
+            "| Iter | Score | Mag RMS L/R (dB) | Inter-Res Err L/R (dB) | L/R Match (dB) | XO GD L/R (ms) | T3 Delta (dB) | T4 Pre-Ring (dB) | `G_c` (dB) |"
+        );
+        let _ = writeln!(md, "|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+        for it in &exp.iterations {
+            let best_tag = if it.iteration == exp.best_iteration { " (BEST)" } else { "" };
+            let _ = writeln!(
+                md,
+                "| {}{} | {:.3} | {:.2} / {:.2} | {:.2} / {:.2} | {:.2} | {:.3} / {:.3} | {:.2} | {:.1} | {:.2} |",
+                it.iteration,
+                best_tag,
+                it.score,
+                it.mag_rms_err_l_db,
+                it.mag_rms_err_r_db,
+                it.inter_res_err_l_db.unwrap_or(0.0),
+                it.inter_res_err_r_db.unwrap_or(0.0),
+                it.lr_match_rms_db,
+                it.xo_excess_gd_l_ms,
+                it.xo_excess_gd_r_ms,
+                it.t3_delta_rms_db,
+                it.t4_prering_db,
+                it.max_boost_db
+            );
+        }
+        let _ = writeln!(md);
+    }
+
+    // 8. Closed-Loop Acoustic Verification Scorecard (if live/simulated session present)
     if !r.verification_checks.is_empty() {
-        let _ = writeln!(md, "## 7. Closed-Loop Acoustic Verification Scorecard\n");
+        let sec = if r.experiment_summary.is_some() { 8 } else { 7 };
+        let _ = writeln!(md, "## {sec}. Closed-Loop Acoustic Verification Scorecard\n");
         let _ = writeln!(md, "| Check | Status | Summary |");
         let _ = writeln!(md, "|---|:---:|---|");
         for c in &r.verification_checks {
@@ -830,6 +884,8 @@ fn summarize_distortion(
     let mut peak_h2: Option<(f64, f64)> = None;
     let mut peak_h3: Option<(f64, f64)> = None;
     let mut worst_thd: Option<(f64, f64)> = None;
+    let mut mid_h2_vals: Vec<f64> = Vec::new();
+    let mut mid_h3_vals: Vec<f64> = Vec::new();
 
     if let Some(d) = spec {
         for (i, &f) in d.freqs_hz.iter().enumerate() {
@@ -843,15 +899,23 @@ fn summarize_distortion(
             }
             if let Some(h2) = d.harmonic_dbc(2, i)
                 && h2 > -90.0
-                && peak_h2.is_none_or(|(_, v)| h2 > v)
             {
-                peak_h2 = Some((f, h2));
+                if (100.0..=5_000.0).contains(&f) {
+                    mid_h2_vals.push(h2);
+                }
+                if peak_h2.is_none_or(|(_, v)| h2 > v) {
+                    peak_h2 = Some((f, h2));
+                }
             }
             if let Some(h3) = d.harmonic_dbc(3, i)
                 && h3 > -90.0
-                && peak_h3.is_none_or(|(_, v)| h3 > v)
             {
-                peak_h3 = Some((f, h3));
+                if (100.0..=5_000.0).contains(&f) {
+                    mid_h3_vals.push(h3);
+                }
+                if peak_h3.is_none_or(|(_, v)| h3 > v) {
+                    peak_h3 = Some((f, h3));
+                }
             }
             if let Some(tp) = d.thd_percent(i)
                 && tp.is_finite()
@@ -861,11 +925,19 @@ fn summarize_distortion(
             }
         }
     }
+    mid_h2_vals.sort_by(f64::total_cmp);
+    mid_h3_vals.sort_by(f64::total_cmp);
+    let midband_h2_dbc = mid_h2_vals.get(mid_h2_vals.len() / 2).copied();
+    let midband_h3_dbc = mid_h3_vals.get(mid_h3_vals.len() / 2).copied();
 
     ChannelDistortionSummary {
         broadband_thd_percent: bb_thd,
         broadband_h2_percent: bb_h2,
         broadband_h3_percent: bb_h3,
+        midband_h2_dbc,
+        midband_h2_percent: midband_h2_dbc.map(|d| 100.0 * 10.0_f64.powf(d / 20.0)),
+        midband_h3_dbc,
+        midband_h3_percent: midband_h3_dbc.map(|d| 100.0 * 10.0_f64.powf(d / 20.0)),
         peak_h2_hz: peak_h2.map(|(f, _)| f),
         peak_h2_dbc: peak_h2.map(|(_, d)| d),
         peak_h2_percent: peak_h2.map(|(_, d)| 100.0 * 10.0_f64.powf(d / 20.0)),

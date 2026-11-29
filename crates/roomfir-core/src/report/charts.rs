@@ -113,10 +113,12 @@ fn draw_y_grid(
     w: f64,
     h: f64,
 ) {
+    let fractional = (step - step.round()).abs() > 1e-6;
     let mut v = (y_min / step).ceil() * step;
     while v <= y_max + 1e-6 {
-        let y = lin_y(v, y_min, y_max, y0, h);
-        let zero_line = v.abs() < 1e-6;
+        let v_clean = if v.abs() < 1e-6 { 0.0 } else { v };
+        let y = lin_y(v_clean, y_min, y_max, y0, h);
+        let zero_line = v_clean.abs() < 1e-6;
         let stroke = if zero_line { AXIS } else { GRID };
         let sw = if zero_line { "1.2" } else { "1" };
         let _ = writeln!(
@@ -124,9 +126,14 @@ fn draw_y_grid(
             r#"  <line x1="{x0:.1}" y1="{y:.1}" x2="{:.1}" y2="{y:.1}" stroke="{stroke}" stroke-width="{sw}"/>"#,
             x0 + w
         );
+        let lbl = if fractional {
+            format!("{v_clean:.1}{unit}")
+        } else {
+            format!("{v_clean:.0}{unit}")
+        };
         let _ = writeln!(
             svg,
-            r#"  <text x="{:.1}" y="{:.1}" fill="{MUTED}" font-size="11" text-anchor="end">{v:.0}{unit}</text>"#,
+            r#"  <text x="{:.1}" y="{:.1}" fill="{MUTED}" font-size="11" text-anchor="end">{lbl}</text>"#,
             x0 - 8.0,
             y + 4.0
         );
@@ -378,28 +385,59 @@ pub fn render_correction_dampening_svg(
         r#"  <polyline fill="none" stroke="{ORANGE}" stroke-width="2.2" points="{pts_r}"/>"#
     );
 
-    // Dampened room resonance markers (top modes).
-    for (idx, (f_hz, cut_db, label)) in dampened_markers.iter().take(7).enumerate() {
-        if *f_hz < f_min || *f_hz > f_max {
+    // Dampened room resonance markers with collision-free horizontal & vertical label placement.
+    let mut placed_labels: Vec<(f64, f64)> = Vec::new();
+    let mut drawn = 0usize;
+    for (f_hz, cut_db, label) in dampened_markers {
+        if *f_hz < f_min || *f_hz > f_max || drawn >= 8 {
             continue;
         }
         let x = log_x(*f_hz, f_min, f_max, x0, pw);
         let y = lin_y(*cut_db, y_min, y_max, y0, ph);
+        // Skip duplicate marker drops within 18 px horizontally so pins stay crisp.
+        if placed_labels.iter().any(|&(px, _)| (px - x).abs() < 18.0) {
+            continue;
+        }
         let _ = writeln!(
             svg,
-            r#"  <line x1="{x:.1}" y1="{zero_y:.1}" x2="{x:.1}" y2="{y:.1}" stroke="{RED}" stroke-width="1.3" stroke-dasharray="3,2" opacity="0.85"/>"#
+            r#"  <line x1="{x:.1}" y1="{zero_y:.1}" x2="{x:.1}" y2="{y:.1}" stroke="{RED}" stroke-width="1.2" stroke-dasharray="3,2" opacity="0.8"/>"#
         );
         let _ = writeln!(
             svg,
             r#"  <circle cx="{x:.1}" cy="{y:.1}" r="3.5" fill="{RED}"/>"#
         );
-        let ty = (y + 14.0 + ((idx % 2) as f64) * 12.0).min(y0 + ph - 6.0);
+        // Find a non-overlapping y slot for the text badge (92 px width × 13 px height).
+        let mut ty = (y + 14.0).min(y0 + ph - 6.0);
+        for candidate in [
+            (y + 14.0).min(y0 + ph - 6.0),
+            (y - 8.0).max(y0 + 14.0),
+            (y + 27.0).min(y0 + ph - 6.0),
+            (y - 21.0).max(y0 + 14.0),
+            (y0 + ph - 8.0),
+            (y0 + 26.0),
+        ] {
+            let collides = placed_labels
+                .iter()
+                .any(|&(px, py)| (px - x).abs() < 96.0 && (py - candidate).abs() < 13.0);
+            if !collides {
+                ty = candidate;
+                break;
+            }
+        }
+        let lx = x.clamp(x0 + 48.0, x0 + pw - 48.0);
+        placed_labels.push((lx, ty));
         let _ = writeln!(
             svg,
-            r#"  <text x="{:.1}" y="{ty:.1}" fill="{RED}" font-size="10" text-anchor="middle">{}</text>"#,
-            x,
+            r#"  <rect x="{:.1}" y="{:.1}" width="92" height="13" fill="{CANVAS}" fill-opacity="0.82" rx="2"/>"#,
+            lx - 46.0,
+            ty - 10.0
+        );
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{lx:.1}" y="{ty:.1}" fill="{RED}" font-size="9.5" text-anchor="middle">{}</text>"#,
             svg_escape(label)
         );
+        drawn += 1;
     }
 
     let ly = 412.0;
@@ -567,17 +605,22 @@ pub fn render_distortion_h2_h3_svg(
     svg
 }
 
-/// 4. 3D Isometric Cumulative Spectral Decay (CSD) Room Waterfall Plot (Before vs After).
+/// 4. 3D Isometric Cumulative Spectral Decay (CSD) Room Waterfall Plot.
+/// Supports 2-panel (Left vs Right) or 4-panel 2×2 (Raw Bypass vs Corrected for both L & R!).
+#[allow(clippy::too_many_arguments)]
 pub fn render_csd_waterfall_svg(
     waterfall_left: &WaterfallMatrix,
     waterfall_right: &WaterfallMatrix,
+    waterfall_left_raw: Option<&WaterfallMatrix>,
+    waterfall_right_raw: Option<&WaterfallMatrix>,
     left_label: &str,
     right_label: &str,
     dampened_left: &[FusedRoomResonance],
     dampened_right: &[FusedRoomResonance],
     subtitle: &str,
 ) -> String {
-    let (w, h) = (1120usize, 490usize);
+    let has_raw = waterfall_left_raw.is_some() && waterfall_right_raw.is_some();
+    let (w, h) = if has_raw { (1120usize, 880usize) } else { (1120usize, 490usize) };
     let mut svg = svg_header(
         w,
         h,
@@ -585,40 +628,62 @@ pub fn render_csd_waterfall_svg(
         subtitle,
     );
 
-    let panels = [
-        (left_label, waterfall_left, dampened_left, 44.0),
-        (right_label, waterfall_right, dampened_right, 584.0),
-    ];
+    let mut panels: Vec<(&str, &WaterfallMatrix, &[FusedRoomResonance], f64, f64)> = Vec::new();
+    if let (Some(wf_lr), Some(wf_rr)) = (waterfall_left_raw, waterfall_right_raw) {
+        panels.push(("Left Speaker — Raw Room (Bypass)", wf_lr, dampened_left, 36.0, 68.0));
+        panels.push((left_label, waterfall_left, dampened_left, 576.0, 68.0));
+        panels.push(("Right Speaker — Raw Room (Bypass)", wf_rr, dampened_right, 36.0, 472.0));
+        panels.push((right_label, waterfall_right, dampened_right, 576.0, 472.0));
+    } else {
+        panels.push((left_label, waterfall_left, dampened_left, 36.0, 68.0));
+        panels.push((right_label, waterfall_right, dampened_right, 576.0, 68.0));
+    }
 
     let colors = [
         "#58a6ff", "#669df6", "#7993ee", "#8e88e5", "#a37df9", "#b874ee", "#cc6ee0", "#de6dc9",
         "#ee70b0", "#f77895", "#fb7d7d", "#ff8b6b",
     ];
 
-    for (title, wf, resonances, px0) in panels {
-        let pw = 496.0;
-        let base_x = px0 + 38.0;
-        let plot_w = 390.0;
-        let base_y = 432.0; // bottom floor of front (latest) slice
-        let depth_dx = 54.0; // isometric horizontal shift from front to back
-        let depth_dy = 128.0; // isometric vertical shift from front to back
-        let z_height = 205.0; // 48 dB vertical amplitude span
-        let (f_min, f_max) = (wf.freqs_hz.first().copied().unwrap_or(20.0), wf.freqs_hz.last().copied().unwrap_or(500.0));
+    for (title, wf, resonances, px0, py0) in panels {
+        let pw = 508.0;
+        let ph = 388.0;
+        let base_x = px0 + 48.0;
+        let plot_w = 356.0;
+        let base_y = py0 + 354.0;
+        let depth_dx = 50.0;
+        let depth_dy = 120.0;
+        let z_height = 186.0; // 48 dB vertical amplitude span
+        let (f_min, f_max) = (
+            wf.freqs_hz.first().copied().unwrap_or(20.0),
+            wf.freqs_hz.last().copied().unwrap_or(500.0),
+        );
         let (db_min, db_max) = (-48.0, 0.0);
 
         let _ = writeln!(
             svg,
-            r#"  <rect x="{px0:.1}" y="68" width="{pw:.1}" height="398" fill="{CANVAS}" stroke="{GRID}" rx="6"/>"#
+            r#"  <rect x="{px0:.1}" y="{py0:.1}" width="{pw:.1}" height="{ph:.1}" fill="{CANVAS}" stroke="{GRID}" rx="6"/>"#
         );
         let _ = writeln!(
             svg,
-            r#"  <text x="{:.1}" y="89" fill="{TEXT}" font-size="13" font-weight="600">{}</text>"#,
+            r#"  <text x="{:.1}" y="{:.1}" fill="{TEXT}" font-size="13" font-weight="600">{}</text>"#,
             px0 + 14.0,
+            py0 + 21.0,
             svg_escape(title)
         );
 
+        // Left vertical dB scale reference on front slice.
+        for &(db, lbl) in &[(0.0, "0dB"), (-24.0, "-24"), (-48.0, "-48")] {
+            let amp_t = (db - db_min) / (db_max - db_min);
+            let y = base_y - amp_t * z_height;
+            let _ = writeln!(
+                svg,
+                r#"  <text x="{:.1}" y="{:.1}" fill="{MUTED}" font-size="9" text-anchor="end">{lbl}</text>"#,
+                base_x - 6.0,
+                y + 3.0
+            );
+        }
+
         let n_slices = wf.slices_db.len().max(1);
-        // Draw back-to-front (0 ms at back, max ms at front) with opaque canvas fill for true 3D occlusion!
         for s_idx in 0..n_slices {
             let depth_t = if n_slices > 1 {
                 1.0 - (s_idx as f64) / ((n_slices - 1) as f64)
@@ -655,19 +720,17 @@ pub fn render_csd_waterfall_svg(
                 r#"  <polyline points="{line}" fill="none" stroke="{color}" stroke-width="1.6"/>"#
             );
 
-            // Label first, middle, and last time slice on the right isometric edge.
             if s_idx == 0 || s_idx == n_slices / 2 || s_idx == n_slices - 1 {
                 let t_ms = wf.times_ms[s_idx];
                 let _ = writeln!(
                     svg,
                     r#"  <text x="{:.1}" y="{:.1}" fill="{MUTED}" font-size="9">{t_ms:.0}ms</text>"#,
-                    last_x + 5.0,
+                    last_x + 6.0,
                     floor_y + 3.0
                 );
             }
         }
 
-        // Front frequency axis ticks (20, 30, 50, 75, 100, 150, 200, 300, 500 Hz).
         for &(f, lbl) in &[
             (20.0, "20"),
             (30.0, "30"),
@@ -694,18 +757,24 @@ pub fn render_csd_waterfall_svg(
             }
         }
 
-        // Annotate top detected room resonance frequencies at top of panel.
-        for (idx, r) in resonances
+        // Annotate top well-separated detected room resonance frequencies at top of panel.
+        let mut badge_xs: Vec<f64> = Vec::new();
+        for r in resonances
             .iter()
             .filter(|r| r.freq_hz >= f_min && r.freq_hz <= f_max)
-            .take(4)
-            .enumerate()
         {
+            if badge_xs.len() >= 4 {
+                break;
+            }
             let x = log_x(r.freq_hz, f_min, f_max, base_x + depth_dx, plot_w);
-            let badge_y = 107.0 + ((idx % 2) as f64) * 13.0;
+            if badge_xs.iter().any(|&px| (px - x).abs() < 38.0) {
+                continue;
+            }
+            badge_xs.push(x);
             let _ = writeln!(
                 svg,
-                r#"  <text x="{x:.1}" y="{badge_y:.1}" fill="{RED}" font-size="10" text-anchor="middle">{:.0}Hz</text>"#,
+                r#"  <text x="{x:.1}" y="{:.1}" fill="{RED}" font-size="10" text-anchor="middle">{:.0}Hz</text>"#,
+                py0 + 38.0,
                 r.freq_hz
             );
         }
