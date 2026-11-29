@@ -28,7 +28,8 @@
 //! - `roomfir://config/default`
 
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Component, Path, PathBuf};
 
 use roomfir_core::WavOutputFormat;
 use roomfir_core::config::{RoomfirConfig, TargetAnchorMode};
@@ -54,7 +55,15 @@ pub fn run_stdio_server() -> Result<(), String> {
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(resp) = handle_json_line(trimmed) {
+        let resp_opt = match catch_unwind(AssertUnwindSafe(|| handle_json_line(trimmed))) {
+            Ok(r) => r,
+            Err(_) => Some(json_rpc_error(
+                Value::Null,
+                -32603,
+                "Internal server error (unexpected panic recovered)",
+            )),
+        };
+        if let Some(resp) = resp_opt {
             let serialized = serde_json::to_string(&resp)
                 .map_err(|e| format!("MCP response serialize error: {e}"))?;
             writeln!(out, "{serialized}").map_err(|e| format!("MCP stdout write error: {e}"))?;
@@ -415,8 +424,10 @@ fn call_optimize(args: &Value) -> Result<(String, bool), String> {
         confirm_playback: opt_bool_strict(args, "confirm_playback")?.unwrap_or(false),
         through_player: opt_bool_strict(args, "through_player")?.unwrap_or(false),
         timing_ref: opt_bool_strict(args, "timing_ref")?.unwrap_or(false),
-        allow_fail: opt_bool_strict(args, "allow_fail")?.unwrap_or(true),
+        // CLI1: default allow_fail to false & enforce existing-directory guard (RC9/RC10).
+        allow_fail: opt_bool_strict(args, "allow_fail")?.unwrap_or(false),
         wav_format,
+        guard_existing_dir: true,
     })?;
     let is_error = !res.published;
     let text = serde_json::to_string_pretty(&res)
@@ -465,6 +476,7 @@ fn call_verify_acoustic(args: &Value) -> Result<(String, bool), String> {
         confirm_playback: opt_bool_strict(args, "confirm_playback")?.unwrap_or(false),
         through_player: opt_bool_strict(args, "through_player")?.unwrap_or(false),
         timing_ref: opt_bool_strict(args, "timing_ref")?.unwrap_or(false),
+        guard_existing_dir: true,
     })?;
     let is_error = !res.report.c9_passed;
     let text = serde_json::to_string_pretty(&res)
@@ -499,6 +511,7 @@ fn call_generate_room_report(args: &Value) -> Result<String, String> {
         confirm_playback: opt_bool_strict(args, "confirm_playback")?.unwrap_or(false),
         through_player: opt_bool_strict(args, "through_player")?.unwrap_or(false),
         timing_ref: opt_bool_strict(args, "timing_ref")?.unwrap_or(false),
+        guard_existing_dir: true,
     })?;
     serde_json::to_string_pretty(&rep).map_err(|e| format!("JSON serialize error: {e}"))
 }
@@ -513,6 +526,16 @@ fn call_default_config() -> Result<String, String> {
     serde_json::to_string_pretty(&payload).map_err(|e| format!("JSON serialize error: {e}"))
 }
 
+fn reject_parent_traversal(path: &Path, key: &str) -> Result<(), String> {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!(
+            "MCP '{key}' must not contain parent-directory traversal ('..'), got '{}'",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 fn require_abs_path(args: &Value, key: &str) -> Result<PathBuf, String> {
     let path = match args.get(key) {
         Some(Value::String(s)) if !s.is_empty() => PathBuf::from(s),
@@ -524,18 +547,20 @@ fn require_abs_path(args: &Value, key: &str) -> Result<PathBuf, String> {
             path.display()
         ));
     }
+    reject_parent_traversal(&path, key)?;
     Ok(path)
 }
 
 fn opt_abs_path(args: &Value, key: &str) -> Result<Option<PathBuf>, String> {
     let p = opt_path_strict(args, key)?;
-    if let Some(ref od) = p
-        && !od.is_absolute()
-    {
-        return Err(format!(
-            "MCP '{key}' must be an absolute path, got '{}'",
-            od.display()
-        ));
+    if let Some(ref od) = p {
+        if !od.is_absolute() {
+            return Err(format!(
+                "MCP '{key}' must be an absolute path, got '{}'",
+                od.display()
+            ));
+        }
+        reject_parent_traversal(od, key)?;
     }
     Ok(p)
 }

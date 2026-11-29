@@ -150,12 +150,11 @@ impl MicCalibration {
             return Err("cannot apply mic calibration to IR with sample_rate_hz == 0".to_string());
         }
         let n = ir.len();
-        let fft_len = (n.saturating_mul(2))
-            .next_power_of_two()
-            .clamp(4_096, MAX_CEPSTRUM_K);
-        if fft_len < n {
+        // IO20: strictly require fft_len >= 2*n to prevent circular-deconvolution aliasing!
+        let fft_len = n.saturating_mul(2).next_power_of_two().max(4_096);
+        if fft_len > MAX_CEPSTRUM_K {
             return Err(format!(
-                "IR length {n} exceeds max cepstrum FFT size ({MAX_CEPSTRUM_K})"
+                "IR length {n} requires non-aliasing FFT size {fft_len} exceeding max cepstrum FFT size ({MAX_CEPSTRUM_K})"
             ));
         }
 
@@ -180,8 +179,10 @@ impl MicCalibration {
             } else {
                 (k as f64) * bin_hz
             };
-            // Dividing by mic error H_mic(f) multiplies by 10^(-gain_db / 20).
-            inv_mag.push(db_to_mag(-self.gain_db_at(f)));
+            // Dividing by mic error H_mic(f) multiplies by 10^(-gain_db / 20), clamped to ±24 dB
+            // so a pathological calibration file cannot cause 10^10 blowup (IO23).
+            let corr_db = (-self.gain_db_at(f)).clamp(-24.0, 24.0);
+            inv_mag.push(db_to_mag(corr_db));
         }
 
         let c_inv: Vec<Complex<f64>> = if self.phase_deg.is_some() {

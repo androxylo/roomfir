@@ -142,7 +142,8 @@ pub struct ExportOptions {
 impl Default for ExportOptions {
     fn default() -> Self {
         Self {
-            allow_fail: true,
+            // RPT1: match doc contract — refuse to publish failing designs unless explicitly opted in.
+            allow_fail: false,
             guard_existing_dir: false,
         }
     }
@@ -471,15 +472,33 @@ fn sync_file_path(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("failed to sync '{}': {e}", path.display()))
 }
 
+/// Sanitize externally-sourced strings (paths, device/label names) before Markdown interpolation (RPT2).
+pub(crate) fn sanitize_markdown_inline(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '`' => out.push('\''),
+            '|' => out.push_str("\\|"),
+            '\r' | '\n' => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Render a human-readable Markdown design report (`report.md`, ULTIMATE §9).
 pub fn render_report_markdown(
     m: &RoomProfileManifest,
     peak_table: &PeakExpansionTable,
 ) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "# roomfir Room Profile Report (`{}`)", m.schema);
+    let _ = writeln!(s, "# roomfir Room Profile Report (`{}`)", sanitize_markdown_inline(&m.schema));
     let _ = writeln!(s);
-    let _ = writeln!(s, "- **Input:** `{}`", m.input_source);
+    let _ = writeln!(s, "- **Input:** `{}`", sanitize_markdown_inline(&m.input_source));
     let _ = writeln!(s, "- **Evidence step:** Step {}", m.evidence_step);
     let _ = writeln!(s, "- **L/R level mismatch:** `{:+.2} dB` | **Headroom shift:** `{:+.2} dB`", m.lr_level_mismatch_db, m.headroom_shift_db);
     let _ = writeln!(s, "- **Overall criteria pass:** {}", if m.criteria.all_passed { "PASS" } else { "REVIEW NEEDED" });
@@ -493,7 +512,7 @@ pub fn render_report_markdown(
             s,
             "| {} Hz | `{}` | {} | {:.2} dB | {:.2} dB | {:.4} dB | {:.1} dB |",
             f.sample_rate_hz,
-            f.file,
+            sanitize_markdown_inline(&f.file),
             f.taps,
             f.max_boost_db,
             f.l1_norm_db,
@@ -510,9 +529,9 @@ pub fn render_report_markdown(
         let _ = writeln!(
             s,
             "| **{}** | {} | {} |",
-            c.id,
+            sanitize_markdown_inline(&c.id),
             if c.passed { "PASS" } else { "FAIL" },
-            c.summary
+            sanitize_markdown_inline(&c.summary)
         );
     }
     let _ = writeln!(s);
@@ -522,7 +541,7 @@ pub fn render_report_markdown(
         let _ = writeln!(
             s,
             "- **{side} (`{}`):** {} pos, LF −6 dB rolloff `{:.1} Hz`, primary bass resonance `{:?} Hz` ({:?} dB), guarded null bins `{}`, top decay ridges `{:?}`, top harmonic peaks `{:?}`",
-            ch.primary_label,
+            sanitize_markdown_inline(&ch.primary_label),
             ch.position_count,
             ch.lf_rolloff_hz,
             ch.primary_bass_resonance_hz.map(|f| (f * 10.0).round() / 10.0),
@@ -536,10 +555,12 @@ pub fn render_report_markdown(
 
     let _ = writeln!(
         s,
-        "## Clipping Contract (`peak_expansion.csv`)\n- Worst-case 1/3-octave peak expansion: **`{:+.2} dB`** (`{:.3}x`) across {} bands.",
+        "## Empirical Peak Expansion & Strict `L1` Bound (`peak_expansion.csv`)\n- Empirical worst 1/3-octave burst peak expansion: **`{:+.2} dB`** (`{:.3}x`) across {} bands.\n- Strict mathematical `L1` (`||h||_1`) absolute worst-case upper bound: **`{:+.2} dB`** (`{:.3}x`).",
         peak_table.overall_worst_db,
         peak_table.overall_worst_ratio,
-        peak_table.rows.len()
+        peak_table.rows.len(),
+        peak_table.l1_upper_bound_db,
+        peak_table.l1_upper_bound_ratio
     );
     let _ = writeln!(s);
     let _ = writeln!(s, "## Next Measurement Guidance\n{}", m.next_measurement_guidance);

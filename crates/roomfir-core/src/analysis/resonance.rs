@@ -298,7 +298,12 @@ fn detect_sub100_dual_resonances(
     };
 
     // Pass 1: find all distinct peaks in [max(18, lf_rolloff*0.45) .. 98 Hz] with >= 2.0 dB prominence.
-    let scan_lo = cfg.bass_min_hz.max(18.0).min(lf_rolloff_hz * 0.50).max(18.0);
+    let scan_lo = (lf_rolloff_hz * 0.45).clamp(18.0, cfg.bass_min_hz.max(18.0));
+    let excess_lin: Vec<f64> = fine_smooth
+        .iter()
+        .zip(local_base.iter())
+        .map(|(&m, &b)| (db_to_power(m) - db_to_power(b)).max(0.0))
+        .collect();
     let mut raw_peaks: Vec<(usize, f64)> = Vec::new();
     for i in 1..(n - 1) {
         let f = freqs_hz[i];
@@ -315,11 +320,44 @@ fn detect_sub100_dual_resonances(
     }
     raw_peaks.sort_by(|a, b| b.1.total_cmp(&a.1));
 
+    // ANL2: measure true -3 dB half-power bandwidth & Q on linear excess instead of hardcoding 6.5!
     let make_res = |idx: usize, prom: f64| -> BassResonance {
         let f = freqs_hz[idx];
         let decay_ex = decay
             .and_then(|d| d.excess_db.get(idx).copied())
             .unwrap_or(0.0);
+        let peak_ex = excess_lin[idx];
+        let (f_lo, f_hi) = if peak_ex > 0.0 {
+            let half_ex = 0.5 * peak_ex;
+            let mut l = idx;
+            while l > 0 && excess_lin[l] > half_ex && (f / freqs_hz[l]).log2() < 0.75 {
+                l -= 1;
+            }
+            let fl = if l < idx && excess_lin[l] <= half_ex && excess_lin[l + 1] > half_ex {
+                let frac = ((half_ex - excess_lin[l]) / (excess_lin[l + 1] - excess_lin[l]))
+                    .clamp(0.0, 1.0);
+                freqs_hz[l] * (freqs_hz[l + 1] / freqs_hz[l]).powf(frac)
+            } else {
+                freqs_hz[l]
+            };
+            let mut r = idx;
+            while r + 1 < n && excess_lin[r] > half_ex && (freqs_hz[r] / f).log2() < 0.75 {
+                r += 1;
+            }
+            let fh = if r > idx && excess_lin[r] <= half_ex && excess_lin[r - 1] > half_ex {
+                let frac = ((excess_lin[r - 1] - half_ex) / (excess_lin[r - 1] - excess_lin[r]))
+                    .clamp(0.0, 1.0);
+                freqs_hz[r - 1] * (freqs_hz[r] / freqs_hz[r - 1]).powf(frac)
+            } else {
+                freqs_hz[r]
+            }
+            .max(fl * 1.01);
+            (fl, fh)
+        } else {
+            (f * 2.0_f64.powf(-0.15), f * 2.0_f64.powf(0.15))
+        };
+        let bandwidth_oct = (f_hi / f_lo).log2().max(1.0 / 32.0);
+        let q_factor = (f / (f_hi - f_lo)).clamp(0.5, 30.0);
         let span = (cfg.full_severity_prominence_db - 2.0).max(1.0);
         let mag_s = ((prom - 2.0) / span).clamp(0.0, 1.0);
         let dec_b = ((decay_ex - 3.0).max(0.0) / 10.0).clamp(0.0, 0.35);
@@ -327,8 +365,8 @@ fn detect_sub100_dual_resonances(
             freq_hz: f,
             prominence_db: prom,
             decay_excess_db: decay_ex,
-            bandwidth_oct: 0.22,
-            q_factor: 6.5,
+            bandwidth_oct,
+            q_factor,
             severity_01: (mag_s + dec_b).clamp(0.0, 1.0),
         }
     };

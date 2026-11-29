@@ -12,7 +12,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ap_capture::{
     CaptureSource, CapturedAudio, WasapiCaptureSource, enumerate_wasapi_capture_devices,
@@ -178,6 +178,27 @@ pub trait AcousticTransceiver {
     ) -> Result<Option<(CapturedAudio, Vec<f64>)>, String> {
         Ok(None)
     }
+
+    /// Whether per-pass [`Self::play_and_capture`] preserves a deterministic sample-locked clock
+    /// across independent passes (true for simulators, false for per-pass OS hardware sleep).
+    fn has_locked_per_pass_clock(&self) -> bool {
+        false
+    }
+}
+
+/// Validate that a hardware capture duration fits cleanly within `ap-capture`'s 120 s hard limit
+/// instead of silently truncating tail passes (SES2).
+pub fn validate_hardware_capture_duration(total_play_s: f64, margin_s: f64) -> Result<f64, String> {
+    let cap_dur = total_play_s + margin_s;
+    if !cap_dur.is_finite() || cap_dur <= 0.0 {
+        return Err(format!("invalid capture duration {cap_dur:.2} s"));
+    }
+    if cap_dur > 120.0 {
+        return Err(format!(
+            "hardware capture duration ({cap_dur:.1} s = {total_play_s:.1} s playback + {margin_s:.1} s margin) exceeds 120.0 s capture limit; shorten sweep_duration_s or tail_s"
+        ));
+    }
+    Ok(cap_dur)
 }
 
 /// Live Windows hardware transceiver reusing `ap-output-win::WasapiExclusiveSink` (DAC render)
@@ -277,20 +298,47 @@ impl AcousticTransceiver for WasapiHardwareTransceiver {
         };
 
         // Start capture well ahead (350 ms pre-roll) and record past the full playback duration + room tail.
-        let cap_dur = actual_play_s.max(record_duration_s + 1.2) + 0.8;
+        let cap_dur = validate_hardware_capture_duration(
+            actual_play_s.max(record_duration_s + 1.2),
+            0.8,
+        )?;
         let wire_fmt = self.wire_format;
+        let dac_stop = self.sink.stop_handle();
         let sink = &mut self.sink;
         let capture = &mut self.capture;
+        let watchdog_dur = Duration::from_secs_f64(actual_play_s + 6.0);
 
+        let done = AtomicBool::new(false);
+        let done_ref = &done;
         let res = thread::scope(|s| {
+            let dac_stop_watch = Arc::clone(&dac_stop);
+            // SES1 + SES7: mirror session stop_flag + bounded playback watchdog into WASAPI sink.
+            let watch_handle = s.spawn(move || {
+                let start = Instant::now();
+                while !done_ref.load(Ordering::Acquire) {
+                    if stop_flag.load(Ordering::Relaxed) || start.elapsed() > watchdog_dur {
+                        dac_stop_watch.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            });
             let cap_handle = s.spawn(move || capture.record(cap_dur, stop_flag));
             thread::sleep(Duration::from_millis(350));
-            sink.arm();
-            let play_res = sink.play_full_memory(&pcm, wire_fmt);
+            let play_res: Result<(), String> = if stop_flag.load(Ordering::Relaxed) {
+                Err("WASAPI exclusive playback aborted by stop_flag".to_string())
+            } else {
+                sink.arm();
+                sink.play_full_memory(&pcm, wire_fmt)
+                    .map(|_| ())
+                    .map_err(|e| format!("WASAPI exclusive playback failed: {e}"))
+            };
+            done.store(true, Ordering::Release);
+            let _ = watch_handle.join();
             let cap_res = cap_handle
                 .join()
                 .map_err(|_| "capture thread panicked".to_string())?;
-            play_res.map_err(|e| format!("WASAPI exclusive playback failed: {e}"))?;
+            play_res?;
             cap_res.map_err(|e| format!("WASAPI microphone capture failed: {e}"))
         });
         thread::sleep(Duration::from_millis(250));
@@ -320,6 +368,10 @@ impl AcousticTransceiver for WasapiHardwareTransceiver {
         let total_audio_frames: usize = passes.iter().map(|(l, r)| l.len().min(r.len())).sum();
         let total_frames =
             lead_frames + total_audio_frames + gap_frames * passes.len().saturating_sub(1) + trail_frames;
+        let total_play_s = (total_frames as f64) / sr_f;
+        // SES2: validate upfront instead of silently truncating at 119 s!
+        let cap_dur = validate_hardware_capture_duration(total_play_s, 1.2)?;
+
         let mut frames = Vec::with_capacity(total_frames);
         frames.resize(lead_frames, [0_i32, 0_i32]);
 
@@ -339,25 +391,47 @@ impl AcousticTransceiver for WasapiHardwareTransceiver {
         }
         frames.resize(frames.len() + trail_frames, [0_i32, 0_i32]);
 
-        let total_play_s = (frames.len() as f64) / sr_f;
-        let cap_dur = (total_play_s + 1.2).min(119.0);
         let pcm = InterleavedInt32Buffer {
             sample_rate_hz: render_rate_hz,
             frames,
         };
         let wire_fmt = self.wire_format;
+        let dac_stop = self.sink.stop_handle();
         let sink = &mut self.sink;
         let capture = &mut self.capture;
+        let watchdog_dur = Duration::from_secs_f64(total_play_s + 8.0);
 
+        let done = AtomicBool::new(false);
+        let done_ref = &done;
         let captured = thread::scope(|s| {
+            let dac_stop_watch = Arc::clone(&dac_stop);
+            // SES1 + SES7: mirror session stop_flag + bounded watchdog into the DAC sink.
+            let watch_handle = s.spawn(move || {
+                let start = Instant::now();
+                while !done_ref.load(Ordering::Acquire) {
+                    if stop_flag.load(Ordering::Relaxed) || start.elapsed() > watchdog_dur {
+                        dac_stop_watch.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            });
             let cap_handle = s.spawn(move || capture.record(cap_dur, stop_flag));
             thread::sleep(Duration::from_millis(350));
-            sink.arm();
-            let play_res = sink.play_full_memory(&pcm, wire_fmt);
+            let play_res: Result<(), String> = if stop_flag.load(Ordering::Relaxed) {
+                Err("WASAPI exclusive continuous playback aborted by stop_flag".to_string())
+            } else {
+                sink.arm();
+                sink.play_full_memory(&pcm, wire_fmt)
+                    .map(|_| ())
+                    .map_err(|e| format!("WASAPI exclusive playback failed: {e}"))
+            };
+            done.store(true, Ordering::Release);
+            let _ = watch_handle.join();
             let cap_res = cap_handle
                 .join()
                 .map_err(|_| "capture thread panicked".to_string())?;
-            play_res.map_err(|e| format!("WASAPI exclusive playback failed: {e}"))?;
+            play_res?;
             cap_res.map_err(|e| format!("WASAPI microphone capture failed: {e}"))
         })?;
 
@@ -476,7 +550,12 @@ impl AcousticTransceiver for SimulatedRoomTransceiver {
             samples: rec,
             peak_abs,
             clipped_samples,
+            discontinuities: 0,
         })
+    }
+
+    fn has_locked_per_pass_clock(&self) -> bool {
+        true
     }
 }
 
@@ -685,6 +764,13 @@ pub fn run_verification_session<T: AcousticTransceiver>(
                 playback_clipped_samples += 1;
             }
         }
+        // SES3 + SES8: refuse to play a pass that would digitally clip the DAC!
+        if playback_peak_abs > 1.0 || playback_clipped_samples > 0 {
+            return Err(format!(
+                "pre-playback clip guard tripped on {:?}/{:?}: peak={playback_peak_abs:.4} ({playback_clipped_samples} clipped samples); lower sweep_level_dbfs or playback_gain_db before playback",
+                excitation, mode
+            ));
+        }
         rendered.push((buf_l, buf_r, playback_peak_abs, playback_clipped_samples));
     }
 
@@ -754,6 +840,7 @@ pub fn run_verification_session<T: AcousticTransceiver>(
                 samples: slice,
                 peak_abs,
                 clipped_samples: clipped,
+                discontinuities: full_cap.discontinuities,
             };
             // Store (slice_start - expected_start) so pass lag becomes true clock-locked arrival offset!
             per_pass_captures.push((cap_k, Some((slice_start as isize) - expected_start)));
@@ -772,10 +859,17 @@ pub fn run_verification_session<T: AcousticTransceiver>(
         }
     }
 
+    let locked_per_pass = transceiver.has_locked_per_pass_clock();
     let mut completed: Vec<CapturedPass> = Vec::with_capacity(6);
     for (idx, ((captured, rel_offset), &(_, _, playback_peak_abs, playback_clipped_samples))) in
         per_pass_captures.into_iter().zip(rendered.iter()).enumerate()
     {
+        if captured.discontinuities > 0 {
+            return Err(format!(
+                "capture pass {idx} suffered {} discontinuity event(s); measurement rejected",
+                captured.discontinuities
+            ));
+        }
         let (excitation, mode) = pass_specs[idx];
         let scaled_rec: Vec<f64> = captured.samples.iter().map(|&s| s * inv_gain).collect();
         let dec: DeconvolvedSweep = deconvolve_sweep(&scaled_rec, &sweep, cfg.tail_s)?;
@@ -786,6 +880,8 @@ pub fn run_verification_session<T: AcousticTransceiver>(
             }
             None => (dec.lag_samples, dec.lag_ms),
         };
+        // SES4: only mark timing_ref valid when passes share a sample-locked clock!
+        let has_valid_timing = rel_offset.is_some() || locked_per_pass;
 
         let channel = match excitation {
             ExcitationChannel::Left => Some(Channel::Left),
@@ -800,8 +896,12 @@ pub fn run_verification_session<T: AcousticTransceiver>(
             ir: Some(dec.ir),
             ir_peak_index: Some(dec.ir_peak_index),
             ir_start_time_s: 0.0,
-            used_timing_ref: true,
-            timing_offset_s: effective_lag_ms * 1e-3,
+            used_timing_ref: has_valid_timing,
+            timing_offset_s: if has_valid_timing {
+                effective_lag_ms * 1e-3
+            } else {
+                0.0
+            },
             uses_embedded_cal: false,
             cal_state: CalibrationState::Uncalibrated,
             applied_cal: None,

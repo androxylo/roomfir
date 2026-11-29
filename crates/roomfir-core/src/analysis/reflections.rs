@@ -81,7 +81,8 @@ pub fn analytic_envelope(ir: &[f64]) -> Result<Vec<f64>, String> {
     if ir.is_empty() {
         return Err("cannot compute analytic envelope of empty IR".to_string());
     }
-    let fft_len = ir.len().next_power_of_two().max(256);
+    // ANL5: zero-pad to >= 2*len so power-of-two IRs never suffer circular Hilbert wrap-around.
+    let fft_len = (ir.len().saturating_mul(2)).next_power_of_two().max(256);
     let mut planner = RealFftPlanner::<f64>::new();
     let r2c = planner.plan_fft_forward(fft_len);
     let c2r = planner.plan_fft_inverse(fft_len);
@@ -178,8 +179,9 @@ pub fn analyze_reflections(ir: &[f64], sample_rate_hz: u32) -> Result<EtcAnalysi
     let first_reflection_ms = reflections.first().map(|r| r.delay_ms);
     let first_reflection_level_db = reflections.first().map(|r| r.level_db);
 
-    // Schroeder backward cumulative energy integration from direct peak up to 0.5 s tail.
-    let decay_end = (arrival.peak_index + ((0.5 * sr).round() as usize)).min(ir.len());
+    // ANL4: size Schroeder integration tail up to 2.0 s (capped by actual IR length) so rooms
+    // with RT >= 0.4 s still reach ambient noise floor before the final 15% noise estimator.
+    let decay_end = (arrival.peak_index + ((2.0 * sr).round() as usize)).min(ir.len());
     let tail_slice = &ir[arrival.peak_index..decay_end];
     let (edt_ms, t20_ms, decay_slope_db_per_s) = compute_schroeder_decay(tail_slice, sr);
 

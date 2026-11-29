@@ -359,10 +359,12 @@ pub fn evaluate_acoustic_verification(
     let active_off_r = median_diff_in_band(freqs, &ra_oct6, &tgt_r_oct6, 200.0, 4_000.0);
     let active_shared_off = 0.5 * (active_off_l + active_off_r);
 
+    const MIN_EVAL_BINS: usize = 8;
     let mut t2_above = 0.0_f64;
     let mut t2_below = 0.0_f64;
     let mut t2_oct24_max_err_db = 0.0_f64;
     let mut t2_guarded_bins = 0usize;
+    let mut t2_evaluated_bins = 0usize;
     let active_hi = reference
         .eff_hi_hz
         .min(0.42 * f64::from(session.capture_rate_hz));
@@ -392,6 +394,7 @@ pub fn evaluate_acoustic_verification(
                 t2_guarded_bins += 1;
                 continue;
             }
+            t2_evaluated_bins += 1;
             let e6 = ((oct6[i] - active_shared_off) - tgt6[i]).abs();
             let e24 = ((oct24[i] - active_shared_off) - tgt_raw[i]).abs();
             t2_oct24_max_err_db = t2_oct24_max_err_db.max(e24);
@@ -402,7 +405,9 @@ pub fn evaluate_acoustic_verification(
             }
         }
     }
-    let t2_passed = t2_above <= cfg.verify.t2_above_schroeder_tol_db
+    // OPT5 / RPT5: require a minimum number of evaluated bins so a degenerate band never vacuously passes!
+    let t2_passed = t2_evaluated_bins >= MIN_EVAL_BINS
+        && t2_above <= cfg.verify.t2_above_schroeder_tol_db
         && t2_below <= cfg.verify.t2_below_schroeder_tol_db;
     let c8_passed = t2_passed;
 
@@ -432,7 +437,7 @@ pub fn evaluate_acoustic_verification(
     let full_rms = if sq_err_cnt > 0 {
         (sq_err_sum / (sq_err_cnt as f64)).sqrt()
     } else {
-        0.0
+        f64::INFINITY
     };
     let active_rms = if active_sq_err_cnt > 0 {
         (active_sq_err_sum / (active_sq_err_cnt as f64)).sqrt()
@@ -440,7 +445,8 @@ pub fn evaluate_acoustic_verification(
         0.0
     };
     let t3_delta_rms_err_db = full_rms.max(active_rms);
-    let t3_passed = t3_delta_rms_err_db <= cfg.verify.t3_delta_rms_tol_db;
+    let t3_passed = sq_err_cnt >= MIN_EVAL_BINS
+        && t3_delta_rms_err_db <= cfg.verify.t3_delta_rms_tol_db;
 
     // ── T4 / Real acoustic C5: Pre-ringing & excess group delay on active IRs ─────────────
     let ir_la = pass_ir(&session.left_active)?;
@@ -475,6 +481,7 @@ pub fn evaluate_acoustic_verification(
     let la_oct3 = smooth_fractional_octave(freqs, &fr_la, 1.0 / 3.0)?;
     let ra_oct3 = smooth_fractional_octave(freqs, &fr_ra, 1.0 / 3.0)?;
     let mut t6_lr_level_max_diff_db = 0.0_f64;
+    let mut t6_evaluated_bins = 0usize;
     for (i, &f) in freqs.iter().enumerate() {
         if !(200.0..=10_000.0).contains(&f) {
             continue;
@@ -483,13 +490,15 @@ pub fn evaluate_acoustic_verification(
             || reference.guarded_or_capped_right.get(i).copied().unwrap_or(false);
         let tgt_diff = (reference.target_left_db[i] - reference.target_right_db[i]).abs();
         if !guarded && tgt_diff < 0.25 {
+            t6_evaluated_bins += 1;
             t6_lr_level_max_diff_db = t6_lr_level_max_diff_db.max((la_oct3[i] - ra_oct3[i]).abs());
         }
     }
     let arr_l_s = total_arrival_seconds(&session.left_active, session.capture_rate_hz)?;
     let arr_r_s = total_arrival_seconds(&session.right_active, session.capture_rate_hz)?;
     let t6_lr_delay_diff_us = (arr_l_s - arr_r_s).abs() * 1_000_000.0;
-    let t6_passed = t6_lr_level_max_diff_db <= cfg.verify.t6_lr_level_tol_db
+    let t6_passed = t6_evaluated_bins >= MIN_EVAL_BINS
+        && t6_lr_level_max_diff_db <= cfg.verify.t6_lr_level_tol_db
         && t6_lr_delay_diff_us <= cfg.verify.t6_lr_delay_tol_us;
 
     // ── T7: Stereo sum vs incoherent L+R power sum (comb-null detector) ───────────────────
@@ -561,7 +570,9 @@ pub fn evaluate_acoustic_verification(
         .iter()
         .map(|p| p.playback_clipped_samples)
         .sum();
-    let t9_passed = t9_playback_clipped_samples == 0 && t8_capture_clipped_samples == 0;
+    let t9_passed = t9_playback_clipped_samples == 0
+        && t8_capture_clipped_samples == 0
+        && t9_playback_peak_dbfs <= 0.0;
 
     // ── C9: Aggregate closed-loop acoustic PASS with active_profile_hash provenance ───────
     let hash_ok = match (&session.active_profile_hash, &reference.expected_profile_hash) {
@@ -569,7 +580,15 @@ pub fn evaluate_acoustic_verification(
         (Some(actual), None) => !actual.trim().is_empty(),
         (None, _) => false,
     };
-    let c9_passed = t1_passed && c8_passed && t4_passed && t6_passed && t8_passed && t9_passed && hash_ok;
+    // RPT4: include `t3_passed` so a gross realized-vs-predicted FIR mismatch cannot report C9 PASS!
+    let c9_passed = t1_passed
+        && c8_passed
+        && t3_passed
+        && t4_passed
+        && t6_passed
+        && t8_passed
+        && t9_passed
+        && hash_ok;
 
     let checks = vec![
         CriterionCheck {

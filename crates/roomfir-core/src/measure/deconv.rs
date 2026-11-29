@@ -155,8 +155,19 @@ pub fn deconvolve_sweep(
     let beta_in = ref_pow * 1e-8;
     let beta_out = ref_pow * 1e2;
 
-    // Shift output impulse to `pre_samples` (100 ms pre-peak preserves low-frequency band-limit sinc).
-    let pre_samples = ((0.100 * fs).round() as usize).min(fft_len / 8);
+    // SWP2: Guarantee H2 pre-impulse (at L*ln(2) before direct peak) stays outside the extracted
+    // linear IR pre-window so short sweeps never contaminate the correction IR with harmonic bleed.
+    let h2_sep_s = sweep.rate_l_s * (2.0_f64).ln();
+    if !h2_sep_s.is_finite() || h2_sep_s < 0.015 {
+        return Err(format!(
+            "sweep too short for clean Farina H2 separation (L*ln(2) = {h2_sep_s:.4} s < 0.015 s)"
+        ));
+    }
+    let max_h2_free_pre_s = (0.60 * h2_sep_s).min(0.100);
+    // Shift output impulse to `pre_samples` (up to 100 ms pre-peak preserves low-frequency sinc).
+    let pre_samples = ((max_h2_free_pre_s * fs).round() as usize)
+        .min(fft_len / 8)
+        .max(16);
     let shift_samples = (pre_samples as f64) - (lag_samples as f64);
     let two_pi_over_k = 2.0 * std::f64::consts::PI / (fft_len as f64);
     let spec_len = x_spec.len();
@@ -197,10 +208,15 @@ pub fn deconvolve_sweep(
 
     // Farina pre-impulse harmonic extraction in the interior passband (avoids sweep-edge sinc leakage):
     // order k lands at `dt_k = L * ln(k)` BEFORE `peak_idx`.
+    // SWP1: never override the buffer-edge clamp with `.max(64)`; return Err on truncated captures.
     let fund_win_half = ((0.015 * fs).round() as usize)
         .min(peak_idx)
-        .min(conv_len - 1 - peak_idx)
-        .max(64);
+        .min(conv_len.saturating_sub(1 + peak_idx));
+    if fund_win_half < 64 {
+        return Err(format!(
+            "deconvolved IR peak at sample {peak_idx} is too close to buffer edge (conv_len={conv_len}, usable half-window={fund_win_half} < 64)"
+        ));
+    }
     let harm_fft_len = ((2 * fund_win_half + 1) * 2).next_power_of_two().max(2_048);
     let h_r2c = planner.plan_fft_forward(harm_fft_len);
     let mut h_scratch = h_r2c.make_scratch_vec();

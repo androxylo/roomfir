@@ -187,6 +187,8 @@ pub struct VerifyAcousticArgs {
     pub confirm_playback: bool,
     pub through_player: bool,
     pub timing_ref: bool,
+    /// Refuse to overwrite non-roomfir files in `out_dir` (CLI1 / RC10, enabled in MCP).
+    pub guard_existing_dir: bool,
 }
 
 /// JSON-serializable output emitted by `roomfir verify-acoustic --json`.
@@ -231,6 +233,8 @@ pub struct OptimizeArgs {
     pub timing_ref: bool,
     pub allow_fail: bool,
     pub wav_format: WavOutputFormat,
+    /// Refuse to overwrite non-roomfir files in `out_dir` (CLI1 / RC10, enabled in MCP).
+    pub guard_existing_dir: bool,
 }
 
 /// JSON-serializable output emitted by `roomfir optimize --json`.
@@ -279,6 +283,23 @@ pub struct RoomReportArgs {
     pub confirm_playback: bool,
     pub through_player: bool,
     pub timing_ref: bool,
+    /// Refuse to overwrite non-roomfir files in `out_dir` (CLI1 / RC10, enabled in MCP).
+    pub guard_existing_dir: bool,
+}
+
+fn guard_non_roomfir_file(out_dir: &Path, filename: &str, expected_marker: &str) -> Result<(), String> {
+    let target = out_dir.join(filename);
+    if target.exists() {
+        let content = fs::read_to_string(&target).unwrap_or_default();
+        if !content.contains(expected_marker) {
+            return Err(format!(
+                "refusing to overwrite unrelated '{}' (missing roomfir marker '{}')",
+                target.display(),
+                expected_marker
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// JSON-serializable AI-agent integration playbook & command/MCP catalog (`roomfir agent-guide`).
@@ -837,6 +858,9 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
 
     let report = evaluate_acoustic_verification(&session, &reference, &cfg)?;
     let out_dir = args.out_dir.as_deref().unwrap_or(&args.profile_dir);
+    if args.guard_existing_dir {
+        guard_non_roomfir_file(out_dir, "verify_report.md", "roomfir Acoustic Self-Verification Report")?;
+    }
     let exported = export_acoustic_verification_report(out_dir, &report)?;
     let abs_prof = fs::canonicalize(&args.profile_dir).unwrap_or_else(|_| args.profile_dir.clone());
 
@@ -1290,17 +1314,25 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
     let stop = AtomicBool::new(false);
 
     let exp = if args.simulate_seed {
-        let ir_l = seed_set.left[0]
+        let l_meas = seed_set
+            .left
+            .first()
+            .ok_or_else(|| "seed measurements contain no Left channel for --simulate-seed".to_string())?;
+        let r_meas = seed_set
+            .right
+            .first()
+            .ok_or_else(|| "seed measurements contain no Right channel for --simulate-seed".to_string())?;
+        let ir_l = l_meas
             .ir
             .clone()
             .ok_or_else(|| "simulated optimize requires time-domain IR on Left seed".to_string())?;
-        let ir_r = seed_set.right[0]
+        let ir_r = r_meas
             .ir
             .clone()
             .ok_or_else(|| "simulated optimize requires time-domain IR on Right seed".to_string())?;
-        let sr = seed_set.left[0]
+        let sr = l_meas
             .sample_rate_hz
-            .or(seed_set.right[0].sample_rate_hz)
+            .or(r_meas.sample_rate_hz)
             .unwrap_or(48_000);
         let mut sim = SimulatedRoomTransceiver::new(sr, ir_l, ir_r);
         run_recursive_optimization(
@@ -1338,6 +1370,10 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
         .map(|p| p.display().to_string())
         .collect::<Vec<_>>()
         .join(", ");
+    if args.guard_existing_dir {
+        guard_non_roomfir_file(&args.out_dir, "verify_report.md", "roomfir Acoustic Self-Verification Report")?;
+        guard_non_roomfir_file(&args.out_dir, "experiment_report.md", "Recursive Self-Improving")?;
+    }
     let (_manifest, _peak_exp, paths, published) = export_room_profile_with_options(
         &args.out_dir,
         &source_label,
@@ -1346,13 +1382,22 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
         args.wav_format,
         ExportOptions {
             allow_fail: args.allow_fail,
-            guard_existing_dir: false,
+            guard_existing_dir: args.guard_existing_dir,
         },
     )?;
 
-    let verify_paths =
-        export_acoustic_verification_report(&args.out_dir, &exp.best_verify_report)?;
-    let exp_paths = export_experiment_report(&args.out_dir, &exp)?;
+    let (verify_report_md, exp_report_md, exp_log_json) = if published {
+        let verify_paths =
+            export_acoustic_verification_report(&args.out_dir, &exp.best_verify_report)?;
+        let exp_paths = export_experiment_report(&args.out_dir, &exp)?;
+        (
+            verify_paths.report_md.display().to_string(),
+            exp_paths.report_md.display().to_string(),
+            exp_paths.log_json.display().to_string(),
+        )
+    } else {
+        (String::new(), String::new(), String::new())
+    };
     let abs_dir = fs::canonicalize(&paths.dir).unwrap_or_else(|_| paths.dir.clone());
 
     Ok(OptimizeOutput {
@@ -1360,9 +1405,9 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
         profile_dir: abs_dir.display().to_string(),
         wav_352800: paths.wav_352800.display().to_string(),
         wav_384000: paths.wav_384000.display().to_string(),
-        experiment_report_md: exp_paths.report_md.display().to_string(),
-        experiment_log_json: exp_paths.log_json.display().to_string(),
-        verify_report_md: verify_paths.report_md.display().to_string(),
+        experiment_report_md: exp_report_md,
+        experiment_log_json: exp_log_json,
+        verify_report_md,
         simulated: args.simulate_seed,
         experiment: exp.log_summary(),
         best_verify_report: exp.best_verify_report,
@@ -1571,17 +1616,25 @@ pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> 
         };
         let stop = AtomicBool::new(false);
         let session = if args.simulate_seed {
-            let ir_l = seed_set.left[0]
+            let l_meas = seed_set
+                .left
+                .first()
+                .ok_or_else(|| "seed measurements contain no Left channel for --simulate-seed".to_string())?;
+            let r_meas = seed_set
+                .right
+                .first()
+                .ok_or_else(|| "seed measurements contain no Right channel for --simulate-seed".to_string())?;
+            let ir_l = l_meas
                 .ir
                 .clone()
                 .ok_or_else(|| "simulated room-report requires time-domain IR on Left seed".to_string())?;
-            let ir_r = seed_set.right[0]
+            let ir_r = r_meas
                 .ir
                 .clone()
                 .ok_or_else(|| "simulated room-report requires time-domain IR on Right seed".to_string())?;
-            let sr = seed_set.left[0]
+            let sr = l_meas
                 .sample_rate_hz
-                .or(seed_set.right[0].sample_rate_hz)
+                .or(r_meas.sample_rate_hz)
                 .unwrap_or(48_000);
             let mut sim = SimulatedRoomTransceiver::new(sr, ir_l, ir_r);
             run_verification_session(
@@ -1623,6 +1676,9 @@ pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> 
         .out_dir
         .clone()
         .unwrap_or_else(|| default_report_dir(&args.profile_dir));
+    if args.guard_existing_dir {
+        guard_non_roomfir_file(&out_dir, "speakers_room_report.md", "## 1. Detected Speaker Topology")?;
+    }
     let title = args
         .title
         .clone()

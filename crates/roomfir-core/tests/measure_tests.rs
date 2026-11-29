@@ -359,4 +359,225 @@ fn phase3_simulated_6_pass_session_calibrates_and_flattens_room_mode() {
         peak_act.abs() < 2.0,
         "filter-active capture should flatten 100 Hz mode, got {peak_act:+.2} dB"
     );
+    // SES6: verify exact lag recovery matches the injected loop_latency_samples!
+    assert_eq!(
+        session.left_bypass.lag_samples, 612,
+        "expected recovered lag == injected 612 samples, got {}",
+        session.left_bypass.lag_samples
+    );
+}
+
+#[test]
+fn swp1_swp2_deconv_guards_near_edge_peak_and_short_sweep_h2_leakage() {
+    let sr = 48_000u32;
+    let sweep = generate_exponential_sweep(SweepConfig {
+        sample_rate_hz: sr,
+        start_hz: 20.0,
+        end_hz: 20_000.0,
+        duration_s: 1.0,
+        level_dbfs: -12.0,
+    })
+    .unwrap();
+
+    // SWP1: a capture whose deconvolved IR peak lands within 64 samples of conv_len - 1 MUST
+    // return Err cleanly instead of panicking with an out-of-bounds slice index!
+    let mut edge_sweep = sweep.clone();
+    edge_sweep.samples = vec![0.0_f64; 256];
+    edge_sweep.samples[15] = 1.0;
+    edge_sweep.inverse_filter = vec![0.0_f64; 256];
+    edge_sweep.inverse_filter[240] = 1.0;
+    let mut edge_rec = vec![0.0_f64; 256];
+    edge_rec[240] = 1.0; // peak lands at 480 out of conv_len = 511 -> only 30 samples from end!
+    let res = deconvolve_sweep(&edge_rec, &edge_sweep, 0.2);
+    assert!(
+        res.is_err(),
+        "SWP1: peak within 64 samples of buffer end must return Err, got {res:?}"
+    );
+    assert!(
+        res.unwrap_err().contains("buffer edge"),
+        "SWP1: expected buffer edge error message"
+    );
+
+    // SWP2: ultra-short sweep where L*ln(2) < 15 ms must return Err cleanly.
+    let tiny_sweep = generate_exponential_sweep(SweepConfig {
+        sample_rate_hz: sr,
+        start_hz: 20.0,
+        end_hz: 20_000.0,
+        duration_s: 0.12,
+        level_dbfs: -12.0,
+    })
+    .unwrap();
+    let mut tiny_rec = tiny_sweep.samples.clone();
+    tiny_rec.resize(tiny_rec.len() + 2048, 0.0);
+    assert!(
+        deconvolve_sweep(&tiny_rec, &tiny_sweep, 0.2).is_err(),
+        "SWP2: ultra-short sweep without H2 separation must return Err"
+    );
+
+    // SWP2: 0.8 s sweep with strong quadratic H2 (L*ln(2) ~= 80 ms < 100 ms) must clamp pre-window
+    // strictly inside H2-free region so linear IR pre-peak stays clean (no -30 dB H2 spike!).
+    let short_sweep = generate_exponential_sweep(SweepConfig {
+        sample_rate_hz: sr,
+        start_hz: 20.0,
+        end_hz: 20_000.0,
+        duration_s: 0.8,
+        level_dbfs: -6.0,
+    })
+    .unwrap();
+    let mut nl = short_sweep
+        .samples
+        .iter()
+        .map(|&x| x + 0.12 * x * x)
+        .collect::<Vec<_>>();
+    nl.resize(nl.len() + 4_096, 0.0);
+    let dec = deconvolve_sweep(&nl, &short_sweep, 0.2).unwrap();
+    let h2_samples = (short_sweep.rate_l_s * (2.0_f64).ln() * f64::from(sr)).round() as usize;
+    assert!(
+        dec.ir_peak_index < h2_samples,
+        "SWP2: pre-peak window ({}) must be strictly shorter than H2 offset ({h2_samples})",
+        dec.ir_peak_index
+    );
+}
+
+#[test]
+fn ses2_ses3_ses4_ses5_duration_limit_preplayback_clip_guard_and_continuous_alignment() {
+    use ap_capture::CapturedAudio;
+    use roomfir_core::measure::session::{
+        AcousticTransceiver, validate_hardware_capture_duration,
+    };
+
+    // SES2: durations exceeding 120 s must return Err instead of silently truncating at 119 s.
+    assert!(validate_hardware_capture_duration(119.5, 1.2).is_err());
+    assert!((validate_hardware_capture_duration(40.0, 1.2).unwrap() - 41.2).abs() < 1e-9);
+
+    // SES3: a filter pushing rendered playback peak > 1.0 MUST abort BEFORE playing!
+    struct PanicIfPlayedTransceiver;
+    impl AcousticTransceiver for PanicIfPlayedTransceiver {
+        fn device_names(&self) -> (String, String) {
+            ("MockDAC".into(), "MockMic".into())
+        }
+        fn capture_rate_hz(&self) -> u32 {
+            48_000
+        }
+        fn play_and_capture(
+            &mut self,
+            _: &[f64],
+            _: &[f64],
+            _: u32,
+            _: f64,
+            _: &AtomicBool,
+        ) -> Result<CapturedAudio, String> {
+            panic!("SES3 violation: transceiver was called despite clipped playback buffer!");
+        }
+    }
+    let mut loud_fir = vec![0.0_f64; 1024];
+    loud_fir[0] = 4.0; // +12 dB gain -> pushes -3 dBFS sweep well past 1.0!
+    let mut scfg = SessionConfig::default();
+    scfg.verify.sweep_level_dbfs = -6.0;
+    scfg.verify.sweep_duration_s = 1.0;
+    scfg.playback_gain_db = 0.0;
+    let stop = AtomicBool::new(false);
+    let mut guard_tx = PanicIfPlayedTransceiver;
+    let err = run_verification_session(
+        &mut guard_tx,
+        &loud_fir,
+        &loud_fir,
+        384_000,
+        &DualMicCalibration::default(),
+        &scfg,
+        &stop,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("clip guard"),
+        "expected pre-playback clip guard error, got: {err}"
+    );
+
+    // SES5 + SES6: exercise continuous 6-pass mode alignment + exact inter-channel arrival delay!
+    struct ContinuousSimTransceiver {
+        inner: SimulatedRoomTransceiver,
+    }
+    impl AcousticTransceiver for ContinuousSimTransceiver {
+        fn device_names(&self) -> (String, String) {
+            self.inner.device_names()
+        }
+        fn capture_rate_hz(&self) -> u32 {
+            self.inner.capture_rate_hz()
+        }
+        fn play_and_capture(
+            &mut self,
+            l: &[f64],
+            r: &[f64],
+            rr: u32,
+            dur: f64,
+            stop: &AtomicBool,
+        ) -> Result<CapturedAudio, String> {
+            self.inner.play_and_capture(l, r, rr, dur, stop)
+        }
+        fn play_and_capture_continuous(
+            &mut self,
+            passes: &[(&[f64], &[f64])],
+            render_rate_hz: u32,
+            gap_s: f64,
+            stop_flag: &AtomicBool,
+        ) -> Result<Option<(CapturedAudio, Vec<f64>)>, String> {
+            let sr_f = f64::from(render_rate_hz);
+            let lead = (0.3 * sr_f).round() as usize;
+            let gap = (gap_s.max(0.5) * sr_f).round() as usize;
+            let trail = (0.4 * sr_f).round() as usize;
+            let mut full_l = vec![0.0_f64; lead];
+            let mut full_r = vec![0.0_f64; lead];
+            let mut starts = Vec::with_capacity(passes.len());
+            for (idx, (l, r)) in passes.iter().enumerate() {
+                starts.push((full_l.len() as f64) / sr_f);
+                let n = l.len().min(r.len());
+                full_l.extend_from_slice(&l[..n]);
+                full_r.extend_from_slice(&r[..n]);
+                if idx + 1 < passes.len() {
+                    full_l.resize(full_l.len() + gap, 0.0);
+                    full_r.resize(full_r.len() + gap, 0.0);
+                }
+            }
+            full_l.resize(full_l.len() + trail, 0.0);
+            full_r.resize(full_r.len() + trail, 0.0);
+            let dur_s = (full_l.len() as f64) / sr_f + 0.5;
+            let cap = self
+                .inner
+                .play_and_capture(&full_l, &full_r, render_rate_hz, dur_s, stop_flag)?;
+            Ok(Some((cap, starts)))
+        }
+    }
+
+    let sr = 48_000u32;
+    let mut room_l = vec![0.0_f64; 2_048];
+    let mut room_r = vec![0.0_f64; 2_048];
+    room_l[0] = 1.0;
+    room_r[12] = 1.0; // Right delayed by exact +12 samples (250 us)
+    let mut sim = ContinuousSimTransceiver {
+        inner: SimulatedRoomTransceiver::new(sr, room_l, room_r),
+    };
+    sim.inner.loop_latency_samples = 420;
+    let mut unity_fir = vec![0.0_f64; 1024];
+    unity_fir[0] = 1.0;
+    let mut ccfg = SessionConfig::default();
+    ccfg.verify.sweep_duration_s = 1.0;
+    ccfg.verify.sweep_level_dbfs = -15.0;
+    ccfg.tail_s = 0.5;
+    let sess = run_verification_session(
+        &mut sim,
+        &unity_fir,
+        &unity_fir,
+        384_000,
+        &DualMicCalibration::default(),
+        &ccfg,
+        &stop,
+    )
+    .unwrap();
+    assert!(sess.left_bypass.measurement.used_timing_ref);
+    assert_eq!(sess.left_bypass.lag_samples, 0);
+    assert_eq!(
+        sess.right_bypass.lag_samples - sess.left_bypass.lag_samples,
+        12,
+        "continuous mode must recover exact +12 sample L/R arrival offset"
+    );
 }

@@ -635,6 +635,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 confirm_playback,
                 through_player,
                 timing_ref,
+                guard_existing_dir: false,
             })?;
             if json {
                 let s = serde_json::to_string_pretty(&res)
@@ -713,6 +714,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 timing_ref,
                 allow_fail,
                 wav_format,
+                guard_existing_dir: false,
             })?;
             if json {
                 let s = serde_json::to_string_pretty(&res)
@@ -721,7 +723,11 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             } else {
                 print!("{}", format_optimize_human(&res));
             }
-            Ok(ExitCode::SUCCESS)
+            if res.published {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(3))
+            }
         }
         Commands::Devices { json } => {
             let out = run_devices()?;
@@ -776,6 +782,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 confirm_playback,
                 through_player,
                 timing_ref,
+                guard_existing_dir: false,
             })?;
             if json {
                 let s = serde_json::to_string_pretty(&rep)

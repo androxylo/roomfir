@@ -29,12 +29,19 @@ pub struct PeakExpansionRow {
     pub worst_db: f64,
 }
 
-/// Complete per-band peak expansion table published alongside the room profile.
+/// Complete per-band empirical peak expansion table plus strict mathematical `L1` (`||h||_1`)
+/// upper bound published alongside the room profile (RPT3 / ULTIMATE §8.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PeakExpansionTable {
     pub sample_rate_hz: u32,
     pub overall_worst_ratio: f64,
     pub overall_worst_db: f64,
+    /// Strict mathematical BIBO peak-gain upper bound `max(||h_L||_1, ||h_R||_1)` (linear ratio).
+    #[serde(default)]
+    pub l1_upper_bound_ratio: f64,
+    /// Strict mathematical `L1` upper bound in dB (`20 * log10(l1_upper_bound_ratio)`).
+    #[serde(default)]
+    pub l1_upper_bound_db: f64,
     pub rows: Vec<PeakExpansionRow>,
 }
 
@@ -250,10 +257,15 @@ pub fn compute_peak_expansion(
         });
     }
 
+    let l1_l: f64 = left.iter().map(|v| v.abs()).sum();
+    let l1_r: f64 = right.iter().map(|v| v.abs()).sum();
+    let l1_upper_bound_ratio = l1_l.max(l1_r).max(overall_worst_ratio);
     Ok(PeakExpansionTable {
         sample_rate_hz,
         overall_worst_ratio,
         overall_worst_db: mag_to_db(overall_worst_ratio),
+        l1_upper_bound_ratio,
+        l1_upper_bound_db: mag_to_db(l1_upper_bound_ratio),
         rows,
     })
 }

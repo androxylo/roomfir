@@ -33,15 +33,28 @@ fn svg_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 fn log_x(f: f64, f_min: f64, f_max: f64, x0: f64, w: f64) -> f64 {
-    let t = ((f.max(f_min).min(f_max) / f_min).ln() / (f_max / f_min).ln()).clamp(0.0, 1.0);
+    if !f.is_finite() || !f_min.is_finite() || !f_max.is_finite() || f_min <= 0.0 || f_max <= f_min
+    {
+        return x0;
+    }
+    let denom = (f_max / f_min).ln();
+    if !denom.is_finite() || denom <= 1e-12 {
+        return x0;
+    }
+    let t = ((f.clamp(f_min, f_max) / f_min).ln() / denom).clamp(0.0, 1.0);
     x0 + t * w
 }
 
 fn lin_y(val: f64, y_min: f64, y_max: f64, y0: f64, h: f64) -> f64 {
-    let t = ((val - y_min) / (y_max - y_min).max(1e-9)).clamp(0.0, 1.0);
+    if !val.is_finite() || !y_min.is_finite() || !y_max.is_finite() {
+        return y0 + 0.5 * h;
+    }
+    let span = (y_max - y_min).max(1e-9);
+    let t = ((val - y_min) / span).clamp(0.0, 1.0);
     y0 + h * (1.0 - t)
 }
 
@@ -683,8 +696,24 @@ pub fn render_csd_waterfall_svg(
             );
         }
 
-        let n_slices = wf.slices_db.len().max(1);
+        // RPT8: guard malformed or empty waterfall matrices cleanly instead of panicking.
+        if wf.freqs_hz.len() < 2 || wf.slices_db.is_empty() || wf.times_ms.is_empty() {
+            let _ = writeln!(
+                svg,
+                r#"  <text x="{:.1}" y="{:.1}" fill="{MUTED}" font-size="12" text-anchor="middle">No waterfall data available</text>"#,
+                px0 + pw * 0.5,
+                py0 + ph * 0.5
+            );
+            continue;
+        }
+
+        let n_slices = wf.slices_db.len().min(wf.times_ms.len()).max(1);
         for s_idx in 0..n_slices {
+            let slice = &wf.slices_db[s_idx];
+            let n_bins = wf.freqs_hz.len().min(slice.len());
+            if n_bins < 2 {
+                continue;
+            }
             let depth_t = if n_slices > 1 {
                 1.0 - (s_idx as f64) / ((n_slices - 1) as f64)
             } else {
@@ -697,12 +726,16 @@ pub fn render_csd_waterfall_svg(
             let mut poly = String::with_capacity(2048);
             let mut line = String::with_capacity(2048);
             let first_x = log_x(wf.freqs_hz[0], f_min, f_max, ox, plot_w);
-            let last_x = log_x(*wf.freqs_hz.last().unwrap(), f_min, f_max, ox, plot_w);
+            let last_x = log_x(wf.freqs_hz[n_bins - 1], f_min, f_max, ox, plot_w);
             let _ = write!(poly, "{first_x:.1},{floor_y:.1} ");
 
-            let slice = &wf.slices_db[s_idx];
-            for (i, &f) in wf.freqs_hz.iter().enumerate() {
-                let db = slice[i].clamp(db_min, db_max);
+            for i in 0..n_bins {
+                let f = wf.freqs_hz[i];
+                let db = if slice[i].is_finite() {
+                    slice[i].clamp(db_min, db_max)
+                } else {
+                    db_min
+                };
                 let amp_t = (db - db_min) / (db_max - db_min);
                 let x = log_x(f, f_min, f_max, ox, plot_w);
                 let y = floor_y - amp_t * z_height;

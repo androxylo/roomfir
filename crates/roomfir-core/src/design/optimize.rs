@@ -268,6 +268,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
 
     let mut iterations: Vec<ExperimentIterationReport> = Vec::with_capacity(opt_cfg.max_iterations);
     let mut best_iteration = 0usize;
+    let mut best_passes_gates = false;
     let mut best_score = f64::INFINITY;
     let mut best_design: Option<DesignResult> = None;
     let mut best_session: Option<CapturedSession> = None;
@@ -296,6 +297,9 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
         let reference =
             AcousticReference::from_design(&current_design, cfg, Some(iter_hash))?;
         let verify_report = evaluate_acoustic_verification(&session, &reference, cfg)?;
+        // OPT1 + OPT3: re-evaluate static criteria (including C2 spatial spread & C3/C4/C7) on
+        // every candidate iteration so the optimizer cannot overfit or ship a failing design.
+        let static_criteria = crate::report::criteria::evaluate_criteria(&current_design, cfg)?;
 
         // Analyze live active direct-sound phase on L & R to quantify residual crossover group delay!
         let active_phase_l = analyze_captured_phase(&session.left_active.measurement, &grid);
@@ -344,6 +348,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             (None, None) => 0.0,
         };
         let prering_pen = (verify_report.t4_pre_ringing_db - (-20.0)).max(0.0) * 0.5;
+        let spatial_pen = (static_criteria.c2_spatial_max_err_db - 2.0).max(0.0) * 0.5;
         let clip_pen = if verify_report.t9_playback_clipped_samples > 0
             || verify_report.t8_capture_clipped_samples > 0
         {
@@ -356,9 +361,28 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             + 0.55 * lr_match_rms
             + 1.5 * (xo_gd_l + xo_gd_r)
             + prering_pen
+            + spatial_pen
             + clip_pen;
 
-        let improved = iter == 0 || score < best_score - opt_cfg.min_score_improvement;
+        // OPT1: strict lexicographic selection — a criteria-passing design (C9 && static C1–C7)
+        // ALWAYS beats a failing design, regardless of magnitude-only score!
+        let iter_passes_gates = verify_report.c9_passed && static_criteria.all_passed;
+        let is_new_best = if iter == 0 {
+            true
+        } else if iter_passes_gates != best_passes_gates {
+            iter_passes_gates
+        } else {
+            score < best_score
+        };
+        let improved = if iter == 0 {
+            true
+        } else if iter_passes_gates && !best_passes_gates {
+            true
+        } else if !iter_passes_gates && best_passes_gates {
+            false
+        } else {
+            score < best_score - opt_cfg.min_score_improvement
+        };
         let iter_rep = ExperimentIterationReport {
             iteration: iter,
             score,
@@ -384,7 +408,8 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
         };
         iterations.push(iter_rep);
 
-        if iter == 0 || score < best_score {
+        if is_new_best {
+            best_passes_gates = iter_passes_gates;
             best_score = score;
             best_iteration = iter;
             best_design = Some(current_design.clone());
@@ -719,17 +744,20 @@ fn update_correction_curve_from_residual(
         let mut step = opt_cfg.mag_damping
             * smooth_err[i].clamp(-opt_cfg.max_residual_trim_db, opt_cfg.max_residual_trim_db);
 
-        // Respect C4 null guard and C3 LF rolloff: never add positive residual boost into a guarded
-        // null or below the speaker's natural -6 dB rolloff!
+        // OPT4: Respect C4 null guard (block steps of EITHER sign at guarded nulls so nulls are
+        // neither boosted nor carved deeper toward -20 dB) and C3 LF rolloff (block boost below f6).
         let guarded = null_guard.is_non_min_phase_null[i]
             || null_guard.is_position_null[i]
             || null_guard.null_severity_01[i] > 0.15;
-        if (guarded || f < lf_rolloff_hz) && step > 0.0 {
-            step = 0.0;
-        }
-
         let cap = prev.effective_boost_cap_db[i].min(cfg.design.max_boost_db);
-        let updated = (prev.correction_db[i] + step).clamp(-cfg.design.max_cut_db, cap);
+        let updated = if guarded {
+            prev.correction_db[i].min(0.0).clamp(-cfg.design.max_cut_db, cap)
+        } else {
+            if f < lf_rolloff_hz && step > 0.0 {
+                step = 0.0;
+            }
+            (prev.correction_db[i] + step).clamp(-cfg.design.max_cut_db, cap)
+        };
         raw_next_db[i] = updated * band_w;
     }
 

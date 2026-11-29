@@ -1,7 +1,6 @@
 /target
 /filters
 /captures
-Cargo.lock
 *.wav
 *.mdat
 !crates/*/tests/fixtures/**

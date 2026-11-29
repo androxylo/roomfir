@@ -541,20 +541,21 @@ pub fn generate_room_report(
 }
 
 fn format_room_report_markdown(r: &RoomReportData) -> String {
+    let md_esc = crate::report::rew_export::sanitize_markdown_inline;
     let mut md = String::with_capacity(8_192);
-    let _ = writeln!(md, "# {}\n", r.title);
+    let _ = writeln!(md, "# {}\n", md_esc(&r.title));
     let _ = writeln!(
         md,
         "> **Measurement Setup:** DAC `{}` · Mic `{}` ({:.0}° listening position, cal `{}`) · Path `{}` · Max Boost `G_c = {:.2} dB`",
-        r.dac_name,
-        r.mic_name,
+        md_esc(&r.dac_name),
+        md_esc(&r.mic_name),
         r.mic_angle_deg,
-        r.cal_source_name.as_deref().unwrap_or("none"),
-        r.playback_tier,
+        md_esc(r.cal_source_name.as_deref().unwrap_or("none")),
+        md_esc(&r.playback_tier),
         r.max_boost_db
     );
     if let Some(ref hash) = r.active_profile_hash {
-        let _ = writeln!(md, "> **Active FIR Profile Hash:** `{hash}`");
+        let _ = writeln!(md, "> **Active FIR Profile Hash:** `{}`", md_esc(hash));
     }
     let _ = writeln!(md);
 

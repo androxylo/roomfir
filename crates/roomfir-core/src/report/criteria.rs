@@ -380,7 +380,12 @@ pub fn evaluate_criteria(
     let c5_pass = c5_pre_ringing_db <= c5_limit_db;
     let c6_delay_tol_samples = if cfg.design.crossover_phase_linearize { 24.0 } else { 1.0 };
     let c6_pass = c6_lr_max_diff_db <= 0.5 && c6_delay_err_samples <= c6_delay_tol_samples;
-    let c7_pass = f352.ultrasonic_max_dev_db <= 0.05 && f384.ultrasonic_max_dev_db <= 0.05;
+    // OPT2 (DS3): Gate tap-tail truncation error inside C7 so a tap-starved filter with an audible
+    // truncated tail cannot silently pass C1–C9.
+    const MAX_TRUNCATION_ERROR_DB: f64 = -45.0;
+    let c7_pass = f352.ultrasonic_max_dev_db <= 0.05
+        && f384.ultrasonic_max_dev_db <= 0.05
+        && truncation_error_db <= MAX_TRUNCATION_ERROR_DB;
 
     let checks = vec![
         CriterionCheck {
@@ -432,8 +437,8 @@ pub fn evaluate_criteria(
             id: "C7".to_string(),
             passed: c7_pass,
             summary: format!(
-                "ultrasonic dev vs 0 dB unity: 352.8k={:.4} dB, 384k={:.4} dB (<=0.05), trunc={:.1} dB",
-                f352.ultrasonic_max_dev_db, f384.ultrasonic_max_dev_db, truncation_error_db
+                "ultrasonic dev vs 0 dB unity: 352.8k={:.4} dB, 384k={:.4} dB (<=0.05), trunc={:.1} dB (<={:.0} dB)",
+                f352.ultrasonic_max_dev_db, f384.ultrasonic_max_dev_db, truncation_error_db, MAX_TRUNCATION_ERROR_DB
             ),
         },
     ];

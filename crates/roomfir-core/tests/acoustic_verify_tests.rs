@@ -441,6 +441,24 @@ fn phase4_negative_tests_genuinely_fail_t1_t2_t4_t6_t8_t9_and_c9() {
     assert!(!rep_clip.t8_passed, "T8 MUST fail on high THD / capture clipping");
     assert!(!rep_clip.t9_passed, "T9 MUST fail on capture overs");
     assert!(!rep_clip.c9_passed);
+
+    // 6. RPT4: T3-only failure (tampered predicted_corr_left_db) MUST fail C9!
+    let mut bad_t3_ref = reference.clone();
+    for v in &mut bad_t3_ref.predicted_corr_left_db {
+        *v += 6.0;
+    }
+    let rep_t3_only = evaluate_acoustic_verification(&sess_prering, &bad_t3_ref, &cfg).expect("t3");
+    assert!(!rep_t3_only.t3_passed, "RPT4: tampered predicted FIR must fail T3");
+    assert!(!rep_t3_only.c9_passed, "RPT4: C9 MUST fail when T3 fails");
+
+    // 7. OPT5 / RPT5: empty/degenerate evaluation band MUST fail T2/C8, T3, T6, and C9 (never vacuous PASS)!
+    let mut deg_ref = reference.clone();
+    deg_ref.eff_lo_hz = 18_000.0;
+    deg_ref.eff_hi_hz = 17_000.0; // inverted empty band!
+    let rep_deg = evaluate_acoustic_verification(&sess_prering, &deg_ref, &cfg).expect("deg");
+    assert!(!rep_deg.t2_passed && !rep_deg.c8_passed, "RPT5: empty band MUST fail T2/C8");
+    assert!(!rep_deg.t3_passed, "RPT5: empty band MUST fail T3");
+    assert!(!rep_deg.c9_passed, "RPT5: empty band MUST fail C9");
 }
 
 #[test]

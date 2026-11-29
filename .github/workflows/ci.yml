@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build, Format, Clippy & Test (hardware-free)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout roomfir
+        uses: actions/checkout@v4
+        with:
+          path: roomfir
+
+      - name: Checkout sibling audiophile_player
+        uses: actions/checkout@v4
+        with:
+          repository: androxylo/audiophile_player
+          path: audiophile_player
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            roomfir -> target
+            audiophile_player -> target
+
+      - name: Check formatting (roomfir)
+        working-directory: roomfir
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (ap-capture)
+        working-directory: audiophile_player
+        run: cargo clippy -p ap-capture --all-targets -- -D warnings
+
+      - name: Test ap-capture (hardware-free)
+        working-directory: audiophile_player
+        run: cargo test -p ap-capture
+
+      - name: Clippy (roomfir workspace)
+        working-directory: roomfir
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test roomfir workspace (hardware-free)
+        working-directory: roomfir
+        run: cargo test --workspace

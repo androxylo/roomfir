@@ -40,9 +40,12 @@ pub struct PhaseAnalysis {
     pub min_phase_rad: Vec<f64>,
     /// Unwrapped excess phase `measured_phase_rad - min_phase_rad` anchored near 0 in treble (rad).
     pub excess_phase_rad: Vec<f64>,
-    /// 1/3-octave smoothed excess group delay `-d(phi_ex)/d(omega)` (ms) from tight direct FDW (mid-high).
+    /// 1/3-octave smoothed excess group delay `-d(phi_ex)/d(omega)` (ms) from direct-sound FDW
+    /// (8-cycle / 40 ms bass-floor window, preventing 50–80 ms room reflection comb spikes while
+    /// resolving >= 4 cycles above ~100 Hz for 2-way & 3-way crossover detection).
     pub excess_gd_ms: Vec<f64>,
-    /// 1/3-octave smoothed low-mid excess group delay (ms) from 180 ms bass/mid FDW (for 3-way detection).
+    /// Low/mid excess group delay (ms) used for 3-way low/mid crossover detection (direct-sound
+    /// 8-cycle / 40 ms FDW window; see ANL1).
     pub low_mid_excess_gd_ms: Vec<f64>,
     /// Auto-detected mid/high acoustic crossover frequency (Hz) in `1,000–6,000 Hz`.
     pub detected_crossover_hz: Option<f64>,

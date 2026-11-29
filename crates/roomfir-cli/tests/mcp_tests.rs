@@ -417,6 +417,54 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     assert!(prof_dir.join("verify_report.json").is_file());
     assert!(prof_dir.join("verify_report.md").is_file());
 
+    // 10. CLI1: reject parent-directory traversal ('..') AND refuse overwriting unrelated files!
+    let trav_dir = prof_dir.join("..").join("escape_forbidden");
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 16,
+        "method": "tools/call",
+        "params": {
+            "name": "generate_room_report",
+            "arguments": {
+                "profile_dir": prof_dir.to_str().unwrap(),
+                "out_dir": trav_dir.to_str().unwrap(),
+                "offline": true
+            }
+        }
+    })).unwrap());
+    let trav_err = recv();
+    assert_eq!(trav_err["result"]["isError"], true);
+    assert!(
+        trav_err["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("..")
+    );
+
+    let foreign_dir = tmp.join("foreign_dir");
+    fs::create_dir_all(&foreign_dir).unwrap();
+    fs::write(foreign_dir.join("speakers_room_report.md"), "my unrelated notes").unwrap();
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 17,
+        "method": "tools/call",
+        "params": {
+            "name": "generate_room_report",
+            "arguments": {
+                "profile_dir": prof_dir.to_str().unwrap(),
+                "out_dir": foreign_dir.to_str().unwrap(),
+                "offline": true
+            }
+        }
+    })).unwrap());
+    let guard_err = recv();
+    assert_eq!(guard_err["result"]["isError"], true);
+    assert_eq!(
+        fs::read_to_string(foreign_dir.join("speakers_room_report.md")).unwrap(),
+        "my unrelated notes",
+        "CLI1: unrelated file must not be overwritten by MCP generate_room_report"
+    );
+
     drop(send_raw);
     drop(stdin);
     let status = child.wait().unwrap();
