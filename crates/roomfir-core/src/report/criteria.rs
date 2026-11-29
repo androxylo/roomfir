@@ -13,6 +13,7 @@ use crate::config::RoomfirConfig;
 use crate::design::DesignResult;
 use crate::design::align::DelaySource;
 use crate::design::synthesize::SynthesizedStereoFilter;
+use crate::report::acoustic_verify::{AcousticCriteriaSummary, AcousticVerificationReport};
 
 /// Approximate Schroeder transition frequency separating modal bass from direct-sound mids (Hz).
 pub const DEFAULT_SCHROEDER_HZ: f64 = 250.0;
@@ -60,6 +61,25 @@ pub struct CriteriaReport {
     pub checks: Vec<CriterionCheck>,
     pub all_passed: bool,
     pub boost_map: Vec<BandGainEntry>,
+    /// Optional closed-loop acoustic self-verification results (real C8, acoustic C5/C6, and C9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acoustic_verification: Option<AcousticCriteriaSummary>,
+}
+
+impl CriteriaReport {
+    /// Fold a closed-loop [`AcousticVerificationReport`] into this [`CriteriaReport`], adding real
+    /// `C8`, acoustic `C5`, acoustic `C6`, and aggregate `C9` checks and updating `all_passed`.
+    pub fn with_acoustic_verification(&self, acoustic: &AcousticVerificationReport) -> Self {
+        let mut out = self.clone();
+        out.acoustic_verification = Some(acoustic.to_criteria_summary());
+        for c in &acoustic.checks {
+            if matches!(c.id.as_str(), "T1" | "T2/C8" | "T4/C5" | "T6/C6" | "T8" | "T9" | "C9") {
+                out.checks.push(c.clone());
+            }
+        }
+        out.all_passed = out.all_passed && acoustic.c9_passed;
+        out
+    }
 }
 
 /// Standard ISO 1/3-octave center frequencies (20 Hz – 20 kHz, 31 bands).
@@ -411,6 +431,7 @@ pub fn evaluate_criteria(
         checks,
         all_passed,
         boost_map,
+        acoustic_verification: None,
     })
 }
 

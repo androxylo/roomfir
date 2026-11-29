@@ -4,6 +4,7 @@
 //! Reporting, acceptance criteria evaluation (C1–C7), per-band peak expansion (`peak_expansion.csv`),
 //! suite room-profile export (`ap.room_profile/1`), and standalone WAV verification against `ap-dsp`.
 
+pub mod acoustic_verify;
 pub mod criteria;
 pub mod peak_expansion;
 pub mod rew_export;
