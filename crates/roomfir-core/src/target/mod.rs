@@ -163,16 +163,18 @@ pub fn build_adaptive_target(
         target_db.push(base_curve_db[i] + sum_pen + inter_resonance_lift_db[i]);
 
         // Positive boost cap:
-        // - 0 dB at and below natural LF -6 dB rolloff (smooth 1/4-octave ramp above rolloff, C3).
+        // - 0 dB at and below natural LF -6 dB rolloff (with a tiny 0.06-oct zero shoulder and
+        //   smooth 0.30-oct raised-cosine ramp to full boost by +0.36 oct, preventing finite-FIR
+        //   Gibbs leakage across the C3 LF rolloff floor even for +8 dB open-baffle dipole EQ).
         // - 0 dB wherever resonance / decay / harmonic annoyance exceeds `block_boost_above_score`.
         let lf_factor = if target_cfg.respect_lf_rolloff {
             let oct_above = (freqs_hz[i] / bass.lf_rolloff_hz.max(1.0)).log2();
-            if oct_above <= 0.0 {
+            if oct_above <= 0.06 {
                 0.0
-            } else if oct_above >= 0.25 {
+            } else if oct_above >= 0.36 {
                 1.0
             } else {
-                0.5 * (1.0 - (PI * oct_above / 0.25).cos())
+                0.5 * (1.0 - (PI * (oct_above - 0.06) / 0.30).cos())
             }
         } else {
             1.0

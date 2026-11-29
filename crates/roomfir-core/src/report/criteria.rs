@@ -152,8 +152,8 @@ pub fn evaluate_criteria(
         .unwrap_or(48_000);
     let trans_factor = 2.0_f64.powf(0.18);
     let eff_hi = cfg.design.corr_max_hz.min(0.45 * f64::from(meas_sr)).min(grid.freqs_hz[grid.len() - 1]) / trans_factor;
-    let eff_lo_l = design.inspection.left.bass.lf_rolloff_hz.max(cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans_factor);
-    let eff_lo_r = design.inspection.right.bass.lf_rolloff_hz.max(cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans_factor);
+    let eff_lo_l = design.inspection.left_target.lf_rolloff_hz.max(cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans_factor);
+    let eff_lo_r = design.inspection.right_target.lf_rolloff_hz.max(cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans_factor);
 
     let mut c1_above = 0.0_f64;
     let mut c1_below = 0.0_f64;
@@ -217,7 +217,7 @@ pub fn evaluate_criteria(
                 &design.inspection.left.null_guard,
                 &design.left_correction,
                 eff_lo_l,
-                design.inspection.left.bass.lf_rolloff_hz,
+                design.inspection.left_target.lf_rolloff_hz,
             ),
             (
                 &pred_r_oct6,
@@ -229,7 +229,7 @@ pub fn evaluate_criteria(
                 &design.inspection.right.null_guard,
                 &design.right_correction,
                 eff_lo_r,
-                design.inspection.right.bass.lf_rolloff_hz,
+                design.inspection.right_target.lf_rolloff_hz,
             ),
         ];
 

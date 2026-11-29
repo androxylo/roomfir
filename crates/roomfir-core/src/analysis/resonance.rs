@@ -640,7 +640,6 @@ pub fn detect_room_resonances_multi_method(
 
     let mut fused = Vec::new();
     for f_c in clusters {
-        let idx = nearest(f_c);
         // Find matching magnitude resonance (if any within 0.22 oct).
         let mag_match = bass
             .resonances
@@ -713,11 +712,13 @@ pub fn detect_room_resonances_multi_method(
             .clamp(0.0, 1.0);
         let is_true_room_mode = methods.len() >= 2 || prominence_db >= 5.0 || decay_excess_db >= 6.0;
 
-        let dampening_applied_db = correction_db.and_then(|c| c.get(idx).copied());
-        let measured_reduction_db = active_minus_bypass_db.and_then(|d| d.get(idx).copied());
+        let resolved_freq_hz = mag_match.map(|r| r.freq_hz).unwrap_or(f_c);
+        let resolved_idx = nearest(resolved_freq_hz);
+        let dampening_applied_db = correction_db.and_then(|c| c.get(resolved_idx).copied());
+        let measured_reduction_db = active_minus_bypass_db.and_then(|d| d.get(resolved_idx).copied());
 
         fused.push(FusedRoomResonance {
-            freq_hz: mag_match.map(|r| r.freq_hz).unwrap_or(f_c),
+            freq_hz: resolved_freq_hz,
             prominence_db,
             decay_excess_db,
             excess_gd_ms,

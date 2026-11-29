@@ -102,6 +102,10 @@ pub struct RoomReportData {
     pub right_topology: Option<SpeakerTopology>,
     pub left_lf_rolloff_hz: f64,
     pub right_lf_rolloff_hz: f64,
+    #[serde(default)]
+    pub left_eq_lf_floor_hz: f64,
+    #[serde(default)]
+    pub right_eq_lf_floor_hz: f64,
     pub left_sub100_pair: Option<Sub100ResonancePair>,
     pub right_sub100_pair: Option<Sub100ResonancePair>,
     pub left_sub50_resonance: Option<BassResonance>,
@@ -501,6 +505,8 @@ pub fn generate_room_report(
         right_topology: input.inspection.right.phase.as_ref().map(|p| p.topology.clone()),
         left_lf_rolloff_hz: input.inspection.left.bass.lf_rolloff_hz,
         right_lf_rolloff_hz: input.inspection.right.bass.lf_rolloff_hz,
+        left_eq_lf_floor_hz: input.inspection.left_target.lf_rolloff_hz,
+        right_eq_lf_floor_hz: input.inspection.right_target.lf_rolloff_hz,
         left_sub100_pair: input.inspection.left.bass.sub_100_pair,
         right_sub100_pair: input.inspection.right.bass.sub_100_pair,
         left_sub50_resonance: input.inspection.left.bass.sub_50_resonance,
@@ -561,11 +567,12 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
 
     // 1. Detected Speaker Architecture
     let _ = writeln!(md, "## 1. Detected Speaker Topology & Low-Frequency Capabilities\n");
-    for (name, topo, f6, pair, sub50) in [
+    for (name, topo, f6, eq_f6, pair, sub50) in [
         (
             "Left",
             &r.left_topology,
             r.left_lf_rolloff_hz,
+            r.left_eq_lf_floor_hz,
             r.left_sub100_pair,
             r.left_sub50_resonance,
         ),
@@ -573,6 +580,7 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
             "Right",
             &r.right_topology,
             r.right_lf_rolloff_hz,
+            r.right_eq_lf_floor_hz,
             r.right_sub100_pair,
             r.right_sub50_resonance,
         ),
@@ -599,9 +607,14 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
             ),
             _ => "Full-Range / Unknown".to_string(),
         };
+        let eq_note = if eq_f6 > 0.0 && eq_f6 < f6 - 0.5 {
+            format!(" → Open-Baffle 3-Way dipole EQ floor: **`{eq_f6:.1} Hz`**")
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             md,
-            "- **{name} Speaker:** {topo_str} · Natural `-6 dB` LF rolloff: **`{f6:.1} Hz`**"
+            "- **{name} Speaker:** {topo_str} · Natural `-6 dB` LF rolloff: **`{f6:.1} Hz`**{eq_note}"
         );
         if let Some(p) = pair {
             let _ = writeln!(

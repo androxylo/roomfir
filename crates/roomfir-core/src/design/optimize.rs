@@ -422,14 +422,21 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             break;
         }
 
-        // Compute damped, C3/C4/C7-safe residual magnitude updates for L & R.
+        // Compute damped, C3/C4/C7-safe & distortion-guarded residual magnitude updates for L & R.
+        let dist_l = best_session
+            .as_ref()
+            .and_then(|s| s.left_active.measurement.distortion.as_ref());
+        let dist_r = best_session
+            .as_ref()
+            .and_then(|s| s.right_active.measurement.distortion.as_ref());
         let next_left_corr = update_correction_curve_from_residual(
             &current_design.left_correction,
             &inspection.left.smoothed_mag_db,
             &inspection.left_target.target_db,
             &aligned_l,
             &inspection.left.null_guard,
-            inspection.left.bass.lf_rolloff_hz,
+            inspection.left_target.lf_rolloff_hz,
+            dist_l,
             meas_sr,
             cfg,
             opt_cfg,
@@ -440,7 +447,8 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             &inspection.right_target.target_db,
             &aligned_r,
             &inspection.right.null_guard,
-            inspection.right.bass.lf_rolloff_hz,
+            inspection.right_target.lf_rolloff_hz,
+            dist_r,
             meas_sr,
             cfg,
             opt_cfg,
@@ -698,6 +706,7 @@ fn update_correction_curve_from_residual(
     aligned_active_db: &[f64],
     null_guard: &crate::design::null_guard::NullGuardMap,
     lf_rolloff_hz: f64,
+    live_distortion: Option<&crate::io::HarmonicDistortion>,
     meas_sr: u32,
     cfg: &RoomfirConfig,
     opt_cfg: &OptimizeConfig,
@@ -745,15 +754,26 @@ fn update_correction_curve_from_residual(
             * smooth_err[i].clamp(-opt_cfg.max_residual_trim_db, opt_cfg.max_residual_trim_db);
 
         // OPT4: Respect C4 null guard (block steps of EITHER sign at guarded nulls so nulls are
-        // neither boosted nor carved deeper toward -20 dB) and C3 LF rolloff (block boost below f6).
+        // neither boosted nor carved deeper toward -20 dB), C3 effective LF floor (blocking boost
+        // below `lf_rolloff_hz`), AND live H2/H3 excursion guard (< 80 Hz above -20 dBc = 10%).
         let guarded = null_guard.is_non_min_phase_null[i]
             || null_guard.is_position_null[i]
             || null_guard.null_severity_01[i] > 0.15;
+        let high_lf_distortion = f < 80.0
+            && live_distortion.is_some_and(|d| {
+                if d.freqs_hz.is_empty() {
+                    return false;
+                }
+                let idx = d.freqs_hz.partition_point(|&df| df < f).min(d.freqs_hz.len() - 1);
+                let h2 = d.harmonic_dbc(2, idx).unwrap_or(-120.0);
+                let h3 = d.harmonic_dbc(3, idx).unwrap_or(-120.0);
+                h2 > -20.0 || h3 > -20.0
+            });
         let cap = prev.effective_boost_cap_db[i].min(cfg.design.max_boost_db);
         let updated = if guarded {
             prev.correction_db[i].min(0.0).clamp(-cfg.design.max_cut_db, cap)
         } else {
-            if f < lf_rolloff_hz && step > 0.0 {
+            if (f < lf_rolloff_hz || high_lf_distortion) && step > 0.0 {
                 step = 0.0;
             }
             (prev.correction_db[i] + step).clamp(-cfg.design.max_cut_db, cap)

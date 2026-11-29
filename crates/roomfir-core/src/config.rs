@@ -166,6 +166,14 @@ impl RoomfirConfig {
                 self.target.inter_resonance_bump_db
             ));
         }
+        if !self.target.open_baffle_lf_floor_hz.is_finite()
+            || !(18.0..=60.0).contains(&self.target.open_baffle_lf_floor_hz)
+        {
+            return Err(format!(
+                "target.open_baffle_lf_floor_hz must be in [18, 60] Hz, got {}",
+                self.target.open_baffle_lf_floor_hz
+            ));
+        }
         for (name, v) in [
             ("penalties.max_bass_resonance_penalty_db", self.penalties.max_bass_resonance_penalty_db),
             ("penalties.max_decay_penalty_db", self.penalties.max_decay_penalty_db),
@@ -381,6 +389,13 @@ pub struct AdaptiveTargetConfig {
     /// Gentle positive target bump (dB, default `0.0`; e.g. `2.5` dB) applied strictly in the
     /// valley between two detected bass resonances below `100 Hz` without lifting the boomy peaks.
     pub inter_resonance_bump_db: f64,
+    /// Automatically recognize open-baffle / dipole 3-way bass speakers (gentle dipole slope +
+    /// dedicated woofer detected as `ThreeWay`) and allow smooth dipole bass EQ down to
+    /// `open_baffle_lf_floor_hz` instead of cutting off at the apparent dipole `-6 dB` shelf.
+    pub open_baffle_3way_eq: bool,
+    /// Safe low-frequency floor (Hz, default `30.0`, above typical 8"–12" OB woofer `f_s ≈ 28 Hz`)
+    /// used when `open_baffle_3way_eq` is active on a detected 3-way channel.
+    pub open_baffle_lf_floor_hz: f64,
 }
 
 impl Default for AdaptiveTargetConfig {
@@ -395,6 +410,8 @@ impl Default for AdaptiveTargetConfig {
             anchor_mode: TargetAnchorMode::PreferCuts,
             custom_curve_path: None,
             inter_resonance_bump_db: 0.0,
+            open_baffle_3way_eq: true,
+            open_baffle_lf_floor_hz: 30.0,
         }
     }
 }

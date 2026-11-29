@@ -605,9 +605,9 @@ pub fn run_verification_session<T: AcousticTransceiver>(
         filter_right_8fs,
     )?);
 
-    // Generate ESS starting 25% below `sweep_start_hz` (floor 16 Hz) so the fade-in taper never
-    // rolls off the lowest analyzed bin at `sweep_start_hz` (T1 Fresnel-free!).
-    let start_hz = (cfg.verify.sweep_start_hz * 0.75).max(16.0);
+    // Generate ESS starting 25% below `sweep_start_hz` (floor 15 Hz) so the fade-in taper never
+    // rolls off the lowest analyzed bin at `sweep_start_hz` (T1 Fresnel-free down to 20 Hz!).
+    let start_hz = (cfg.verify.sweep_start_hz * 0.75).max(15.0);
     let end_hz = cfg
         .verify
         .sweep_end_hz

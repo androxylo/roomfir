@@ -466,6 +466,144 @@ fn recursive_self_improving_experiment_reduces_error_on_perturbed_room() {
 }
 
 #[test]
+fn open_baffle_three_way_left_detected_and_40hz_dipole_boost_unlocked_while_right_2way_protected() {
+    let sr = 48_000u32;
+    // Construct realistic asymmetric DIY pair matching RS225-8 OB + W6-2313 (L) vs W6-2313 2-way (R):
+    // - Both share a 2,400 Hz LR4 mid/high coaxial crossover.
+    // - Left adds a deep 190 Hz LR4 woofer/mid crossover + gentle 1st-order open-baffle dipole
+    //   rolloff (high-pass corner at 95 Hz -> -6 dB around 48 Hz, gentle ~6 dB/oct dipole slope!).
+    // - Right has a steeper 2nd-order 55 Hz sealed/coaxial cutoff (W6-2313 f_s ~ 50 Hz).
+    let base_r = synth_lr4_allpass_ir(sr, 2_400.0, 16_384, 512);
+    let base_l = apply_lr4_allpass(sr, 190.0, &base_r);
+
+    // 1st-order dipole high-pass on Left (gentle ~6 dB/oct open-baffle slope starting ~80 Hz)
+    let apply_hp1 = |input: &[f64], fc: f64| -> Vec<f64> {
+        let rc = 1.0 / (2.0 * PI * fc);
+        let dt = 1.0 / f64::from(sr);
+        let alpha = rc / (rc + dt);
+        let mut out = vec![0.0_f64; input.len()];
+        let (mut x_prev, mut y_prev) = (0.0, 0.0);
+        for (i, &x) in input.iter().enumerate() {
+            let y = alpha * (y_prev + x - x_prev);
+            out[i] = y;
+            x_prev = x;
+            y_prev = y;
+        }
+        out
+    };
+    // 2nd-order Butterworth high-pass on Right (steeper 12 dB/oct coaxial cutoff at 55 Hz)
+    let apply_hp2 = |input: &[f64], fc: f64| -> Vec<f64> {
+        let w0 = 2.0 * PI * fc / f64::from(sr);
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / std::f64::consts::SQRT_2;
+        let a0 = 1.0 + alpha;
+        let b0 = ((1.0 + cos_w0) * 0.5) / a0;
+        let b1 = (-(1.0 + cos_w0)) / a0;
+        let b2 = b0;
+        let a1 = (-2.0 * cos_w0) / a0;
+        let a2 = (1.0 - alpha) / a0;
+        let mut out = vec![0.0_f64; input.len()];
+        let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+        for (i, &x0) in input.iter().enumerate() {
+            let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            out[i] = y0;
+            x2 = x1;
+            x1 = x0;
+            y2 = y1;
+            y1 = y0;
+        }
+        out
+    };
+
+    let ir_l = apply_hp1(&base_l, 85.0);
+    let ir_r = apply_hp2(&base_r, 55.0);
+
+    let make_m = |label: &str, ch: Channel, ir: Vec<f64>| {
+        let arr = find_direct_arrival(&ir, None).expect("arrival");
+        Measurement {
+            label: label.to_string(),
+            channel: Some(ch),
+            sample_rate_hz: Some(sr),
+            ir: Some(ir),
+            ir_peak_index: Some(arr.peak_index),
+            ir_start_time_s: 0.0,
+            used_timing_ref: true,
+            timing_offset_s: 0.0,
+            uses_embedded_cal: true,
+            cal_state: CalibrationState::Embedded,
+            applied_cal: None,
+            spl_offset_db: 75.0,
+            output_name: None,
+            input_source_name: None,
+            active_profile_hash: None,
+            mic_angle_deg: Some(90.0),
+            position_label: Some("main".to_string()),
+            fr: None,
+            distortion: None,
+        }
+    };
+    let set = MeasurementSet {
+        left: vec![make_m("L_ob_3way", Channel::Left, ir_l)],
+        right: vec![make_m("R_coax_2way", Channel::Right, ir_r)],
+        unassigned: vec![],
+    };
+
+    let mut cfg = RoomfirConfig::default();
+    cfg.design.taps = 131_072;
+    cfg.design.corr_min_hz = 28.0;
+    cfg.design.max_boost_db = 8.0;
+    cfg.target.open_baffle_3way_eq = true;
+    cfg.target.open_baffle_lf_floor_hz = 30.0;
+    cfg.target.anchor_mode = TargetAnchorMode::Midband;
+
+    let design = design_stereo_filters(&set, &cfg).expect("OB 3-way design");
+    assert!(
+        matches!(
+            design.inspection.left.phase.as_ref().unwrap().topology,
+            SpeakerTopology::ThreeWay { .. }
+        ),
+        "Left OB 3-way (190 Hz + 2400 Hz) must classify as ThreeWay, got {:?}",
+        design.inspection.left.phase.as_ref().unwrap().topology
+    );
+    assert!(
+        matches!(
+            design.inspection.right.phase.as_ref().unwrap().topology,
+            SpeakerTopology::TwoWay { .. }
+        ),
+        "Right 2-way (2400 Hz) must classify as TwoWay, got {:?}",
+        design.inspection.right.phase.as_ref().unwrap().topology
+    );
+
+    // Open-baffle 3-way Left must unlock dipole LF floor down to ~30 Hz, while Right 2-way keeps
+    // its natural higher LF rolloff protection!
+    assert!(
+        design.inspection.left_target.lf_rolloff_hz <= 31.0,
+        "Left 3-way OB effective EQ floor should drop to ~30 Hz, got {:.1} Hz (raw {:.1} Hz)",
+        design.inspection.left_target.lf_rolloff_hz,
+        design.inspection.left.bass.lf_rolloff_hz
+    );
+    assert!(
+        design.inspection.right_target.lf_rolloff_hz > 40.0,
+        "Right 2-way coaxial should keep natural LF rolloff (> 40 Hz), got {:.1} Hz",
+        design.inspection.right_target.lf_rolloff_hz
+    );
+
+    // At 40 Hz, Left OB 3-way MUST get meaningful positive dipole boost (> +3 dB), while C3 still passes!
+    let i40 = design.inspection.grid.nearest_index(40.0);
+    assert!(
+        design.left_correction.correction_db[i40] > 3.0,
+        "expected Left OB 40 Hz boost > +3 dB, got {:+.2} dB",
+        design.left_correction.correction_db[i40]
+    );
+    let crit = evaluate_criteria(&design, &cfg).expect("criteria");
+    assert!(
+        crit.checks.iter().find(|c| c.id == "C3").unwrap().passed,
+        "C3 must pass using effective OB EQ floor: {:?}",
+        crit.checks
+    );
+}
+
+#[test]
 #[ignore = "local real-data diagnostic on captures/baseline_18hz"]
 fn local_baseline_18hz_topology_diagnostic() {
     use std::path::PathBuf;

@@ -127,9 +127,16 @@ pub fn inspect_measurement_set(
     left.bass.midband_ref_db = alignment.common_midband_ref_db;
     right.bass.midband_ref_db = alignment.common_midband_ref_db;
 
+    // Open-baffle / dipole 3-way bass capability: when a channel is automatically detected as a
+    // 3-way speaker (dedicated bass woofer) with a gentle dipole rolloff slope (<= 20 dB/oct
+    // below its apparent -6 dB shelf, not a steep vented port cliff), unlock smooth dipole bass
+    // EQ down to `cfg.target.open_baffle_lf_floor_hz` (safely above woofer mechanical f_s).
+    let left_bass_for_target = apply_open_baffle_lf_floor(&grid.freqs_hz, &left, &cfg.target);
+    let right_bass_for_target = apply_open_baffle_lf_floor(&grid.freqs_hz, &right, &cfg.target);
+
     let mut left_target = build_adaptive_target(
         &grid.freqs_hz,
-        &left.bass,
+        &left_bass_for_target,
         left.decay.as_ref(),
         left.harmonics.as_ref(),
         &cfg.target,
@@ -138,7 +145,7 @@ pub fn inspect_measurement_set(
     )?;
     let mut right_target = build_adaptive_target(
         &grid.freqs_hz,
-        &right.bass,
+        &right_bass_for_target,
         right.decay.as_ref(),
         right.harmonics.as_ref(),
         &cfg.target,
@@ -420,4 +427,54 @@ fn analyze_channel(
         bass,
         null_guard,
     })
+}
+
+/// Detect whether a channel is a 3-way speaker with an open-baffle / dipole woofer whose apparent
+/// `-6 dB` shelf (`~40–60 Hz`) is gentle dipole acoustic cancellation (`<= 22 dB/oct`) rather than
+/// a steep vented port cliff, and compute its safe effective EQ low-frequency floor above woofer `f_s`.
+fn apply_open_baffle_lf_floor(
+    freqs_hz: &[f64],
+    ch: &ChannelAnalysis,
+    target_cfg: &crate::config::AdaptiveTargetConfig,
+) -> BassAnalysis {
+    let mut bass = ch.bass.clone();
+    if !target_cfg.open_baffle_3way_eq {
+        return bass;
+    }
+    let is_three_way = matches!(
+        ch.phase.as_ref().map(|p| &p.topology),
+        Some(crate::analysis::phase::SpeakerTopology::ThreeWay { .. })
+    );
+    if !is_three_way || bass.lf_rolloff_hz <= target_cfg.open_baffle_lf_floor_hz + 1.0 {
+        return bass;
+    }
+
+    // Check low-frequency slope below `lf_rolloff_hz` (from f6 down to 0.70 * f6):
+    // open-baffle dipoles roll off smoothly (~6–16 dB/oct), whereas vented boxes plunge >= 24 dB/oct.
+    let f_hi = bass.lf_rolloff_hz;
+    let f_lo = (f_hi * 0.70).max(freqs_hz.first().copied().unwrap_or(20.0));
+    let oct_span = (f_hi / f_lo).log2();
+    let gentle_dipole_slope = if oct_span > 0.15 {
+        let i_hi = freqs_hz.partition_point(|&f| f < f_hi).min(freqs_hz.len() - 1);
+        let i_lo = freqs_hz.partition_point(|&f| f < f_lo).min(freqs_hz.len() - 1);
+        let drop_db = ch.smoothed_mag_db[i_hi] - ch.smoothed_mag_db[i_lo];
+        (drop_db / oct_span) <= 22.0
+    } else {
+        true
+    };
+
+    if gentle_dipole_slope {
+        // Keep floor safely at or above both `open_baffle_lf_floor_hz` and any sub-40 Hz mechanical f_s.
+        let fs_guard = bass
+            .sub_50_resonance
+            .filter(|r| (18.0..=36.0).contains(&r.freq_hz))
+            .map(|r| r.freq_hz * 1.05)
+            .unwrap_or(target_cfg.open_baffle_lf_floor_hz);
+        let eff_floor = target_cfg
+            .open_baffle_lf_floor_hz
+            .max(fs_guard)
+            .min(bass.lf_rolloff_hz);
+        bass.lf_rolloff_hz = eff_floor;
+    }
+    bass
 }

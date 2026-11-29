@@ -10,7 +10,7 @@ use ap_dsp::phase::min_phase_spectrum_from_mag;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
-use crate::analysis::smoothing::smooth_fractional_octave;
+use crate::analysis::smoothing::smooth_db_hann;
 use crate::analysis::{ArrivalInfo, LogFreqGrid, db_to_mag};
 
 /// Automatically inferred per-channel speaker crossover topology (handles asymmetric DIY pairs!).
@@ -178,45 +178,45 @@ pub fn analyze_direct_phase(
         }
     }
 
-    // Compute central-difference excess group delay `-d(phi_ex)/d(omega)` in ms, smoothed 1/3-oct.
+    // Compute central-difference excess group delay `-d(phi_ex)/d(omega)` in ms, linearly smoothed 1/3-oct.
     let raw_gd_ms = phase_to_group_delay_ms(&grid.freqs_hz, &excess_phase_rad);
-    let excess_gd_ms = smooth_fractional_octave(&grid.freqs_hz, &raw_gd_ms, 1.0 / 3.0)?;
+    let excess_gd_ms = smooth_db_hann(&grid.freqs_hz, &raw_gd_ms, 1.0 / 3.0);
 
     let (detected_crossover_hz, crossover_excess_gd_ms, crossover_phase_span_deg) =
         detect_crossover_from_curves(&grid.freqs_hz, &excess_gd_ms, &excess_phase_rad);
 
-    // Use direct-sound FDW excess GD (with 45 ms bass floor) so room reflections don't inject
-    // spurious 50 ms comb spikes while preserving both 180-1000 Hz low/mid crossovers and the
-    // 45-85 Hz 3-way woofer excess-GD shelf!
-    let low_mid_excess_gd_ms = excess_gd_ms.clone();
+    // Compute `low_mid_excess_gd_ms` from a single causal Tukey flat-top window (flat 0..25ms,
+    // half-Hann taper 25..45ms) so `|H_win(f)|` and `angle(H_win(f))` preserve minimum-phase
+    // high-pass zeros (collapsing 2-way rolloffs like W6-2313 50 Hz to flat ~0.16-0.26 ms) while
+    // exposing deep 3-way woofer/midrange crossovers (e.g. RS225-8 OB + W6-2313) at +0.75-2.8 ms!
+    let low_mid_excess_gd_ms =
+        compute_single_window_excess_gd_ms(ir, sample_rate_hz, arrival, grid, 0.010, 0.025, 0.045)?;
+    // Use reflection-gated 8-cycle FDW for 180-1000 Hz crossover peak search & 400-900 Hz mid floor!
     let (detected_low_mid_crossover_hz, low_mid_crossover_gd_ms) =
-        detect_low_mid_crossover(&grid.freqs_hz, &low_mid_excess_gd_ms);
+        detect_low_mid_crossover(&grid.freqs_hz, &excess_gd_ms);
 
-    // Robust median excess GD across 45-85 Hz (immune to single-frequency room cancellation spikes!).
-    let mut bass_gd_vals: Vec<f64> = grid
-        .freqs_hz
-        .iter()
-        .enumerate()
-        .filter(|&(_, &f)| (45.0..=85.0).contains(&f))
-        .map(|(i, _)| low_mid_excess_gd_ms[i])
-        .collect();
-    bass_gd_vals.sort_by(f64::total_cmp);
-    let bass_excess_gd_peak_ms = bass_gd_vals
-        .get(bass_gd_vals.len() / 2)
-        .copied()
-        .unwrap_or(0.0)
-        .max(0.0);
+    // Robust median excess GD across 40-80 Hz from the causal Tukey window.
+    let bass_excess_gd_peak_ms =
+        median_in_band(&grid.freqs_hz, &low_mid_excess_gd_ms, 40.0, 80.0).max(0.0);
 
-    // Midrange reference excess GD (400-900 Hz) & lower-mid shelf rise (150-250 Hz) for deep
-    // 150-250 Hz 3-way woofer-to-midrange crossovers.
-    let mid_gd_ref = median_in_band(&grid.freqs_hz, &low_mid_excess_gd_ms, 400.0, 900.0);
+    // Same-window reference excess GD (260-420 Hz) cancels both peak-origin offset and any flat
+    // mid/high crossover shelf (~0.375 ms for 2.4 kHz LR4) to ~0.00 ms on 2-way speakers, while
+    // exposing deep 140-260 Hz 3-way woofer/midrange crossovers cleanly!
+    let mid_gd_ref = median_in_band(&grid.freqs_hz, &low_mid_excess_gd_ms, 260.0, 420.0);
+    let lower_mid_gd_med = median_in_band(&grid.freqs_hz, &low_mid_excess_gd_ms, 120.0, 220.0);
     let lower_mid_gd_peak = grid
         .freqs_hz
         .iter()
         .enumerate()
-        .filter(|&(_, &f)| (150.0..=250.0).contains(&f))
+        .filter(|&(_, &f)| (140.0..=260.0).contains(&f))
         .map(|(i, _)| low_mid_excess_gd_ms[i])
         .fold(f64::NEG_INFINITY, f64::max);
+
+    let has_monotonic_deep_3way_rise = (bass_excess_gd_peak_ms - mid_gd_ref) >= 0.45
+        && bass_excess_gd_peak_ms > lower_mid_gd_med + 0.15
+        && (lower_mid_gd_med - mid_gd_ref) >= 0.03;
+    let has_strong_deep_3way_shelf =
+        (bass_excess_gd_peak_ms - mid_gd_ref) >= 0.70 && (lower_mid_gd_peak - mid_gd_ref) >= 0.18;
 
     let topology = match (
         detected_low_mid_crossover_hz.zip(low_mid_crossover_gd_ms),
@@ -231,21 +231,20 @@ pub fn analyze_direct_phase(
             }
         }
         (None, Some((f_mh, gd_mh)))
-            if bass_excess_gd_peak_ms >= 0.90 && (lower_mid_gd_peak - mid_gd_ref) >= 0.18 =>
+            if has_monotonic_deep_3way_rise || has_strong_deep_3way_shelf =>
         {
-            // Deep 3-way woofer/midrange crossover (~150-250 Hz): elevated median bass excess GD
-            // across 45-85 Hz (>= 0.90 ms) PLUS a clear transition shelf in 150-250 Hz above the
-            // 400-900 Hz midrange floor. Estimate f_lm at the steepest transition in 150-280 Hz!
+            // Deep 3-way woofer/midrange crossover (~140-260 Hz): monotonic low-frequency excess GD
+            // rise from midrange (400-900 Hz) -> lower-mid (120-220 Hz) -> bass (40-80 Hz).
             let f_lm = estimate_lower_mid_shelf_hz(
                 &grid.freqs_hz,
                 &low_mid_excess_gd_ms,
                 mid_gd_ref,
-                lower_mid_gd_peak,
+                lower_mid_gd_peak.max(lower_mid_gd_med),
             );
             SpeakerTopology::ThreeWay {
                 low_mid_crossover_hz: f_lm,
                 mid_high_crossover_hz: f_mh,
-                low_mid_excess_gd_ms: lower_mid_gd_peak,
+                low_mid_excess_gd_ms: lower_mid_gd_peak.max(lower_mid_gd_med),
                 mid_high_excess_gd_ms: gd_mh,
             }
         }
@@ -275,6 +274,75 @@ pub fn analyze_direct_phase(
         bass_excess_gd_peak_ms,
         topology,
     })
+}
+
+fn compute_single_window_excess_gd_ms(
+    ir: &[f64],
+    sample_rate_hz: u32,
+    arrival: ArrivalInfo,
+    grid: &LogFreqGrid,
+    pre_s: f64,
+    flat_post_s: f64,
+    total_post_s: f64,
+) -> Result<Vec<f64>, String> {
+    let fs = f64::from(sample_rate_hz);
+    let peak = arrival.peak_index.min(ir.len().saturating_sub(1));
+    let pre = ((pre_s * fs).round() as usize).min(peak);
+    let post = ((total_post_s * fs).round() as usize).min(ir.len().saturating_sub(peak));
+    let flat = ((flat_post_s * fs).round() as usize).min(post);
+    let n_fft = ((pre + post + 1) * 4).next_power_of_two().max(16_384);
+
+    // Build a single causal Tukey flat-top windowed impulse (1.0 on [0..flat), smooth half-Hann
+    // taper on [flat..post)) aligned with peak at index 0.
+    let mut buf = vec![0.0_f64; n_fft];
+    let taper_len = post.saturating_sub(flat);
+    for i in 0..post {
+        let w = if i < flat || taper_len <= 1 {
+            1.0
+        } else {
+            0.5 * (1.0 + (PI * ((i - flat) as f64) / ((taper_len - 1) as f64)).cos())
+        };
+        buf[i] = ir[peak + i] * w;
+    }
+    for i in 1..=pre {
+        let w = if pre > 1 {
+            0.5 * (1.0 + (PI * (i as f64) / (pre as f64)).cos())
+        } else {
+            1.0
+        };
+        buf[n_fft - i] = ir[peak - i] * w;
+    }
+
+    let mut planner = realfft::RealFftPlanner::<f64>::new();
+    let r2c = planner.plan_fft_forward(n_fft);
+    let mut scratch = r2c.make_scratch_vec();
+    let mut spec = r2c.make_output_vec();
+    r2c.process_with_scratch(&mut buf, &mut spec, &mut scratch)
+        .map_err(|e| format!("single-window phase FFT failed: {e}"))?;
+
+    let half_k = spec.len() - 1;
+    let bin_hz = fs / (n_fft as f64);
+    let mag: Vec<f64> = spec.iter().map(|c| c.norm().max(1e-12)).collect();
+    let min_spec = min_phase_spectrum_from_mag(&mag)?;
+
+    let raw_meas: Vec<f64> = spec.iter().map(|c| c.im.atan2(c.re)).collect();
+    let raw_min: Vec<f64> = min_spec.iter().map(|c| c.im.atan2(c.re)).collect();
+    let un_meas = unwrap_phase(&raw_meas);
+    let un_min = unwrap_phase(&raw_min);
+
+    let mut ex_on_grid = Vec::with_capacity(grid.len());
+    for &f in &grid.freqs_hz {
+        let bin_f = (f / bin_hz).clamp(0.0, half_k as f64);
+        let i0 = (bin_f.floor() as usize).min(half_k);
+        let i1 = (i0 + 1).min(half_k);
+        let frac = bin_f - (i0 as f64);
+        let m = un_meas[i0] + frac * (un_meas[i1] - un_meas[i0]);
+        let mp = un_min[i0] + frac * (un_min[i1] - un_min[i0]);
+        ex_on_grid.push(m - mp);
+    }
+
+    let raw_gd = phase_to_group_delay_ms(&grid.freqs_hz, &ex_on_grid);
+    Ok(smooth_db_hann(&grid.freqs_hz, &raw_gd, 1.0 / 3.0))
 }
 
 fn median_in_band(freqs_hz: &[f64], vals: &[f64], f_lo: f64, f_hi: f64) -> f64 {
@@ -522,8 +590,8 @@ pub fn build_crossover_phase_correction(
         return Err("phase analysis grid length mismatch".to_string());
     }
 
-    // 1. Compute 1/3-octave smoothed excess group delay (ms) — strictly smooth speaker/crossover trend!
-    let smooth_gd_ms = smooth_fractional_octave(freqs, &phase.excess_gd_ms, 1.0 / 3.0)?;
+    // 1. Compute 1/3-octave smoothed excess group delay (ms) — linear Hann smoothing on linear ms values!
+    let smooth_gd_ms = smooth_db_hann(freqs, &phase.excess_gd_ms, 1.0 / 3.0);
 
     // 2. Window the excess group delay smoothly around `crossover_hz` with a raised-cosine window
     //    spanning `window_oct` octaves, clamped so causal negative delay never exceeds 65% of `bulk_delay_s`!
