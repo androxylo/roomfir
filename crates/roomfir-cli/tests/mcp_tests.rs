@@ -128,6 +128,7 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
             "inspect_measurements",
             "design_filters",
             "verify_filter",
+            "verify_acoustic",
             "default_config"
         ]
     );
@@ -257,6 +258,59 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     send_raw("[{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"ping\"}]");
     let batch_err = recv();
     assert_eq!(batch_err["error"]["code"], -32600);
+
+    // 8. verify_acoustic safety guards (relative profile_dir & unconfirmed live playback rejected)
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 13,
+        "method": "tools/call",
+        "params": {
+            "name": "verify_acoustic",
+            "arguments": { "profile_dir": "relative_profile_forbidden", "simulate_seed": true }
+        }
+    })).unwrap());
+    let va_rel_err = recv();
+    assert_eq!(va_rel_err["result"]["isError"], true);
+
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 14,
+        "method": "tools/call",
+        "params": {
+            "name": "verify_acoustic",
+            "arguments": { "profile_dir": prof_dir.to_str().unwrap() }
+        }
+    })).unwrap());
+    let va_unconf_err = recv();
+    assert_eq!(va_unconf_err["result"]["isError"], true);
+    assert!(va_unconf_err["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("--confirm-playback"));
+
+    // 9. verify_acoustic offline simulated-seed end-to-end PASS
+    send_raw(&serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 15,
+        "method": "tools/call",
+        "params": {
+            "name": "verify_acoustic",
+            "arguments": {
+                "profile_dir": prof_dir.to_str().unwrap(),
+                "simulate_seed": true,
+                "sweep_duration_s": 1.0
+            }
+        }
+    })).unwrap());
+    let va_ok = recv();
+    assert_eq!(va_ok["result"]["isError"], false, "va_ok={va_ok}");
+    let va_json: Value =
+        serde_json::from_str(va_ok["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(va_json["simulated"], true);
+    assert_eq!(va_json["report"]["c8_passed"], true);
+    assert_eq!(va_json["report"]["c9_passed"], true);
+    assert!(prof_dir.join("verify_report.json").is_file());
+    assert!(prof_dir.join("verify_report.md").is_file());
 
     drop(send_raw);
     drop(stdin);

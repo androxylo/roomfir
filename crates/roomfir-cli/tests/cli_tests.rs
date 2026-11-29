@@ -126,6 +126,49 @@ fn cli_inspect_design_and_verify_end_to_end_json() {
     assert_eq!(ver_json["upols_impulse_ok"], true);
     assert!(ver_json["gc_parity_err_db"].as_f64().unwrap() < 1e-9);
 
+    // 4. `roomfir verify-acoustic` live mode MUST refuse without --confirm-playback (AGENTS rule 4).
+    let unconfirmed = Command::new(bin_path())
+        .args(["verify-acoustic", "--profile"])
+        .arg(&prof_dir)
+        .output()
+        .unwrap();
+    assert!(
+        !unconfirmed.status.success(),
+        "live verify-acoustic without --confirm-playback MUST fail safely"
+    );
+    assert!(
+        String::from_utf8_lossy(&unconfirmed.stderr).contains("--confirm-playback"),
+        "stderr={}",
+        String::from_utf8_lossy(&unconfirmed.stderr)
+    );
+
+    // 5. `roomfir verify-acoustic --simulate-seed --duration 1.0 --json` runs end-to-end & exports atomically.
+    let va = Command::new(bin_path())
+        .args([
+            "verify-acoustic",
+            "--simulate-seed",
+            "--duration",
+            "1.0",
+            "--json",
+            "--profile",
+        ])
+        .arg(&prof_dir)
+        .output()
+        .unwrap();
+    assert!(
+        va.status.success(),
+        "verify-acoustic stderr={} stdout={}",
+        String::from_utf8_lossy(&va.stderr),
+        String::from_utf8_lossy(&va.stdout)
+    );
+    let va_json: Value = serde_json::from_slice(&va.stdout).unwrap();
+    assert_eq!(va_json["simulated"], true);
+    assert_eq!(va_json["report"]["c8_passed"], true);
+    assert_eq!(va_json["report"]["c9_passed"], true);
+    assert!(prof_dir.join("verify_report.json").is_file());
+    assert!(prof_dir.join("verify_report.md").is_file());
+    assert!(prof_dir.join("rew").join("verified_left_active.txt").is_file());
+
     let _ = fs::remove_dir_all(&tmp);
 }
 

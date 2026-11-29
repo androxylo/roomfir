@@ -111,6 +111,24 @@ pub fn stereo_ir_fingerprint(sample_rate_hz: u32, left: &[f64], right: &[f64]) -
     format!("fnv1a128:{h:032x}")
 }
 
+/// Load and parse an existing `ap.room_profile/1` manifest (`profile.yaml`) from `profile_dir`.
+pub fn load_room_profile_manifest(profile_dir: &Path) -> Result<RoomProfileManifest, String> {
+    let yaml_path = profile_dir.join("profile.yaml");
+    let text = fs::read_to_string(&yaml_path)
+        .map_err(|e| format!("failed to read '{}': {e}", yaml_path.display()))?;
+    let manifest: RoomProfileManifest = serde_yaml::from_str(&text)
+        .map_err(|e| format!("failed to parse '{}': {e}", yaml_path.display()))?;
+    if manifest.schema != ROOM_PROFILE_SCHEMA {
+        return Err(format!(
+            "unsupported profile schema '{}' in '{}' (expected '{}')",
+            manifest.schema,
+            yaml_path.display(),
+            ROOM_PROFILE_SCHEMA
+        ));
+    }
+    Ok(manifest)
+}
+
 /// Options controlling safe atomic profile publishing (RC1 / RC8 / RC9 / RC10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExportOptions {

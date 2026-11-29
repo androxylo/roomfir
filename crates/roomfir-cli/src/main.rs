@@ -12,8 +12,9 @@ use roomfir_core::WavOutputFormat;
 use roomfir_core::config::TargetAnchorMode;
 
 use crate::commands::{
-    DesignArgs, format_design_human, format_inspect_human, format_verify_human, run_config_init,
-    run_design, run_inspect, run_verify,
+    DesignArgs, VerifyAcousticArgs, format_design_human, format_inspect_human,
+    format_verify_acoustic_human, format_verify_human, run_config_init, run_design, run_inspect,
+    run_verify, run_verify_acoustic,
 };
 
 #[derive(Debug, Parser)]
@@ -49,10 +50,16 @@ enum Commands {
         /// Optional TOML configuration file.
         #[arg(long)]
         config: Option<PathBuf>,
-        /// Optional external microphone calibration .txt file (guarded against double-application).
+        /// Optional external microphone calibration .txt file (legacy fallback for both angles).
         #[arg(long)]
         cal: Option<PathBuf>,
-        /// Force applying --cal even if embedded/unknown calibration state is present.
+        /// Optional 0-degree (direct on-axis) microphone calibration .txt file.
+        #[arg(long)]
+        cal_direct: Option<PathBuf>,
+        /// Optional 90-degree (vertical listening-position) microphone calibration .txt file.
+        #[arg(long)]
+        cal_vertical: Option<PathBuf>,
+        /// Force applying external calibration even if embedded/unknown calibration state is present.
         #[arg(long)]
         force_cal: bool,
         /// Mark mono WAV inputs as having a shared acoustic/loopback timing reference.
@@ -73,10 +80,16 @@ enum Commands {
         /// Optional TOML configuration file.
         #[arg(long)]
         config: Option<PathBuf>,
-        /// Optional external microphone calibration .txt file.
+        /// Optional external microphone calibration .txt file (legacy fallback for both angles).
         #[arg(long)]
         cal: Option<PathBuf>,
-        /// Force applying --cal even if embedded/unknown calibration state is present.
+        /// Optional 0-degree (direct on-axis) microphone calibration .txt file.
+        #[arg(long)]
+        cal_direct: Option<PathBuf>,
+        /// Optional 90-degree (vertical listening-position) microphone calibration .txt file.
+        #[arg(long)]
+        cal_vertical: Option<PathBuf>,
+        /// Force applying external calibration even if embedded/unknown calibration state is present.
         #[arg(long)]
         force_cal: bool,
         /// Mark mono WAV inputs as having a shared acoustic/loopback timing reference.
@@ -115,6 +128,57 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Run closed-loop acoustic self-verification (T1-T9, real C8, acoustic C5/C6, and C9) against an exported room profile.
+    VerifyAcoustic {
+        /// Path to the ap.room_profile/1 directory under test (defaults to ./filters).
+        #[arg(long, default_value = "filters")]
+        profile: PathBuf,
+        /// Optional seed REW measurement file(s) (.mdat / WAV / FR .txt); defaults to profile.yaml input_source.
+        #[arg(long)]
+        seed: Vec<PathBuf>,
+        /// Optional TOML config override (defaults to config embedded in profile.yaml).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Optional directory for verify_report.{md,json} and rew/ overlays (defaults to --profile).
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Optional substring filter for the WASAPI Exclusive DAC render device.
+        #[arg(long)]
+        dac: Option<String>,
+        /// Optional substring filter for the WASAPI capture microphone (defaults to UMIK-1 preference).
+        #[arg(long)]
+        mic: Option<String>,
+        /// Optional 0-degree (direct on-axis) microphone calibration .txt file.
+        #[arg(long)]
+        cal_direct: Option<PathBuf>,
+        /// Optional 90-degree (vertical listening-position) microphone calibration .txt file.
+        #[arg(long)]
+        cal_vertical: Option<PathBuf>,
+        /// Microphone orientation angle in degrees (default 90.0 = vertical at listening position).
+        #[arg(long)]
+        mic_angle: Option<f64>,
+        /// Exponential sine sweep playback level in dBFS (default -18.0, capped by verify.max_sweep_level_dbfs).
+        #[arg(long)]
+        level_dbfs: Option<f64>,
+        /// Sweep duration in seconds (default 3.0).
+        #[arg(long)]
+        duration: Option<f64>,
+        /// Recorded headroom gain applied identically to bypass and active passes (dB, <= 0.0, default -3.0).
+        #[arg(long, default_value_t = -3.0)]
+        playback_gain_db: f64,
+        /// Run deterministic hardware-free loopback simulation against the seed room IRs instead of live audio hardware.
+        #[arg(long)]
+        simulate_seed: bool,
+        /// Explicit safety confirmation required before seizing the DAC in WASAPI Exclusive mode for live sweeps.
+        #[arg(long)]
+        confirm_playback: bool,
+        /// Mark mono WAV seed inputs as having a shared timing reference.
+        #[arg(long)]
+        timing_ref: bool,
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print or write the default validated TOML configuration file.
     ConfigInit {
         /// Optional output path (prints to stdout when omitted).
@@ -145,6 +209,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             inputs,
             config,
             cal,
+            cal_direct,
+            cal_vertical,
             force_cal,
             timing_ref,
             json,
@@ -153,6 +219,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 &inputs,
                 config.as_deref(),
                 cal.as_deref(),
+                cal_direct.as_deref(),
+                cal_vertical.as_deref(),
                 force_cal,
                 timing_ref,
             )?;
@@ -170,6 +238,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             out,
             config,
             cal,
+            cal_direct,
+            cal_vertical,
             force_cal,
             timing_ref,
             format,
@@ -194,6 +264,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 out_dir: out,
                 config_path: config,
                 cal_path: cal,
+                cal_direct_path: cal_direct,
+                cal_vertical_path: cal_vertical,
                 force_cal,
                 wav_used_timing_ref: timing_ref,
                 wav_format,
@@ -236,6 +308,54 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::SUCCESS)
             } else {
                 Ok(ExitCode::FAILURE)
+            }
+        }
+        Commands::VerifyAcoustic {
+            profile,
+            seed,
+            config,
+            out,
+            dac,
+            mic,
+            cal_direct,
+            cal_vertical,
+            mic_angle,
+            level_dbfs,
+            duration,
+            playback_gain_db,
+            simulate_seed,
+            confirm_playback,
+            timing_ref,
+            json,
+        } => {
+            let res = run_verify_acoustic(&VerifyAcousticArgs {
+                profile_dir: profile,
+                seed_inputs: seed,
+                config_path: config,
+                out_dir: out,
+                dac_filter: dac,
+                mic_filter: mic,
+                cal_direct_path: cal_direct,
+                cal_vertical_path: cal_vertical,
+                mic_angle_deg: mic_angle,
+                sweep_level_dbfs: level_dbfs,
+                sweep_duration_s: duration,
+                playback_gain_db,
+                simulate_seed,
+                confirm_playback,
+                timing_ref,
+            })?;
+            if json {
+                let s = serde_json::to_string_pretty(&res)
+                    .map_err(|e| format!("JSON serialize failed: {e}"))?;
+                println!("{s}");
+            } else {
+                print!("{}", format_verify_acoustic_human(&res));
+            }
+            if res.report.c9_passed {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(3))
             }
         }
         Commands::ConfigInit { out, force } => {

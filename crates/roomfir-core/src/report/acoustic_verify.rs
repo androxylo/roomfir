@@ -20,7 +20,7 @@ use crate::analysis::reflections::{
 use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::analysis::{LogFreqGrid, db_to_power, find_direct_arrival, power_to_db};
 use crate::config::RoomfirConfig;
-use crate::design::DesignResult;
+use crate::design::{DesignResult, InspectionResult};
 use crate::measure::session::{CapturedPass, CapturedSession};
 use crate::report::criteria::{
     CriterionCheck, DEFAULT_SCHROEDER_HZ, realized_response_db_on_grid,
@@ -64,18 +64,37 @@ impl AcousticReference {
         cfg: &RoomfirConfig,
         expected_profile_hash: Option<String>,
     ) -> Result<Self, String> {
-        let grid = design.inspection.grid.clone();
         let f384 = &design.filter_384000;
-        let predicted_corr_left_db =
-            realized_response_db_on_grid(&f384.left, f384.sample_rate_hz, &grid.freqs_hz)?;
-        let predicted_corr_right_db =
-            realized_response_db_on_grid(&f384.right, f384.sample_rate_hz, &grid.freqs_hz)?;
+        Self::from_inspection_and_fir(
+            &design.inspection,
+            &f384.left,
+            &f384.right,
+            f384.sample_rate_hz,
+            cfg,
+            expected_profile_hash,
+        )
+    }
 
-        let meas_sr = design
-            .inspection
+    /// Construct an independent [`AcousticReference`] directly from a seed [`InspectionResult`]
+    /// and the actual on-disk stereo FIR WAV taps (no redundant FIR re-synthesis).
+    pub fn from_inspection_and_fir(
+        inspection: &InspectionResult,
+        fir_left: &[f64],
+        fir_right: &[f64],
+        fir_sample_rate_hz: u32,
+        cfg: &RoomfirConfig,
+        expected_profile_hash: Option<String>,
+    ) -> Result<Self, String> {
+        let grid = inspection.grid.clone();
+        let predicted_corr_left_db =
+            realized_response_db_on_grid(fir_left, fir_sample_rate_hz, &grid.freqs_hz)?;
+        let predicted_corr_right_db =
+            realized_response_db_on_grid(fir_right, fir_sample_rate_hz, &grid.freqs_hz)?;
+
+        let meas_sr = inspection
             .left
             .sample_rate_hz
-            .or(design.inspection.right.sample_rate_hz)
+            .or(inspection.right.sample_rate_hz)
             .unwrap_or(48_000);
         let trans = 2.0_f64.powf(0.18);
         let eff_hi_hz = cfg
@@ -84,50 +103,50 @@ impl AcousticReference {
             .min(0.45 * f64::from(meas_sr))
             .min(grid.freqs_hz[grid.len() - 1])
             / trans;
-        let eff_lo_hz = design
-            .inspection
+        let eff_lo_hz = inspection
             .left
             .bass
             .lf_rolloff_hz
-            .max(design.inspection.right.bass.lf_rolloff_hz)
+            .max(inspection.right.bass.lf_rolloff_hz)
             .max(cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans);
 
         let build_guard_mask = |tgt: &[f64],
                                 meas_sm: &[f64],
-                                cap: &[f64],
+                                boost_cap: &[f64],
                                 ng: &crate::design::null_guard::NullGuardMap|
          -> Vec<bool> {
             (0..grid.len())
                 .map(|i| {
                     let desired = tgt[i] - meas_sm[i];
+                    let eff_cap = cfg.design.max_boost_db.min(boost_cap[i]);
                     ng.is_non_min_phase_null[i]
                         || ng.is_position_null[i]
                         || ng.null_severity_01[i] > 0.1
-                        || desired > cap[i] - 0.25
+                        || desired > eff_cap - 0.25
                         || desired < -cfg.design.max_cut_db + 0.25
                 })
                 .collect()
         };
 
         let guarded_or_capped_left = build_guard_mask(
-            &design.inspection.left_target.target_db,
-            &design.inspection.left.smoothed_mag_db,
-            &design.left_correction.effective_boost_cap_db,
-            &design.inspection.left.null_guard,
+            &inspection.left_target.target_db,
+            &inspection.left.smoothed_mag_db,
+            &inspection.left_target.max_boost_cap_db,
+            &inspection.left.null_guard,
         );
         let guarded_or_capped_right = build_guard_mask(
-            &design.inspection.right_target.target_db,
-            &design.inspection.right.smoothed_mag_db,
-            &design.right_correction.effective_boost_cap_db,
-            &design.inspection.right.null_guard,
+            &inspection.right_target.target_db,
+            &inspection.right.smoothed_mag_db,
+            &inspection.right_target.max_boost_cap_db,
+            &inspection.right.null_guard,
         );
 
         Ok(Self {
             grid,
-            seed_left_smoothed_db: Some(design.inspection.left.smoothed_mag_db.clone()),
-            seed_right_smoothed_db: Some(design.inspection.right.smoothed_mag_db.clone()),
-            target_left_db: design.inspection.left_target.target_db.clone(),
-            target_right_db: design.inspection.right_target.target_db.clone(),
+            seed_left_smoothed_db: Some(inspection.left.smoothed_mag_db.clone()),
+            seed_right_smoothed_db: Some(inspection.right.smoothed_mag_db.clone()),
+            target_left_db: inspection.left_target.target_db.clone(),
+            target_right_db: inspection.right_target.target_db.clone(),
             predicted_corr_left_db,
             predicted_corr_right_db,
             guarded_or_capped_left,

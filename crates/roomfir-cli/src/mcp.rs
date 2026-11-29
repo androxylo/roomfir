@@ -7,6 +7,7 @@
 //! - `inspect_measurements`
 //! - `design_filters`
 //! - `verify_filter`
+//! - `verify_acoustic`
 //! - `default_config`
 
 use std::io::{self, BufRead, Write};
@@ -16,7 +17,10 @@ use roomfir_core::WavOutputFormat;
 use roomfir_core::config::{RoomfirConfig, TargetAnchorMode};
 use serde_json::{Value, json};
 
-use crate::commands::{DesignArgs, run_config_init, run_design, run_inspect, run_verify};
+use crate::commands::{
+    DesignArgs, VerifyAcousticArgs, run_config_init, run_design, run_inspect, run_verify,
+    run_verify_acoustic,
+};
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -90,7 +94,6 @@ pub fn handle_json_line(line: &str) -> Option<Value> {
         "initialize" => Some(json_rpc_ok(
             req_id,
             json!({
-                // RC21: Advertise only the protocol version we actually implement.
                 "protocolVersion": DEFAULT_PROTOCOL_VERSION,
                 "capabilities": {
                     "tools": { "listChanged": false }
@@ -128,6 +131,7 @@ fn handle_tools_call(req_id: Value, params: &Value) -> Value {
         "inspect_measurements" => call_inspect(&args).map(|s| (s, false)),
         "design_filters" => call_design(&args),
         "verify_filter" => call_verify(&args),
+        "verify_acoustic" => call_verify_acoustic(&args),
         "default_config" => call_default_config().map(|s| (s, false)),
         other => Err(format!("Unknown tool: '{other}'")),
     };
@@ -154,6 +158,8 @@ fn call_inspect(args: &Value) -> Result<String, String> {
     let inputs = extract_path_list(args, "inputs")?;
     let config_path = opt_path_strict(args, "config_path")?;
     let cal_path = opt_path_strict(args, "cal_path")?;
+    let cal_direct_path = opt_path_strict(args, "cal_direct_path")?;
+    let cal_vertical_path = opt_path_strict(args, "cal_vertical_path")?;
     let force_cal = opt_bool_strict(args, "force_cal")?.unwrap_or(false);
     let timing_ref = opt_bool_strict(args, "timing_ref")?.unwrap_or(false);
 
@@ -161,6 +167,8 @@ fn call_inspect(args: &Value) -> Result<String, String> {
         &inputs,
         config_path.as_deref(),
         cal_path.as_deref(),
+        cal_direct_path.as_deref(),
+        cal_vertical_path.as_deref(),
         force_cal,
         timing_ref,
     )?;
@@ -173,7 +181,6 @@ fn call_design(args: &Value) -> Result<(String, bool), String> {
         Some(Value::String(s)) if !s.is_empty() => PathBuf::from(s),
         _ => return Err("missing required non-empty string parameter 'out_dir'".to_string()),
     };
-    // RC10: Require absolute out_dir in MCP so arbitrary CWD / prompt injection cannot clobber relative paths.
     if !out_dir.is_absolute() {
         return Err(format!(
             "MCP 'out_dir' must be an absolute path, got '{}'",
@@ -212,6 +219,8 @@ fn call_design(args: &Value) -> Result<(String, bool), String> {
         out_dir,
         config_path: opt_path_strict(args, "config_path")?,
         cal_path: opt_path_strict(args, "cal_path")?,
+        cal_direct_path: opt_path_strict(args, "cal_direct_path")?,
+        cal_vertical_path: opt_path_strict(args, "cal_vertical_path")?,
         force_cal: opt_bool_strict(args, "force_cal")?.unwrap_or(false),
         wav_used_timing_ref: opt_bool_strict(args, "timing_ref")?.unwrap_or(false),
         wav_format,
@@ -223,7 +232,6 @@ fn call_design(args: &Value) -> Result<(String, bool), String> {
         allow_fail,
         guard_existing_dir: true,
     })?;
-    // RC9: surface unpublished criteria failure as isError=true while returning the full JSON report.
     let is_error = !res.published;
     let text = serde_json::to_string_pretty(&res)
         .map_err(|e| format!("JSON serialize error: {e}"))?;
@@ -241,6 +249,55 @@ fn call_verify(args: &Value) -> Result<(String, bool), String> {
         || rep.gc_parity_err_db >= 1e-6
         || rep.profile_parity_ok == Some(false);
     let text = serde_json::to_string_pretty(&rep)
+        .map_err(|e| format!("JSON serialize error: {e}"))?;
+    Ok((text, is_error))
+}
+
+fn call_verify_acoustic(args: &Value) -> Result<(String, bool), String> {
+    let profile_dir = match args.get("profile_dir") {
+        Some(Value::String(s)) if !s.is_empty() => PathBuf::from(s),
+        _ => return Err("missing required non-empty string parameter 'profile_dir'".to_string()),
+    };
+    if !profile_dir.is_absolute() {
+        return Err(format!(
+            "MCP 'profile_dir' must be an absolute path, got '{}'",
+            profile_dir.display()
+        ));
+    }
+    let out_dir = opt_path_strict(args, "out_dir")?;
+    if let Some(ref od) = out_dir
+        && !od.is_absolute()
+    {
+        return Err(format!(
+            "MCP 'out_dir' must be an absolute path, got '{}'",
+            od.display()
+        ));
+    }
+
+    let seed_inputs = match args.get("seed_inputs") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(_) => extract_path_list(args, "seed_inputs")?,
+    };
+
+    let res = run_verify_acoustic(&VerifyAcousticArgs {
+        profile_dir,
+        seed_inputs,
+        config_path: opt_path_strict(args, "config_path")?,
+        out_dir,
+        dac_filter: opt_str_strict(args, "dac_filter")?.map(str::to_string),
+        mic_filter: opt_str_strict(args, "mic_filter")?.map(str::to_string),
+        cal_direct_path: opt_path_strict(args, "cal_direct_path")?,
+        cal_vertical_path: opt_path_strict(args, "cal_vertical_path")?,
+        mic_angle_deg: opt_f64_strict(args, "mic_angle_deg")?,
+        sweep_level_dbfs: opt_f64_strict(args, "sweep_level_dbfs")?,
+        sweep_duration_s: opt_f64_strict(args, "sweep_duration_s")?,
+        playback_gain_db: opt_f64_strict(args, "playback_gain_db")?.unwrap_or(-3.0),
+        simulate_seed: opt_bool_strict(args, "simulate_seed")?.unwrap_or(false),
+        confirm_playback: opt_bool_strict(args, "confirm_playback")?.unwrap_or(false),
+        timing_ref: opt_bool_strict(args, "timing_ref")?.unwrap_or(false),
+    })?;
+    let is_error = !res.report.c9_passed;
+    let text = serde_json::to_string_pretty(&res)
         .map_err(|e| format!("JSON serialize error: {e}"))?;
     Ok((text, is_error))
 }
@@ -273,7 +330,6 @@ fn extract_path_list(args: &Value, key: &str) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
-// RC11: Strict type-checked optional argument extractors (reject mistyped values instead of ignoring).
 fn opt_path_strict(args: &Value, key: &str) -> Result<Option<PathBuf>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -343,8 +399,10 @@ fn tool_definitions() -> Value {
                         "description": "Paths to REW .mdat, mono IR .wav, or FR .txt measurement files."
                     },
                     "config_path": { "type": "string", "description": "Optional path to a roomfir TOML config file." },
-                    "cal_path": { "type": "string", "description": "Optional external mic calibration .txt file (guarded against double-calibration)." },
-                    "force_cal": { "type": "boolean", "description": "Force applying cal_path even when embedded/unknown calibration is detected." },
+                    "cal_path": { "type": "string", "description": "Optional legacy external mic calibration .txt file." },
+                    "cal_direct_path": { "type": "string", "description": "Optional 0-degree (direct on-axis) mic calibration .txt file." },
+                    "cal_vertical_path": { "type": "string", "description": "Optional 90-degree (vertical listening-position) mic calibration .txt file." },
+                    "force_cal": { "type": "boolean", "description": "Force applying external cal even when embedded/unknown calibration is detected." },
                     "timing_ref": { "type": "boolean", "description": "Mark mono WAV inputs as having a shared acoustic/loopback timing reference." }
                 },
                 "required": ["inputs"]
@@ -364,7 +422,9 @@ fn tool_definitions() -> Value {
                     },
                     "out_dir": { "type": "string", "description": "Absolute output directory path for the ap.room_profile/1 bundle." },
                     "config_path": { "type": "string", "description": "Optional TOML configuration file path." },
-                    "cal_path": { "type": "string", "description": "Optional external mic calibration .txt file." },
+                    "cal_path": { "type": "string", "description": "Optional legacy external mic calibration .txt file." },
+                    "cal_direct_path": { "type": "string", "description": "Optional 0-degree (direct on-axis) mic calibration .txt file." },
+                    "cal_vertical_path": { "type": "string", "description": "Optional 90-degree (vertical listening-position) mic calibration .txt file." },
                     "force_cal": { "type": "boolean" },
                     "timing_ref": { "type": "boolean" },
                     "format": { "type": "string", "enum": ["f64", "f32"], "description": "Output IEEE float WAV precision (default f64)." },
@@ -387,6 +447,35 @@ fn tool_definitions() -> Value {
                     "wav_path": { "type": "string", "description": "Path to the stereo FIR WAV file to verify." }
                 },
                 "required": ["wav_path"]
+            }
+        },
+        {
+            "name": "verify_acoustic",
+            "description": "Run closed-loop acoustic self-verification (T1-T9, real C8, acoustic C5/C6, ETC reflections, and aggregate C9) on an exported ap.room_profile/1 folder using either live WASAPI Exclusive DAC + UMIK-1 capture (requires confirm_playback=true) or offline seed-room simulation (simulate_seed=true), atomically publishing verify_report.{json,md} and REW overlays.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile_dir": { "type": "string", "description": "Absolute path to the ap.room_profile/1 directory under test." },
+                    "seed_inputs": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional seed REW measurement paths (defaults to profile.yaml input_source)."
+                    },
+                    "config_path": { "type": "string", "description": "Optional TOML config override." },
+                    "out_dir": { "type": "string", "description": "Optional absolute output directory for verify_report.{json,md} (defaults to profile_dir)." },
+                    "dac_filter": { "type": "string", "description": "Optional substring filter for WASAPI Exclusive DAC device." },
+                    "mic_filter": { "type": "string", "description": "Optional substring filter for WASAPI capture microphone (defaults to UMIK-1)." },
+                    "cal_direct_path": { "type": "string", "description": "Optional 0-degree direct mic calibration .txt file." },
+                    "cal_vertical_path": { "type": "string", "description": "Optional 90-degree vertical mic calibration .txt file." },
+                    "mic_angle_deg": { "type": "number", "description": "Microphone angle in degrees (default 90.0)." },
+                    "sweep_level_dbfs": { "type": "number", "description": "ESS playback level in dBFS (default -18.0)." },
+                    "sweep_duration_s": { "type": "number", "description": "ESS duration in seconds (default 3.0)." },
+                    "playback_gain_db": { "type": "number", "description": "Recorded headroom gain in dB <= 0.0 (default -3.0)." },
+                    "simulate_seed": { "type": "boolean", "description": "Run deterministic hardware-free simulation against seed IRs (default false)." },
+                    "confirm_playback": { "type": "boolean", "description": "Required explicit confirmation before seizing live DAC in WASAPI Exclusive mode." },
+                    "timing_ref": { "type": "boolean", "description": "Mark mono WAV seed inputs as having a shared timing reference." }
+                },
+                "required": ["profile_dir"]
             }
         },
         {
