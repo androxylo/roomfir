@@ -10,6 +10,7 @@ pub mod analysis;
 pub mod config;
 pub mod design;
 pub mod io;
+pub mod measure;
 pub mod report;
 pub mod target;
 
