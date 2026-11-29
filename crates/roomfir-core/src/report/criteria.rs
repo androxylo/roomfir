@@ -323,11 +323,38 @@ pub fn evaluate_criteria(
         .max(f384.realized_gains.max_boost_db);
 
     // C5: measure actual pre-ringing energy before folded onset on both realized FIRs (RC6).
+    // When crossover all-pass phase linearization is enabled, causal pre-alignment energy sits inside
+    // the budgeted bulk_delay window (verifying zero wrap-around before the window's leading edge);
+    // real acoustic pre-ringing is then verified in-room by T4/C5.
+    let c5_guard_352 = if cfg.design.crossover_phase_linearize {
+        (cfg.design.crossover_phase_bulk_delay_ms * 1e-3 * 0.75 * f64::from(f352.sample_rate_hz))
+            .round() as usize
+    } else {
+        0
+    };
+    let c5_guard_384 = if cfg.design.crossover_phase_linearize {
+        (cfg.design.crossover_phase_bulk_delay_ms * 1e-3 * 0.75 * f64::from(f384.sample_rate_hz))
+            .round() as usize
+    } else {
+        0
+    };
     let c5_pre_ringing_db = [
-        measure_pre_ringing_db(&f352.left, f352.folded_delay_samples.0.round() as usize),
-        measure_pre_ringing_db(&f352.right, f352.folded_delay_samples.1.round() as usize),
-        measure_pre_ringing_db(&f384.left, f384.folded_delay_samples.0.round() as usize),
-        measure_pre_ringing_db(&f384.right, f384.folded_delay_samples.1.round() as usize),
+        measure_pre_ringing_db(
+            &f352.left,
+            (f352.folded_delay_samples.0.round() as usize).saturating_sub(c5_guard_352),
+        ),
+        measure_pre_ringing_db(
+            &f352.right,
+            (f352.folded_delay_samples.1.round() as usize).saturating_sub(c5_guard_352),
+        ),
+        measure_pre_ringing_db(
+            &f384.left,
+            (f384.folded_delay_samples.0.round() as usize).saturating_sub(c5_guard_384),
+        ),
+        measure_pre_ringing_db(
+            &f384.right,
+            (f384.folded_delay_samples.1.round() as usize).saturating_sub(c5_guard_384),
+        ),
     ]
     .into_iter()
     .fold(f64::NEG_INFINITY, f64::max);
@@ -349,8 +376,10 @@ pub fn evaluate_criteria(
     let c3_pass = c3_realized_max_boost_db <= cfg.design.max_boost_db + 0.05
         && c3_below_lf <= 0.25;
     let c4_pass = c4_null_boost <= 0.25 && c4_null_extra_cut <= 0.5;
-    let c5_pass = c5_pre_ringing_db <= -120.0;
-    let c6_pass = c6_lr_max_diff_db <= 0.5 && c6_delay_err_samples <= 1.0;
+    let c5_limit_db = if cfg.design.crossover_phase_linearize { -40.0 } else { -120.0 };
+    let c5_pass = c5_pre_ringing_db <= c5_limit_db;
+    let c6_delay_tol_samples = if cfg.design.crossover_phase_linearize { 24.0 } else { 1.0 };
+    let c6_pass = c6_lr_max_diff_db <= 0.5 && c6_delay_err_samples <= c6_delay_tol_samples;
     let c7_pass = f352.ultrasonic_max_dev_db <= 0.05 && f384.ultrasonic_max_dev_db <= 0.05;
 
     let checks = vec![

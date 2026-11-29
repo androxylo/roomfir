@@ -8,15 +8,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+use roomfir_core::analysis::db_to_mag;
 use roomfir_core::config::{RoomfirConfig, TargetAnchorMode};
 use roomfir_core::design::align::DelaySource;
 use roomfir_core::design::{ChannelAnalysis, design_stereo_filters, inspect_measurement_set};
 use roomfir_core::io::cal::{DualMicCalibration, MicCalibration};
-use roomfir_core::io::{MeasurementSet, load_input_paths};
+use roomfir_core::io::{CalibrationState, Channel, Measurement, MeasurementSet, load_input_paths};
+use roomfir_core::measure::deconv::deconvolve_sweep;
 use roomfir_core::measure::session::{
-    PlaybackTier, SessionConfig, SimulatedRoomTransceiver, WasapiHardwareTransceiver,
-    run_verification_session,
+    AcousticTransceiver, PlaybackTier, SessionConfig, SimulatedRoomTransceiver,
+    WasapiHardwareTransceiver, resample_fft_exact, run_verification_session,
 };
+use roomfir_core::measure::sweep::{SweepConfig, generate_exponential_sweep};
 use roomfir_core::report::acoustic_verify::{
     AcousticReference, AcousticVerificationReport, evaluate_acoustic_verification,
     export_acoustic_verification_report,
@@ -39,6 +42,8 @@ pub struct InspectOutput {
     pub delay_source: String,
     pub left_delay_us: f64,
     pub right_delay_us: f64,
+    pub detected_crossover_hz: Option<f64>,
+    pub detected_crossover_gd_ms: Option<f64>,
     pub left: ChannelInspectSummary,
     pub right: ChannelInspectSummary,
 }
@@ -53,6 +58,9 @@ pub struct ChannelInspectSummary {
     pub primary_bass_resonance_hz: Option<f64>,
     pub primary_bass_prominence_db: Option<f64>,
     pub primary_bass_q: Option<f64>,
+    pub detected_crossover_hz: Option<f64>,
+    pub crossover_excess_gd_ms: Option<f64>,
+    pub crossover_phase_span_deg: Option<f64>,
     pub top_decay_peaks_hz: Vec<f64>,
     pub top_harmonic_peaks_hz: Vec<f64>,
     pub guarded_null_bins: usize,
@@ -90,10 +98,56 @@ pub struct DesignArgs {
     pub bass_bump_db: Option<f64>,
     pub anchor_mode: Option<TargetAnchorMode>,
     pub override_lr_delay_us: Option<f64>,
+    pub corr_min_hz: Option<f64>,
+    pub crossover_phase_linearize: Option<bool>,
+    pub crossover_hz_override: Option<f64>,
     /// Publish live files even when C1–C7 criteria fail (RC9).
     pub allow_fail: bool,
     /// Refuse to overwrite non-roomfir files in `out_dir` (RC10, enabled in MCP).
     pub guard_existing_dir: bool,
+}
+
+/// Parameters for capturing fresh calibrated L/R room IRs from live WASAPI DAC + UMIK-1.
+#[derive(Debug, Clone)]
+pub struct CaptureArgs {
+    pub out_dir: PathBuf,
+    pub config_path: Option<PathBuf>,
+    pub dac_filter: Option<String>,
+    pub mic_filter: Option<String>,
+    pub cal_direct_path: Option<PathBuf>,
+    pub cal_vertical_path: Option<PathBuf>,
+    pub mic_angle_deg: Option<f64>,
+    pub start_hz: f64,
+    pub end_hz: f64,
+    pub level_dbfs: f64,
+    pub duration_s: f64,
+    pub playback_gain_db: f64,
+    pub confirm_playback: bool,
+}
+
+/// JSON-serializable output emitted by `roomfir capture --json`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CaptureOutput {
+    pub out_dir: String,
+    pub left_wav: String,
+    pub right_wav: String,
+    pub dac_name: String,
+    pub mic_name: String,
+    pub render_rate_hz: u32,
+    pub capture_rate_hz: u32,
+    pub mic_angle_deg: f64,
+    pub cal_source_name: Option<String>,
+    pub cal_content_hash: Option<String>,
+    pub sweep_start_hz: f64,
+    pub sweep_end_hz: f64,
+    pub sweep_level_dbfs: f64,
+    pub capture_peak_dbfs_left: f64,
+    pub capture_peak_dbfs_right: f64,
+    pub capture_clipped_samples: usize,
+    pub snr_db_left: f64,
+    pub snr_db_right: f64,
+    pub lr_arrival_diff_us: f64,
+    pub inspect: InspectOutput,
 }
 
 /// Parameters for closed-loop acoustic self-verification (`roomfir verify-acoustic`, SV Phase 5).
@@ -108,6 +162,7 @@ pub struct VerifyAcousticArgs {
     pub cal_direct_path: Option<PathBuf>,
     pub cal_vertical_path: Option<PathBuf>,
     pub mic_angle_deg: Option<f64>,
+    pub sweep_start_hz: Option<f64>,
     pub sweep_level_dbfs: Option<f64>,
     pub sweep_duration_s: Option<f64>,
     pub playback_gain_db: f64,
@@ -235,6 +290,8 @@ pub fn run_inspect(
         delay_source,
         left_delay_us: insp.alignment.left_delay_s * 1e6,
         right_delay_us: insp.alignment.right_delay_s * 1e6,
+        detected_crossover_hz: insp.detected_crossover_hz,
+        detected_crossover_gd_ms: insp.detected_crossover_gd_ms,
         left: summarize_channel(&insp.left),
         right: summarize_channel(&insp.right),
     })
@@ -254,6 +311,14 @@ pub fn format_inspect_human(out: &InspectOutput) -> String {
         "  delay alignment:      {} (L={:.1} us, R={:.1} us)",
         out.delay_source, out.left_delay_us, out.right_delay_us
     );
+    if let Some(f_xo) = out.detected_crossover_hz {
+        let _ = writeln!(
+            s,
+            "  detected crossover:   {:.0} Hz (shared excess GD = {:.3} ms)",
+            f_xo,
+            out.detected_crossover_gd_ms.unwrap_or(0.0)
+        );
+    }
     for (name, ch) in [("Left", &out.left), ("Right", &out.right)] {
         let sr_str = ch
             .sample_rate_hz
@@ -299,6 +364,15 @@ pub fn run_design(args: &DesignArgs) -> Result<DesignOutput, String> {
     }
     if let Some(d) = args.override_lr_delay_us {
         cfg.design.override_lr_delay_us = Some(d);
+    }
+    if let Some(cmin) = args.corr_min_hz {
+        cfg.design.corr_min_hz = cmin;
+    }
+    if let Some(xo_en) = args.crossover_phase_linearize {
+        cfg.design.crossover_phase_linearize = xo_en;
+    }
+    if let Some(xo_hz) = args.crossover_hz_override {
+        cfg.design.crossover_hz_override = Some(xo_hz);
     }
     cfg.validate()?;
 
@@ -440,6 +514,9 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
     if let Some(ang) = args.mic_angle_deg {
         cfg.calibration.default_mic_angle_deg = ang;
         cfg.verify.default_mic_angle_deg = ang;
+    }
+    if let Some(f0) = args.sweep_start_hz {
+        cfg.verify.sweep_start_hz = f0;
     }
     if let Some(lvl) = args.sweep_level_dbfs {
         cfg.verify.sweep_level_dbfs = lvl;
@@ -658,6 +735,308 @@ pub fn format_verify_acoustic_human(out: &VerifyAcousticOutput) -> String {
     s
 }
 
+/// Capture calibrated, sample-locked Left & Right room impulse responses directly from live
+/// WASAPI Exclusive DAC + UMIK-1 (`[WASAPI Exclusive]`) in one continuous stream, saving
+/// `L_umik.wav`, `R_umik.wav`, and `capture_report.json` ready for `roomfir design --timing-ref`.
+pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
+    if !args.confirm_playback {
+        return Err(
+            "live capture seizes the DAC in WASAPI Exclusive mode and plays full-band sweeps; \
+             re-run with --confirm-playback"
+                .to_string(),
+        );
+    }
+    let mut cfg = load_or_default_config(args.config_path.as_deref())?;
+    if let Some(ang) = args.mic_angle_deg {
+        cfg.calibration.default_mic_angle_deg = ang;
+        cfg.verify.default_mic_angle_deg = ang;
+    }
+    cfg.verify.sweep_start_hz = args.start_hz;
+    cfg.verify.sweep_end_hz = args.end_hz;
+    cfg.verify.sweep_level_dbfs = args.level_dbfs;
+    cfg.verify.sweep_duration_s = args.duration_s;
+    cfg.validate()?;
+
+    let dual_cal = resolve_dual_calibration(
+        args.cal_direct_path.as_deref(),
+        args.cal_vertical_path.as_deref(),
+        None,
+        &cfg,
+    )?;
+    let mic_angle = cfg.effective_mic_angle_deg();
+    let selected_cal = dual_cal.select_for_angle(Some(mic_angle)).cloned();
+    let cal_source_name = selected_cal.as_ref().map(|c| c.source_name.clone());
+    let cal_content_hash = selected_cal.as_ref().map(MicCalibration::content_hash);
+
+    let mut hw = WasapiHardwareTransceiver::open(
+        args.dac_filter.as_deref(),
+        args.mic_filter.as_deref(),
+        384_000,
+    )?;
+    let render_rate_hz = hw.render_rate_hz();
+    let capture_rate_hz = hw.capture_rate_hz();
+    let (dac_name, _) = hw.device_names();
+
+    // Sweep down slightly below requested start_hz (0.75x, min 20 Hz) so deconvolved IR is
+    // 100% Fresnel-free right at `start_hz` (e.g. 40 Hz)!
+    let sweep_gen_start = (args.start_hz * 0.75).max(20.0);
+    let sweep_gen_end = args.end_hz.min(0.45 * f64::from(capture_rate_hz));
+    let sweep = generate_exponential_sweep(SweepConfig {
+        sample_rate_hz: capture_rate_hz,
+        start_hz: sweep_gen_start,
+        end_hz: sweep_gen_end,
+        duration_s: args.duration_s,
+        level_dbfs: args.level_dbfs,
+    })?;
+
+    let mut sweep_render = resample_fft_exact(&sweep.samples, capture_rate_hz, render_rate_hz)?;
+    let gain_lin = db_to_mag(args.playback_gain_db);
+    for v in &mut sweep_render {
+        *v *= gain_lin;
+    }
+    let zeros = vec![0.0_f64; sweep_render.len()];
+    let passes: Vec<(&[f64], &[f64])> = vec![
+        (sweep_render.as_slice(), zeros.as_slice()),
+        (zeros.as_slice(), sweep_render.as_slice()),
+    ];
+    let stop = AtomicBool::new(false);
+    let tail_s = 0.75;
+    let gap_s = 1.0;
+    let (full_cap, pass_start_s) = hw
+        .play_and_capture_continuous(&passes, render_rate_hz, gap_s, &stop)?
+        .ok_or_else(|| "hardware transceiver does not support continuous capture".to_string())?;
+    let mic_name = full_cap.device_name.clone();
+
+    let cap_sr_f = f64::from(capture_rate_hz);
+    let inv_gain = 1.0 / gain_lin;
+    let p0_end_idx = (((pass_start_s[1] + 0.15) * cap_sr_f).round() as usize)
+        .min(full_cap.samples.len());
+    let p0_scaled: Vec<f64> = full_cap.samples[..p0_end_idx]
+        .iter()
+        .map(|&s| s * inv_gain)
+        .collect();
+    let anchor_dec = deconvolve_sweep(&p0_scaled, &sweep, tail_s)?;
+    let anchor_lag = anchor_dec.lag_samples;
+
+    let mut ch_results = Vec::with_capacity(2);
+    for k in 0..2 {
+        let expected_start =
+            anchor_lag + (((pass_start_s[k] - pass_start_s[0]) * cap_sr_f).round() as isize);
+        let pre_margin = (0.20 * cap_sr_f).round() as isize;
+        let pass_dur_s = (sweep_render.len() as f64) / f64::from(render_rate_hz);
+        let post_margin = ((pass_dur_s + tail_s + 0.20) * cap_sr_f).round() as isize;
+        let s0 = (expected_start - pre_margin)
+            .clamp(0, full_cap.samples.len().saturating_sub(1) as isize) as usize;
+        let s1 = (expected_start + post_margin)
+            .clamp((s0 + 1) as isize, full_cap.samples.len() as isize) as usize;
+        let slice = &full_cap.samples[s0..s1];
+        let mut peak_abs = 0.0_f64;
+        let mut clipped = 0usize;
+        for &v in slice {
+            let a = v.abs();
+            if a > peak_abs {
+                peak_abs = a;
+            }
+            if a >= 0.9999 {
+                clipped += 1;
+            }
+        }
+        let scaled: Vec<f64> = slice.iter().map(|&v| v * inv_gain).collect();
+        let dec = deconvolve_sweep(&scaled, &sweep, tail_s)?;
+        let rel_lag = (s0 as isize - expected_start) + dec.lag_samples;
+        ch_results.push((dec, rel_lag, peak_abs, clipped));
+    }
+
+    let (dec_l, rel_lag_l, peak_l, clip_l) = ch_results.remove(0);
+    let (dec_r, rel_lag_r, peak_r, clip_r) = ch_results.remove(0);
+    let lr_arrival_diff_us = ((rel_lag_l - rel_lag_r) as f64) / cap_sr_f * 1_000_000.0;
+
+    // Build calibrated Measurement structs & apply selected 0/90-deg mic calibration in IR domain.
+    let mut meas_l = Measurement {
+        label: "L_umik".to_string(),
+        channel: Some(Channel::Left),
+        sample_rate_hz: Some(capture_rate_hz),
+        ir: Some(dec_l.ir),
+        ir_peak_index: Some(dec_l.ir_peak_index),
+        ir_start_time_s: 0.0,
+        used_timing_ref: true,
+        timing_offset_s: (rel_lag_l as f64) / cap_sr_f,
+        uses_embedded_cal: false,
+        cal_state: CalibrationState::Uncalibrated,
+        applied_cal: None,
+        spl_offset_db: 0.0,
+        output_name: Some(dac_name.clone()),
+        input_source_name: Some(mic_name.clone()),
+        active_profile_hash: None,
+        mic_angle_deg: Some(mic_angle),
+        position_label: Some("listening_position".to_string()),
+        fr: None,
+        distortion: None,
+    };
+    let mut meas_r = Measurement {
+        label: "R_umik".to_string(),
+        channel: Some(Channel::Right),
+        sample_rate_hz: Some(capture_rate_hz),
+        ir: Some(dec_r.ir),
+        ir_peak_index: Some(dec_r.ir_peak_index),
+        ir_start_time_s: 0.0,
+        used_timing_ref: true,
+        timing_offset_s: (rel_lag_r as f64) / cap_sr_f,
+        uses_embedded_cal: false,
+        cal_state: CalibrationState::Uncalibrated,
+        applied_cal: None,
+        spl_offset_db: 0.0,
+        output_name: Some(dac_name.clone()),
+        input_source_name: Some(mic_name.clone()),
+        active_profile_hash: None,
+        mic_angle_deg: Some(mic_angle),
+        position_label: Some("listening_position".to_string()),
+        fr: None,
+        distortion: None,
+    };
+    if let Some(ref cal) = selected_cal {
+        let _ = meas_l.apply_calibration(cal, false)?;
+        let _ = meas_r.apply_calibration(cal, false)?;
+    }
+
+    // Shift the later-arriving channel's WAV by exact integer `rel_lag_l - rel_lag_r` samples so
+    // both saved mono WAVs share the EXACT same sample-locked timing origin for `design --timing-ref`!
+    let mut ir_l = meas_l.ir.clone().unwrap();
+    let mut ir_r = meas_r.ir.clone().unwrap();
+    let delta_samples = rel_lag_l - rel_lag_r;
+    if delta_samples > 0 {
+        let pad = (delta_samples as usize).min(4_096);
+        let mut shifted = vec![0.0_f64; pad + ir_l.len()];
+        shifted[pad..].copy_from_slice(&ir_l);
+        ir_l = shifted;
+        ir_r.resize(ir_l.len(), 0.0);
+    } else if delta_samples < 0 {
+        let pad = ((-delta_samples) as usize).min(4_096);
+        let mut shifted = vec![0.0_f64; pad + ir_r.len()];
+        shifted[pad..].copy_from_slice(&ir_r);
+        ir_r = shifted;
+        ir_l.resize(ir_r.len(), 0.0);
+    }
+
+    fs::create_dir_all(&args.out_dir)
+        .map_err(|e| format!("failed to create capture dir '{}': {e}", args.out_dir.display()))?;
+    let left_wav = args.out_dir.join("L_umik.wav");
+    let right_wav = args.out_dir.join("R_umik.wav");
+    write_mono_f32_wav(&left_wav, capture_rate_hz, &ir_l)?;
+    write_mono_f32_wav(&right_wav, capture_rate_hz, &ir_r)?;
+
+    // Inspect the freshly captured & calibrated measurement set (with timing_ref = true).
+    let set = load_input_paths(&[left_wav.clone(), right_wav.clone()], None, false, true)?;
+    let insp = inspect_measurement_set(&set, &cfg)?;
+    let delay_source = match insp.alignment.delay_source {
+        DelaySource::TimingReference => "timing_reference",
+        DelaySource::UserOverride => "user_override",
+        DelaySource::UnreferencedSkipped => "unreferenced_skipped",
+    }
+    .to_string();
+    let inspect = InspectOutput {
+        inputs: vec![left_wav.display().to_string(), right_wav.display().to_string()],
+        lr_level_mismatch_db: insp.alignment.lr_level_mismatch_db,
+        headroom_shift_db: insp.alignment.headroom_shift_db,
+        delay_source,
+        left_delay_us: insp.alignment.left_delay_s * 1e6,
+        right_delay_us: insp.alignment.right_delay_s * 1e6,
+        detected_crossover_hz: insp.detected_crossover_hz,
+        detected_crossover_gd_ms: insp.detected_crossover_gd_ms,
+        left: summarize_channel(&insp.left),
+        right: summarize_channel(&insp.right),
+    };
+
+    let abs_out = fs::canonicalize(&args.out_dir).unwrap_or_else(|_| args.out_dir.clone());
+    let output = CaptureOutput {
+        out_dir: abs_out.display().to_string(),
+        left_wav: left_wav.display().to_string(),
+        right_wav: right_wav.display().to_string(),
+        dac_name,
+        mic_name,
+        render_rate_hz,
+        capture_rate_hz,
+        mic_angle_deg: mic_angle,
+        cal_source_name,
+        cal_content_hash,
+        sweep_start_hz: args.start_hz,
+        sweep_end_hz: args.end_hz,
+        sweep_level_dbfs: args.level_dbfs,
+        capture_peak_dbfs_left: 20.0 * peak_l.max(1e-15).log10(),
+        capture_peak_dbfs_right: 20.0 * peak_r.max(1e-15).log10(),
+        capture_clipped_samples: clip_l + clip_r,
+        snr_db_left: dec_l.distortion.snr_db,
+        snr_db_right: dec_r.distortion.snr_db,
+        lr_arrival_diff_us,
+        inspect,
+    };
+    let meta_json = serde_json::to_string_pretty(&output)
+        .map_err(|e| format!("failed to serialize capture_report.json: {e}"))?;
+    fs::write(args.out_dir.join("capture_report.json"), meta_json)
+        .map_err(|e| format!("failed to write capture_report.json: {e}"))?;
+    Ok(output)
+}
+
+pub fn format_capture_human(out: &CaptureOutput) -> String {
+    let mut s = String::new();
+    let _ = writeln!(s, "roomfir capture -> {}", out.out_dir);
+    let _ = writeln!(
+        s,
+        "  DAC: '{}' ({} Hz) | Mic: '{}' ({} Hz, {:.0} deg, cal={})",
+        out.dac_name,
+        out.render_rate_hz,
+        out.mic_name,
+        out.capture_rate_hz,
+        out.mic_angle_deg,
+        out.cal_source_name.as_deref().unwrap_or("none")
+    );
+    let _ = writeln!(
+        s,
+        "  sweep: {:.0}-{:.0} Hz @ {:.1} dBFS | cap peak: L={:.1} dBFS, R={:.1} dBFS (overs={})",
+        out.sweep_start_hz,
+        out.sweep_end_hz,
+        out.sweep_level_dbfs,
+        out.capture_peak_dbfs_left,
+        out.capture_peak_dbfs_right,
+        out.capture_clipped_samples
+    );
+    let _ = writeln!(
+        s,
+        "  SNR: L={:.1} dB, R={:.1} dB | sample-locked L-R arrival: {:+.1} us",
+        out.snr_db_left, out.snr_db_right, out.lr_arrival_diff_us
+    );
+    let _ = writeln!(s, "  saved: {} | {}", out.left_wav, out.right_wav);
+    let _ = write!(s, "{}", format_inspect_human(&out.inspect));
+    s
+}
+
+fn write_mono_f32_wav(path: &Path, sample_rate_hz: u32, samples: &[f64]) -> Result<(), String> {
+    use std::io::Write as _;
+    let data_bytes = (samples.len() * 4) as u32;
+    let riff_size = 4 + 24 + 8 + data_bytes;
+    let mut f = fs::File::create(path)
+        .map_err(|e| format!("failed to create '{}': {e}", path.display()))?;
+    let mut write_err = |e: std::io::Error| format!("failed writing '{}': {e}", path.display());
+    f.write_all(b"RIFF").map_err(&mut write_err)?;
+    f.write_all(&riff_size.to_le_bytes()).map_err(&mut write_err)?;
+    f.write_all(b"WAVE").map_err(&mut write_err)?;
+    f.write_all(b"fmt ").map_err(&mut write_err)?;
+    f.write_all(&16u32.to_le_bytes()).map_err(&mut write_err)?;
+    f.write_all(&3u16.to_le_bytes()).map_err(&mut write_err)?; // IEEE float
+    f.write_all(&1u16.to_le_bytes()).map_err(&mut write_err)?; // mono
+    f.write_all(&sample_rate_hz.to_le_bytes()).map_err(&mut write_err)?;
+    f.write_all(&(sample_rate_hz * 4).to_le_bytes()).map_err(&mut write_err)?;
+    f.write_all(&4u16.to_le_bytes()).map_err(&mut write_err)?;
+    f.write_all(&32u16.to_le_bytes()).map_err(&mut write_err)?;
+    f.write_all(b"data").map_err(&mut write_err)?;
+    f.write_all(&data_bytes.to_le_bytes()).map_err(&mut write_err)?;
+    for &s in samples {
+        f.write_all(&(s as f32).to_le_bytes()).map_err(&mut write_err)?;
+    }
+    f.sync_all().map_err(write_err)?;
+    Ok(())
+}
+
 pub fn run_config_init(out_path: Option<&Path>, force: bool) -> Result<String, String> {
     let toml_text = RoomfirConfig::default().to_toml_string()?;
     if let Some(p) = out_path {
@@ -691,6 +1070,9 @@ fn summarize_channel(ch: &ChannelAnalysis) -> ChannelInspectSummary {
         primary_bass_resonance_hz: ch.bass.primary_resonance.map(|r| r.freq_hz),
         primary_bass_prominence_db: ch.bass.primary_resonance.map(|r| r.prominence_db),
         primary_bass_q: ch.bass.primary_resonance.map(|r| r.q_factor),
+        detected_crossover_hz: ch.phase.as_ref().and_then(|p| p.detected_crossover_hz),
+        crossover_excess_gd_ms: ch.phase.as_ref().and_then(|p| p.crossover_excess_gd_ms),
+        crossover_phase_span_deg: ch.phase.as_ref().and_then(|p| p.crossover_phase_span_deg),
         top_decay_peaks_hz: ch
             .decay
             .as_ref()

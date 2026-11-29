@@ -232,6 +232,37 @@ impl RoomfirConfig {
                 self.design.taps
             ));
         }
+        if let Some(f_xo) = self.design.crossover_hz_override
+            && (!f_xo.is_finite() || !(100.0..=12_000.0).contains(&f_xo))
+        {
+            return Err(format!(
+                "design.crossover_hz_override must be in [100, 12000] Hz, got {f_xo}"
+            ));
+        }
+        if !self.design.crossover_phase_window_oct.is_finite()
+            || !(0.5..=6.0).contains(&self.design.crossover_phase_window_oct)
+        {
+            return Err(format!(
+                "design.crossover_phase_window_oct must be in [0.5, 6.0], got {}",
+                self.design.crossover_phase_window_oct
+            ));
+        }
+        if !self.design.crossover_phase_strength.is_finite()
+            || !(0.0..=1.0).contains(&self.design.crossover_phase_strength)
+        {
+            return Err(format!(
+                "design.crossover_phase_strength must be in [0.0, 1.0], got {}",
+                self.design.crossover_phase_strength
+            ));
+        }
+        if !self.design.crossover_phase_bulk_delay_ms.is_finite()
+            || !(0.5..=25.0).contains(&self.design.crossover_phase_bulk_delay_ms)
+        {
+            return Err(format!(
+                "design.crossover_phase_bulk_delay_ms must be in [0.5, 25.0] ms, got {}",
+                self.design.crossover_phase_bulk_delay_ms
+            ));
+        }
         self.calibration.validate()?;
         self.verify.validate()?;
         if let Some(ref geom) = self.geometry {
@@ -406,6 +437,16 @@ pub struct FilterDesignConfig {
     /// Optional explicit inter-channel delay override in microseconds (`> 0` delays Left, `< 0` delays Right).
     /// When `None`, inter-channel delay is folded automatically only if both L and R used a timing reference.
     pub override_lr_delay_us: Option<f64>,
+    /// Enable smooth bandwidth-limited all-pass excess-phase linearization around the detected speaker crossover.
+    pub crossover_phase_linearize: bool,
+    /// Optional manual crossover frequency override in Hz (`None` = auto-detect from direct L+R excess GD).
+    pub crossover_hz_override: Option<f64>,
+    /// Total raised-cosine frequency window width around the crossover in octaves (default `2.5`).
+    pub crossover_phase_window_oct: f64,
+    /// Crossover phase linearization strength in `[0.0, 1.0]` (default `0.85`).
+    pub crossover_phase_strength: f64,
+    /// Shared causal bulk delay (ms) budgeted for smooth crossover phase alignment (default `4.0` ms).
+    pub crossover_phase_bulk_delay_ms: f64,
 }
 
 impl Default for FilterDesignConfig {
@@ -418,6 +459,11 @@ impl Default for FilterDesignConfig {
             taps: 1 << 19,
             spatial_null_spread_db: 6.0,
             override_lr_delay_us: None,
+            crossover_phase_linearize: false,
+            crossover_hz_override: None,
+            crossover_phase_window_oct: 2.5,
+            crossover_phase_strength: 0.85,
+            crossover_phase_bulk_delay_ms: 4.0,
         }
     }
 }

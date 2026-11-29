@@ -48,11 +48,47 @@ pub fn synthesize_channel_min_phase(
     delay_s: f64,
     global_gain_db: f64,
 ) -> Result<(Vec<f64>, f64, f64), String> {
+    synthesize_channel_with_phase(
+        corr,
+        None,
+        0.0,
+        meas_sample_rate_hz,
+        target_rate_hz,
+        taps,
+        delay_s,
+        global_gain_db,
+    )
+}
+
+/// Synthesize one channel's FIR directly at `target_rate_hz`, optionally multiplying the causal
+/// minimum-phase spectrum by a unit-magnitude smooth all-pass crossover phase correction
+/// `exp(j * phase_corr_rad(f))` shifted by shared causal `bulk_delay_s` (preserving exact
+/// magnitude, `G_c`, and `0.0000 dB` ultrasonic unity C7).
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_channel_with_phase(
+    corr: &CorrectionCurve,
+    phase_corr_rad: Option<&[f64]>,
+    bulk_delay_s: f64,
+    meas_sample_rate_hz: u32,
+    target_rate_hz: u32,
+    taps: usize,
+    delay_s: f64,
+    global_gain_db: f64,
+) -> Result<(Vec<f64>, f64, f64), String> {
     if corr.freqs_hz.len() != corr.correction_db.len() || corr.freqs_hz.len() < 2 {
         return Err(format!(
             "synthesize_channel_min_phase requires matching CorrectionCurve arrays (>= 2 bins, got {}/{})",
             corr.freqs_hz.len(),
             corr.correction_db.len()
+        ));
+    }
+    if let Some(pc) = phase_corr_rad
+        && pc.len() != corr.freqs_hz.len()
+    {
+        return Err(format!(
+            "phase_corr_rad length {} != corr.freqs_hz length {}",
+            pc.len(),
+            corr.freqs_hz.len()
         ));
     }
     if taps < 4_096 || !taps.is_power_of_two() || taps > MAX_CEPSTRUM_K {
@@ -63,14 +99,16 @@ pub fn synthesize_channel_min_phase(
     if target_rate_hz == 0 || meas_sample_rate_hz == 0 {
         return Err("sample rates must be > 0".to_string());
     }
-    if !delay_s.is_finite() || delay_s < 0.0 {
-        return Err(format!("invalid channel delay_s={delay_s}"));
+    if !delay_s.is_finite() || delay_s < 0.0 || !bulk_delay_s.is_finite() || bulk_delay_s < 0.0 {
+        return Err(format!(
+            "invalid channel delay_s={delay_s} or bulk_delay_s={bulk_delay_s}"
+        ));
     }
     if !global_gain_db.is_finite() || global_gain_db > 0.0 {
         return Err(format!("invalid global_gain_db={global_gain_db}"));
     }
 
-    // Use 2x FFT oversampling when it fits within ap-dsp's MAX_CEPSTRUM_K (2^20) to keep
+    // Use 2x FFT oversampling when it fits within ap-dsp's MAX_CEPSTRUM_K (2^21) to keep
     // cepstral circular wrap-around negligible.
     let k_fft = taps.saturating_mul(2).min(MAX_CEPSTRUM_K);
     let half_k = k_fft / 2;
@@ -114,16 +152,62 @@ pub fn synthesize_channel_min_phase(
     // 2. Causal minimum-phase spectrum via ap-dsp's audited cepstrum!
     let mut spec = min_phase_spectrum_from_mag(&mag)?;
 
-    // 3. Pure integer-sample delay at 8fS (1 sample = 2.6-2.8 us / ~0.9 mm -> <= 0.5 sample error,
+    // 2b. Optional smooth all-pass crossover phase linearization (exact unit magnitude!).
+    let bulk_int = if phase_corr_rad.is_some() {
+        (bulk_delay_s * fs_out).round() as usize
+    } else {
+        0usize
+    };
+    if let Some(pc) = phase_corr_rad {
+        let mut p_idx = 0usize;
+        let bulk_s_exact = (bulk_int as f64) / fs_out;
+        for (k, slot) in spec.iter_mut().enumerate().take(spec_len) {
+            let f = (k as f64) * bin_hz;
+            let ph_corr = if k == 0 {
+                // DC bin must stay purely real (nearest multiple of pi).
+                (pc[0] / PI).round() * PI
+            } else if k == half_k || f >= corr_f_max {
+                0.0
+            } else if f <= corr_f_min {
+                pc[0]
+            } else {
+                while p_idx + 1 < src_last && corr.freqs_hz[p_idx + 1] < f {
+                    p_idx += 1;
+                }
+                let f0 = corr.freqs_hz[p_idx];
+                let f1 = corr.freqs_hz[p_idx + 1];
+                let denom = (f1 / f0).ln();
+                let t = if denom.abs() < 1e-12 {
+                    0.0
+                } else {
+                    ((f / f0).ln() / denom).clamp(0.0, 1.0)
+                };
+                pc[p_idx] + t * (pc[p_idx + 1] - pc[p_idx])
+            };
+            let total_angle = if k == 0 || k == half_k {
+                // Keep DC & Nyquist strictly real.
+                if k == 0 { ph_corr } else { 0.0 }
+            } else {
+                ph_corr - 2.0 * PI * f * bulk_s_exact
+            };
+            let rot = realfft::num_complex::Complex::new(total_angle.cos(), total_angle.sin());
+            *slot *= rot;
+        }
+        spec[0].im = 0.0;
+        spec[half_k].im = 0.0;
+    }
+
+    // 3. Pure integer-sample inter-channel delay at 8fS (1 sample = 2.6-2.8 us / ~0.9 mm -> <= 0.5 sample error,
     //    strictly meeting C6 with zero fractional-delay pre-ringing or ultrasonic coloration).
     let d_int = (delay_s * fs_out).round() as usize;
-    if d_int >= taps / 4 {
+    if d_int + bulk_int >= taps / 4 {
         return Err(format!(
-            "folded integer delay {d_int} samples exceeds 25% of tap budget ({taps})"
+            "folded integer delay {} samples exceeds 25% of tap budget ({taps})",
+            d_int + bulk_int
         ));
     }
 
-    // 4. Inverse real FFT -> causal minimum-phase impulse response.
+    // 4. Inverse real FFT -> causal impulse response.
     let mut planner = RealFftPlanner::<f64>::new();
     let c2r = planner.plan_fft_inverse(k_fft);
     let mut scratch = c2r.make_scratch_vec();
@@ -135,14 +219,22 @@ pub fn synthesize_channel_min_phase(
         *v *= inv_k;
     }
 
-    // 5. Assemble final `taps`-length FIR with `d_int` leading zeros and gentle 2% tail cosine taper,
-    //    counting BOTH dropped tail energy and taper-removed energy in truncation_error_db (DS3).
+    // 5. Assemble final `taps`-length FIR with `d_int` leading zeros and gentle 2% tail cosine taper
+    //    (plus 0.5 ms leading-edge cosine fade when all-pass phase correction is active to keep tap 0 at exact 0).
     let keep = taps - d_int;
     let total_energy: f64 = time_full.iter().map(|v| v * v).sum();
     let dropped_energy: f64 = time_full[keep..].iter().map(|v| v * v).sum();
 
     let mut ir = vec![0.0_f64; taps];
     ir[d_int..].copy_from_slice(&time_full[..keep]);
+    if bulk_int > 64 {
+        let lead_taper = (bulk_int / 6).clamp(32, 256).min(keep);
+        for i in 0..lead_taper {
+            let t = (i as f64) / ((lead_taper - 1).max(1) as f64);
+            let w = 0.5 * (1.0 - (PI * t).cos());
+            ir[d_int + i] *= w;
+        }
+    }
     let taper_len = (keep / 50).clamp(64, 4_096).min(keep);
     let taper_start = taps - taper_len;
     let mut taper_removed_energy = 0.0_f64;
@@ -169,9 +261,7 @@ pub fn synthesize_channel_min_phase(
     Ok((ir, truncation_error_db, ultrasonic_max_dev_db))
 }
 
-/// Synthesize a paired stereo FIR at `target_rate_hz`, enforce exact realized `G_c <= max_boost_cap_db`
-/// via iterative positive-boost damping when finite-length ripple slightly overshoots (DS8), and
-/// measure exact realized `G_c` / `L1` using [`ap_dsp::convolution::measure_stereo_ir_gains`].
+/// Synthesize a paired stereo FIR at `target_rate_hz` (pure minimum-phase).
 pub fn synthesize_stereo_filter(
     left_corr: &CorrectionCurve,
     right_corr: &CorrectionCurve,
@@ -182,22 +272,63 @@ pub fn synthesize_stereo_filter(
     right_delay_s: f64,
     max_boost_cap_db: f64,
 ) -> Result<SynthesizedStereoFilter, String> {
+    synthesize_stereo_filter_with_phase(
+        left_corr,
+        right_corr,
+        None,
+        None,
+        0.0,
+        meas_sample_rate_hz,
+        target_rate_hz,
+        taps,
+        left_delay_s,
+        right_delay_s,
+        max_boost_cap_db,
+    )
+}
+
+/// Synthesize a paired stereo FIR at `target_rate_hz` with optional smooth crossover all-pass phase
+/// linearization, enforcing exact realized `G_c <= max_boost_cap_db` and measuring exact `G_c` / `L1`
+/// via [`ap_dsp::convolution::measure_stereo_ir_gains`].
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_stereo_filter_with_phase(
+    left_corr: &CorrectionCurve,
+    right_corr: &CorrectionCurve,
+    left_phase_corr_rad: Option<&[f64]>,
+    right_phase_corr_rad: Option<&[f64]>,
+    bulk_delay_s: f64,
+    meas_sample_rate_hz: u32,
+    target_rate_hz: u32,
+    taps: usize,
+    left_delay_s: f64,
+    right_delay_s: f64,
+    max_boost_cap_db: f64,
+) -> Result<SynthesizedStereoFilter, String> {
     let mut cur_l = left_corr.clone();
     let mut cur_r = right_corr.clone();
     let fs = f64::from(target_rate_hz);
+    let eff_bulk_s = if left_phase_corr_rad.is_some() || right_phase_corr_rad.is_some() {
+        bulk_delay_s
+    } else {
+        0.0
+    };
 
     let mut last_result = None;
     for pass in 0..4 {
-        let (left, trunc_l, ultra_l) = synthesize_channel_min_phase(
+        let (left, trunc_l, ultra_l) = synthesize_channel_with_phase(
             &cur_l,
+            left_phase_corr_rad,
+            eff_bulk_s,
             meas_sample_rate_hz,
             target_rate_hz,
             taps,
             left_delay_s,
             0.0,
         )?;
-        let (right, trunc_r, ultra_r) = synthesize_channel_min_phase(
+        let (right, trunc_r, ultra_r) = synthesize_channel_with_phase(
             &cur_r,
+            right_phase_corr_rad,
+            eff_bulk_s,
             meas_sample_rate_hz,
             target_rate_hz,
             taps,
@@ -215,7 +346,10 @@ pub fn synthesize_stereo_filter(
             realized_gains,
             truncation_error_db: trunc_l.max(trunc_r),
             ultrasonic_max_dev_db: ultra_l.max(ultra_r),
-            folded_delay_samples: ((left_delay_s * fs).round(), (right_delay_s * fs).round()),
+            folded_delay_samples: (
+                ((left_delay_s + eff_bulk_s) * fs).round(),
+                ((right_delay_s + eff_bulk_s) * fs).round(),
+            ),
             ultrasonic_ref_db: 0.0,
         });
 

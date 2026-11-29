@@ -229,6 +229,9 @@ fn call_design(args: &Value) -> Result<(String, bool), String> {
         bass_bump_db: opt_f64_strict(args, "bass_bump_db")?,
         anchor_mode,
         override_lr_delay_us: opt_f64_strict(args, "override_lr_delay_us")?,
+        corr_min_hz: opt_f64_strict(args, "corr_min_hz")?,
+        crossover_phase_linearize: opt_bool_strict(args, "crossover_phase_linearize")?,
+        crossover_hz_override: opt_f64_strict(args, "crossover_hz_override")?,
         allow_fail,
         guard_existing_dir: true,
     })?;
@@ -289,6 +292,7 @@ fn call_verify_acoustic(args: &Value) -> Result<(String, bool), String> {
         cal_direct_path: opt_path_strict(args, "cal_direct_path")?,
         cal_vertical_path: opt_path_strict(args, "cal_vertical_path")?,
         mic_angle_deg: opt_f64_strict(args, "mic_angle_deg")?,
+        sweep_start_hz: opt_f64_strict(args, "sweep_start_hz")?,
         sweep_level_dbfs: opt_f64_strict(args, "sweep_level_dbfs")?,
         sweep_duration_s: opt_f64_strict(args, "sweep_duration_s")?,
         playback_gain_db: opt_f64_strict(args, "playback_gain_db")?.unwrap_or(-3.0),

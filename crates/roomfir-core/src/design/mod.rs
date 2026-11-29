@@ -15,6 +15,10 @@ use crate::TARGET_RATES_HZ;
 use crate::analysis::decay::{DecayAnalysis, DecayConfig, analyze_decay};
 use crate::analysis::fdw::compute_fdw_spectrum;
 use crate::analysis::harmonics::{HarmonicAnalysis, HarmonicConfig, analyze_harmonics};
+use crate::analysis::phase::{
+    CrossoverPhaseConfig, PhaseAnalysis, analyze_direct_phase, build_crossover_phase_correction,
+    detect_shared_crossover_hz,
+};
 use crate::analysis::resonance::{BassAnalysis, ResonanceConfig, analyze_bass};
 use crate::analysis::smoothing::{smooth_fractional_octave, smooth_psychoacoustic};
 use crate::analysis::spatial::{SpatialAverage, spatial_power_average};
@@ -25,7 +29,9 @@ use crate::design::kirkeby::{CorrectionCurve, KirkebyConfig, design_kirkeby_magn
 use crate::design::null_guard::{
     NullGuardConfig, NullGuardMap, build_null_guard, compute_excess_group_delay_cycles,
 };
-use crate::design::synthesize::{SynthesizedStereoFilter, synthesize_stereo_filter};
+use crate::design::synthesize::{
+    SynthesizedStereoFilter, synthesize_stereo_filter_with_phase,
+};
 use crate::io::{Channel, Measurement, MeasurementSet};
 use crate::target::{AdaptiveTarget, build_adaptive_target};
 
@@ -45,6 +51,7 @@ pub struct ChannelAnalysis {
     pub smoothed_mag_db: Vec<f64>,
     pub decay: Option<DecayAnalysis>,
     pub harmonics: Option<HarmonicAnalysis>,
+    pub phase: Option<PhaseAnalysis>,
     pub bass: BassAnalysis,
     pub null_guard: NullGuardMap,
 }
@@ -58,6 +65,10 @@ pub struct InspectionResult {
     pub alignment: LrAlignment,
     pub left_target: AdaptiveTarget,
     pub right_target: AdaptiveTarget,
+    /// Shared speaker crossover frequency auto-detected from L+R direct-sound excess group delay (Hz).
+    pub detected_crossover_hz: Option<f64>,
+    /// Shared peak excess group delay at `detected_crossover_hz` (ms).
+    pub detected_crossover_gd_ms: Option<f64>,
 }
 
 /// Full output of [`design_stereo_filters`]: inspection diagnostics, correction curves, and
@@ -162,6 +173,8 @@ pub fn inspect_measurement_set(
         }
     }
 
+    let shared_xo = detect_shared_crossover_hz(left.phase.as_ref(), right.phase.as_ref());
+
     Ok(InspectionResult {
         grid,
         left,
@@ -169,6 +182,8 @@ pub fn inspect_measurement_set(
         alignment,
         left_target,
         right_target,
+        detected_crossover_hz: shared_xo.map(|(f, _)| f),
+        detected_crossover_gd_ms: shared_xo.map(|(_, gd)| gd),
     })
 }
 
@@ -204,9 +219,45 @@ pub fn design_stereo_filters(
         &k_cfg,
     )?;
 
-    let filter_352800 = synthesize_stereo_filter(
+    // Optional smooth all-pass crossover phase linearization around detected (or overridden) crossover.
+    let (left_phase_corr, right_phase_corr, bulk_delay_s) = if cfg.design.crossover_phase_linearize {
+        let f_xo = cfg
+            .design
+            .crossover_hz_override
+            .or(inspection.detected_crossover_hz)
+            .unwrap_or(2_500.0);
+        let bulk_s = cfg.design.crossover_phase_bulk_delay_ms * 1e-3;
+        let max_corr_hz = cfg.design.corr_max_hz.min(0.42 * f64::from(meas_sr));
+        let xo_cfg = CrossoverPhaseConfig {
+            crossover_hz: f_xo,
+            window_oct: cfg.design.crossover_phase_window_oct,
+            strength: cfg.design.crossover_phase_strength,
+            bulk_delay_s: bulk_s,
+            max_corr_hz,
+        };
+        let pc_l = inspection
+            .left
+            .phase
+            .as_ref()
+            .map(|p| build_crossover_phase_correction(p, &xo_cfg))
+            .transpose()?;
+        let pc_r = inspection
+            .right
+            .phase
+            .as_ref()
+            .map(|p| build_crossover_phase_correction(p, &xo_cfg))
+            .transpose()?;
+        (pc_l, pc_r, bulk_s)
+    } else {
+        (None, None, 0.0)
+    };
+
+    let filter_352800 = synthesize_stereo_filter_with_phase(
         &left_correction,
         &right_correction,
+        left_phase_corr.as_deref(),
+        right_phase_corr.as_deref(),
+        bulk_delay_s,
         meas_sr,
         TARGET_RATES_HZ[0],
         cfg.design.taps,
@@ -214,9 +265,12 @@ pub fn design_stereo_filters(
         inspection.alignment.right_delay_s,
         cfg.design.max_boost_db,
     )?;
-    let filter_384000 = synthesize_stereo_filter(
+    let filter_384000 = synthesize_stereo_filter_with_phase(
         &left_correction,
         &right_correction,
+        left_phase_corr.as_deref(),
+        right_phase_corr.as_deref(),
+        bulk_delay_s,
         meas_sr,
         TARGET_RATES_HZ[1],
         cfg.design.taps,
@@ -272,6 +326,7 @@ fn analyze_channel(
     let mut pos_smooth6_curves: Vec<Vec<f64>> = Vec::with_capacity(active_measurements.len());
     let mut primary_arrival = None;
     let mut primary_decay = None;
+    let mut primary_phase = None;
     let mut primary_egd = None;
     let mut primary_distortion = None;
 
@@ -303,6 +358,7 @@ fn analyze_channel(
             if primary_arrival.is_none() {
                 primary_arrival = Some(arr);
                 primary_decay = analyze_decay(ir, sr, arr.peak_index, grid, &DecayConfig::default()).ok();
+                primary_phase = analyze_direct_phase(ir, sr, arr, grid).ok();
                 primary_egd = Some(compute_excess_group_delay_cycles(ir, sr, arr.peak_index, grid)?);
             }
         } else if let Some(fr) = m.fr.as_ref() {
@@ -357,6 +413,7 @@ fn analyze_channel(
         smoothed_mag_db,
         decay: primary_decay,
         harmonics,
+        phase: primary_phase,
         bass,
         null_guard,
     })

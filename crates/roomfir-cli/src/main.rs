@@ -12,9 +12,9 @@ use roomfir_core::WavOutputFormat;
 use roomfir_core::config::TargetAnchorMode;
 
 use crate::commands::{
-    DesignArgs, VerifyAcousticArgs, format_design_human, format_inspect_human,
-    format_verify_acoustic_human, format_verify_human, run_config_init, run_design, run_inspect,
-    run_verify, run_verify_acoustic,
+    CaptureArgs, DesignArgs, VerifyAcousticArgs, format_capture_human, format_design_human,
+    format_inspect_human, format_verify_acoustic_human, format_verify_human, run_capture,
+    run_config_init, run_design, run_inspect, run_verify, run_verify_acoustic,
 };
 
 #[derive(Debug, Parser)]
@@ -113,9 +113,63 @@ enum Commands {
         /// Explicit L/R delay override in microseconds (>0 delays Left, <0 delays Right).
         #[arg(long, allow_hyphen_values = true)]
         delay_us: Option<f64>,
+        /// Override lower correction band edge in Hz (e.g. 40.0).
+        #[arg(long)]
+        corr_min_hz: Option<f64>,
+        /// Enable smooth all-pass excess-phase linearization around the detected speaker crossover.
+        #[arg(long)]
+        crossover_phase: bool,
+        /// Optional explicit speaker crossover frequency in Hz (defaults to auto-detected crossover).
+        #[arg(long)]
+        crossover_hz: Option<f64>,
         /// Publish filters even if one or more C1-C7 criteria fail (default: refuse to overwrite live filters and exit 3).
         #[arg(long)]
         allow_fail: bool,
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Capture fresh sample-locked calibrated L/R room IRs from live WASAPI DAC + UMIK-1.
+    Capture {
+        /// Output directory for L_umik.wav, R_umik.wav, and capture_report.json.
+        #[arg(short, long, default_value = "captures/latest")]
+        out: PathBuf,
+        /// Optional TOML config file (resolves [calibration] direct_path / vertical_path).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Optional substring filter for the WASAPI Exclusive DAC render device.
+        #[arg(long)]
+        dac: Option<String>,
+        /// Optional substring filter for the WASAPI capture microphone (defaults to UMIK-1).
+        #[arg(long)]
+        mic: Option<String>,
+        /// Optional 0-degree (direct on-axis) microphone calibration .txt file.
+        #[arg(long)]
+        cal_direct: Option<PathBuf>,
+        /// Optional 90-degree (vertical listening-position) microphone calibration .txt file.
+        #[arg(long)]
+        cal_vertical: Option<PathBuf>,
+        /// Microphone orientation angle in degrees (default 90.0 = vertical).
+        #[arg(long)]
+        mic_angle: Option<f64>,
+        /// Sweep start frequency in Hz (default 40.0).
+        #[arg(long, default_value_t = 40.0)]
+        start_hz: f64,
+        /// Sweep stop frequency in Hz (default 20000.0).
+        #[arg(long, default_value_t = 20_000.0)]
+        end_hz: f64,
+        /// Sweep playback level in dBFS (default -10.0, capped by verify.max_sweep_level_dbfs).
+        #[arg(long, allow_hyphen_values = true, default_value_t = -10.0)]
+        level_dbfs: f64,
+        /// Sweep duration in seconds (default 3.0).
+        #[arg(long, default_value_t = 3.0)]
+        duration: f64,
+        /// Headroom gain in dB <= 0.0 (default -3.0).
+        #[arg(long, allow_hyphen_values = true, default_value_t = -3.0)]
+        playback_gain_db: f64,
+        /// Explicit safety confirmation required before seizing the DAC in WASAPI Exclusive mode.
+        #[arg(long)]
+        confirm_playback: bool,
         /// Emit machine-readable JSON to stdout.
         #[arg(long)]
         json: bool,
@@ -157,6 +211,9 @@ enum Commands {
         /// Microphone orientation angle in degrees (default 90.0 = vertical at listening position).
         #[arg(long)]
         mic_angle: Option<f64>,
+        /// Override sweep start frequency in Hz (default from config, e.g. 40.0).
+        #[arg(long)]
+        start_hz: Option<f64>,
         /// Exponential sine sweep playback level in dBFS (default -18.0, capped by verify.max_sweep_level_dbfs).
         #[arg(long, allow_hyphen_values = true)]
         level_dbfs: Option<f64>,
@@ -251,6 +308,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             bass_bump,
             anchor,
             delay_us,
+            corr_min_hz,
+            crossover_phase,
+            crossover_hz,
             allow_fail,
             json,
         } => {
@@ -277,6 +337,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 bass_bump_db: bass_bump,
                 anchor_mode,
                 override_lr_delay_us: delay_us,
+                corr_min_hz,
+                crossover_phase_linearize: if crossover_phase { Some(true) } else { None },
+                crossover_hz_override: crossover_hz,
                 allow_fail,
                 guard_existing_dir: false,
             })?;
@@ -293,6 +356,46 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 // Distinct exit code 3 on criteria failure without publishing (RC9).
                 Ok(ExitCode::from(3))
             }
+        }
+        Commands::Capture {
+            out,
+            config,
+            dac,
+            mic,
+            cal_direct,
+            cal_vertical,
+            mic_angle,
+            start_hz,
+            end_hz,
+            level_dbfs,
+            duration,
+            playback_gain_db,
+            confirm_playback,
+            json,
+        } => {
+            let res = run_capture(&CaptureArgs {
+                out_dir: out,
+                config_path: config,
+                dac_filter: dac,
+                mic_filter: mic,
+                cal_direct_path: cal_direct,
+                cal_vertical_path: cal_vertical,
+                mic_angle_deg: mic_angle,
+                start_hz,
+                end_hz,
+                level_dbfs,
+                duration_s: duration,
+                playback_gain_db,
+                confirm_playback,
+            })?;
+            if json {
+                let s = serde_json::to_string_pretty(&res)
+                    .map_err(|e| format!("JSON serialize failed: {e}"))?;
+                println!("{s}");
+            } else {
+                print!("{}", format_capture_human(&res));
+            }
+            Ok(ExitCode::SUCCESS)
         }
         Commands::Verify { wav, json } => {
             let rep = run_verify(&wav)?;
@@ -323,6 +426,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             cal_direct,
             cal_vertical,
             mic_angle,
+            start_hz,
             level_dbfs,
             duration,
             playback_gain_db,
@@ -342,6 +446,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 cal_direct_path: cal_direct,
                 cal_vertical_path: cal_vertical,
                 mic_angle_deg: mic_angle,
+                sweep_start_hz: start_hz,
                 sweep_level_dbfs: level_dbfs,
                 sweep_duration_s: duration,
                 playback_gain_db,
