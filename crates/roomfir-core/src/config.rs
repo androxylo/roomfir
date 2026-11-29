@@ -158,6 +158,14 @@ impl RoomfirConfig {
                 self.target.treble_tilt_start_hz
             ));
         }
+        if !self.target.inter_resonance_bump_db.is_finite()
+            || !(0.0..=6.0).contains(&self.target.inter_resonance_bump_db)
+        {
+            return Err(format!(
+                "target.inter_resonance_bump_db must be in [0, 6] dB, got {}",
+                self.target.inter_resonance_bump_db
+            ));
+        }
         for (name, v) in [
             ("penalties.max_bass_resonance_penalty_db", self.penalties.max_bass_resonance_penalty_db),
             ("penalties.max_decay_penalty_db", self.penalties.max_decay_penalty_db),
@@ -370,6 +378,9 @@ pub struct AdaptiveTargetConfig {
     pub anchor_mode: TargetAnchorMode,
     /// Optional path to a custom REW-format target `.txt` curve overriding the parametric base curve.
     pub custom_curve_path: Option<String>,
+    /// Gentle positive target bump (dB, default `0.0`; e.g. `2.5` dB) applied strictly in the
+    /// valley between two detected bass resonances below `100 Hz` without lifting the boomy peaks.
+    pub inter_resonance_bump_db: f64,
 }
 
 impl Default for AdaptiveTargetConfig {
@@ -383,6 +394,7 @@ impl Default for AdaptiveTargetConfig {
             respect_lf_rolloff: true,
             anchor_mode: TargetAnchorMode::PreferCuts,
             custom_curve_path: None,
+            inter_resonance_bump_db: 0.0,
         }
     }
 }

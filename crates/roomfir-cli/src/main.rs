@@ -107,6 +107,9 @@ enum Commands {
         /// Override psychoacoustic bass bump in dB.
         #[arg(long, allow_hyphen_values = true)]
         bass_bump: Option<f64>,
+        /// Target curve bump (dB, 0..=6) applied strictly in the valley between two < 100 Hz resonances.
+        #[arg(long)]
+        inter_resonance_bump: Option<f64>,
         /// Override target level anchor mode (prefer-cuts or midband).
         #[arg(long, value_enum)]
         anchor: Option<CliAnchorMode>,
@@ -306,6 +309,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             taps,
             max_boost,
             bass_bump,
+            inter_resonance_bump,
             anchor,
             delay_us,
             corr_min_hz,
@@ -335,6 +339,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 taps,
                 max_boost_db: max_boost,
                 bass_bump_db: bass_bump,
+                inter_resonance_bump_db: inter_resonance_bump,
                 anchor_mode,
                 override_lr_delay_us: delay_us,
                 corr_min_hz,

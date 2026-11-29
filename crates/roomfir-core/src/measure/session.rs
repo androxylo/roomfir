@@ -510,14 +510,16 @@ pub fn run_verification_session<T: AcousticTransceiver>(
         filter_right_8fs,
     )?);
 
-    // Generate ESS at capture rate (clamping end_hz safely below capture Nyquist).
+    // Generate ESS starting 25% below `sweep_start_hz` (floor 16 Hz) so the fade-in taper never
+    // rolls off the lowest analyzed bin at `sweep_start_hz` (T1 Fresnel-free!).
+    let start_hz = (cfg.verify.sweep_start_hz * 0.75).max(16.0);
     let end_hz = cfg
         .verify
         .sweep_end_hz
         .min(0.45 * f64::from(capture_rate_hz));
     let sweep = generate_exponential_sweep(SweepConfig {
         sample_rate_hz: capture_rate_hz,
-        start_hz: cfg.verify.sweep_start_hz,
+        start_hz,
         end_hz,
         duration_s: cfg.verify.sweep_duration_s,
         level_dbfs: cfg.verify.sweep_level_dbfs,

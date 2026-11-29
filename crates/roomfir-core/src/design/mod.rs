@@ -17,7 +17,7 @@ use crate::analysis::fdw::compute_fdw_spectrum;
 use crate::analysis::harmonics::{HarmonicAnalysis, HarmonicConfig, analyze_harmonics};
 use crate::analysis::phase::{
     CrossoverPhaseConfig, PhaseAnalysis, analyze_direct_phase, build_crossover_phase_correction,
-    detect_shared_crossover_hz,
+    build_topology_phase_correction, detect_shared_crossover_hz,
 };
 use crate::analysis::resonance::{BassAnalysis, ResonanceConfig, analyze_bass};
 use crate::analysis::smoothing::{smooth_fractional_octave, smooth_psychoacoustic};
@@ -219,34 +219,36 @@ pub fn design_stereo_filters(
         &k_cfg,
     )?;
 
-    // Optional smooth all-pass crossover phase linearization around detected (or overridden) crossover.
+    // Optional smooth all-pass crossover phase linearization: uses explicit override if provided,
+    // or per-channel auto-detected topology (linearizing BOTH crossovers on a 3-way speaker and
+    // the single crossover on a 2-way speaker — handles asymmetric DIY pairs cleanly!).
     let (left_phase_corr, right_phase_corr, bulk_delay_s) = if cfg.design.crossover_phase_linearize {
-        let f_xo = cfg
-            .design
-            .crossover_hz_override
-            .or(inspection.detected_crossover_hz)
-            .unwrap_or(2_500.0);
+        let fallback_xo = inspection.detected_crossover_hz.unwrap_or(2_500.0);
         let bulk_s = cfg.design.crossover_phase_bulk_delay_ms * 1e-3;
         let max_corr_hz = cfg.design.corr_max_hz.min(0.42 * f64::from(meas_sr));
-        let xo_cfg = CrossoverPhaseConfig {
-            crossover_hz: f_xo,
-            window_oct: cfg.design.crossover_phase_window_oct,
-            strength: cfg.design.crossover_phase_strength,
-            bulk_delay_s: bulk_s,
-            max_corr_hz,
+        let build_for = |phase: &PhaseAnalysis| -> Result<Vec<f64>, String> {
+            if let Some(f_xo) = cfg.design.crossover_hz_override {
+                let xo_cfg = CrossoverPhaseConfig {
+                    crossover_hz: f_xo,
+                    window_oct: cfg.design.crossover_phase_window_oct,
+                    strength: cfg.design.crossover_phase_strength,
+                    bulk_delay_s: bulk_s,
+                    max_corr_hz,
+                };
+                build_crossover_phase_correction(phase, &xo_cfg)
+            } else {
+                build_topology_phase_correction(
+                    phase,
+                    fallback_xo,
+                    cfg.design.crossover_phase_window_oct,
+                    cfg.design.crossover_phase_strength,
+                    bulk_s,
+                    max_corr_hz,
+                )
+            }
         };
-        let pc_l = inspection
-            .left
-            .phase
-            .as_ref()
-            .map(|p| build_crossover_phase_correction(p, &xo_cfg))
-            .transpose()?;
-        let pc_r = inspection
-            .right
-            .phase
-            .as_ref()
-            .map(|p| build_crossover_phase_correction(p, &xo_cfg))
-            .transpose()?;
+        let pc_l = inspection.left.phase.as_ref().map(build_for).transpose()?;
+        let pc_r = inspection.right.phase.as_ref().map(build_for).transpose()?;
         (pc_l, pc_r, bulk_s)
     } else {
         (None, None, 0.0)

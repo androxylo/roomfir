@@ -3,6 +3,8 @@
 
 //! Bass resonance detection and natural low-frequency `-6 dB` rolloff estimation (C3 + anti-boom).
 
+use serde::{Deserialize, Serialize};
+
 use crate::analysis::db_to_power;
 use crate::analysis::decay::{DecayAnalysis, local_log_median};
 use crate::analysis::smoothing::smooth_fractional_octave;
@@ -10,7 +12,7 @@ use crate::analysis::smoothing::smooth_fractional_octave;
 /// Configuration for bass resonance and natural LF rolloff detection.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResonanceConfig {
-    /// Lower search bound for bass resonances (Hz, default `25.0`).
+    /// Lower search bound for bass resonances (Hz, default `18.0` so sub-50 Hz resonances are found).
     pub bass_min_hz: f64,
     /// Upper search bound for bass resonances (Hz, default `200.0`).
     pub bass_max_hz: f64,
@@ -27,7 +29,7 @@ pub struct ResonanceConfig {
 impl Default for ResonanceConfig {
     fn default() -> Self {
         Self {
-            bass_min_hz: 25.0,
+            bass_min_hz: 18.0,
             bass_max_hz: 200.0,
             midband_ref_range_hz: (200.0, 1_000.0),
             lf_rolloff_drop_db: 6.0,
@@ -38,7 +40,7 @@ impl Default for ResonanceConfig {
 }
 
 /// A detected low-frequency room or enclosure bass resonance peak.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BassResonance {
     pub freq_hz: f64,
     /// Magnitude prominence above local smoothed baseline (dB).
@@ -53,6 +55,17 @@ pub struct BassResonance {
     pub severity_01: f64,
 }
 
+/// Pair of distinct bass resonances below `100 Hz` plus the saddle/valley between them.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Sub100ResonancePair {
+    pub low_res: BassResonance,
+    pub high_res: BassResonance,
+    /// Frequency of the deepest magnitude valley between `low_res` and `high_res` (Hz).
+    pub valley_hz: f64,
+    /// Depth of the valley below the average peak level of `(low_res, high_res)` (dB, `>= 0`).
+    pub valley_depth_db: f64,
+}
+
 /// Summary of low-frequency speaker behavior and detected boomy bass resonances.
 #[derive(Debug, Clone)]
 pub struct BassAnalysis {
@@ -64,6 +77,12 @@ pub struct BassAnalysis {
     pub primary_resonance: Option<BassResonance>,
     /// All significant bass resonances in `[bass_min_hz, bass_max_hz]`, sorted by descending severity.
     pub resonances: Vec<BassResonance>,
+    /// All distinct resonances strictly below `100 Hz` (including iterative sub-50 Hz search).
+    pub sub_100_resonances: Vec<BassResonance>,
+    /// Secondary resonance found strictly below a penalized `~50 Hz` peak (if present, `18..44 Hz`).
+    pub sub_50_resonance: Option<BassResonance>,
+    /// Strongest pair of distinct `< 100 Hz` resonances & the inter-resonance valley between them.
+    pub sub_100_pair: Option<Sub100ResonancePair>,
 }
 
 /// Detect the speaker's natural `-6 dB` LF rolloff and boomy bass resonance peak(s).
@@ -202,12 +221,230 @@ pub fn analyze_bass(
     }
 
     let primary_resonance = resonances.first().copied();
+
+    // 4. Dedicated dual sub-100 Hz resonance finder (including iterative sub-50 Hz search below
+    //    any penalized ~50 Hz resonance, even on the natural LF rolloff slope!).
+    let (sub_100_resonances, sub_50_resonance, sub_100_pair) =
+        detect_sub100_dual_resonances(freqs_hz, &fine_smooth, decay, midband_ref_db, lf_rolloff_hz, cfg);
+
+    // Ensure any newly discovered prominent ~45-95 Hz sub-100 Hz resonance is also represented in
+    // `resonances` so anti-boom penalty covers it (e.g. a 50 Hz resonance on a 3-way speaker).
+    let mut merged_resonances = resonances;
+    for sr in &sub_100_resonances {
+        if sr.freq_hz >= 42.0 && sr.freq_hz <= 98.0 {
+            let exists = merged_resonances
+                .iter()
+                .any(|r| (sr.freq_hz / r.freq_hz).log2().abs() < 0.22);
+            if !exists {
+                merged_resonances.push(*sr);
+            }
+        }
+    }
+    merged_resonances.sort_by(|a, b| {
+        b.severity_01
+            .total_cmp(&a.severity_01)
+            .then_with(|| b.prominence_db.total_cmp(&a.prominence_db))
+    });
+
     Ok(BassAnalysis {
         midband_ref_db,
         lf_rolloff_hz,
-        primary_resonance,
-        resonances,
+        primary_resonance: primary_resonance.or_else(|| merged_resonances.first().copied()),
+        resonances: merged_resonances,
+        sub_100_resonances,
+        sub_50_resonance,
+        sub_100_pair,
     })
+}
+
+/// Detect up to two distinct bass resonances strictly below `100 Hz`:
+/// 1. Scans `[18 Hz .. 98 Hz]` against a tight local saddle baseline (`±0.35 oct` + detrended slope)
+///    so adjacent resonances (e.g. `50 Hz` & `75 Hz`, or `30 Hz` & `52 Hz`) don't hide each other.
+/// 2. After finding any peak around `~45–95 Hz` (e.g. `50 Hz`), synthetically removes its bell and
+///    actively searches strictly BELOW `min(44 Hz, f_upper * 0.78)` down to `18 Hz` on the
+///    rolloff-detrended curve for a lower second resonance (`sub_50_resonance`).
+/// 3. Identifies the strongest separated `< 100 Hz` resonance pair and the valley between them.
+fn detect_sub100_dual_resonances(
+    freqs_hz: &[f64],
+    fine_smooth: &[f64],
+    decay: Option<&DecayAnalysis>,
+    midband_ref_db: f64,
+    lf_rolloff_hz: f64,
+    cfg: &ResonanceConfig,
+) -> (Vec<BassResonance>, Option<BassResonance>, Option<Sub100ResonancePair>) {
+    let n = freqs_hz.len();
+    let mut found: Vec<BassResonance> = Vec::new();
+    let local_base = local_log_median(freqs_hz, fine_smooth, 0.35);
+
+    // Helper: local peak prominence above neighboring minima within ±0.35 oct.
+    let measure_local_prom = |idx: usize, curve: &[f64]| -> f64 {
+        let f = freqs_hz[idx];
+        let mut min_l = curve[idx];
+        let mut j = idx;
+        while j > 0 && (f / freqs_hz[j]).log2() <= 0.40 {
+            j -= 1;
+            min_l = min_l.min(curve[j]);
+        }
+        let mut min_r = curve[idx];
+        let mut k = idx;
+        while k + 1 < n && (freqs_hz[k] / f).log2() <= 0.40 {
+            k += 1;
+            min_r = min_r.min(curve[k]);
+        }
+        let saddle_ref = 0.5 * (min_l + min_r);
+        (curve[idx] - saddle_ref).max(curve[idx] - local_base[idx]).max(0.0)
+    };
+
+    // Pass 1: find all distinct peaks in [max(18, lf_rolloff*0.45) .. 98 Hz] with >= 2.0 dB prominence.
+    let scan_lo = cfg.bass_min_hz.max(18.0).min(lf_rolloff_hz * 0.50).max(18.0);
+    let mut raw_peaks: Vec<(usize, f64)> = Vec::new();
+    for i in 1..(n - 1) {
+        let f = freqs_hz[i];
+        if !(scan_lo..=98.0).contains(&f) {
+            continue;
+        }
+        if fine_smooth[i] >= fine_smooth[i - 1] && fine_smooth[i] >= fine_smooth[i + 1] {
+            let prom = measure_local_prom(i, fine_smooth);
+            // Ignore deep sub-noise peaks more than 24 dB below midband.
+            if prom >= 2.0 && fine_smooth[i] >= midband_ref_db - 24.0 {
+                raw_peaks.push((i, prom));
+            }
+        }
+    }
+    raw_peaks.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let make_res = |idx: usize, prom: f64| -> BassResonance {
+        let f = freqs_hz[idx];
+        let decay_ex = decay
+            .and_then(|d| d.excess_db.get(idx).copied())
+            .unwrap_or(0.0);
+        let span = (cfg.full_severity_prominence_db - 2.0).max(1.0);
+        let mag_s = ((prom - 2.0) / span).clamp(0.0, 1.0);
+        let dec_b = ((decay_ex - 3.0).max(0.0) / 10.0).clamp(0.0, 0.35);
+        BassResonance {
+            freq_hz: f,
+            prominence_db: prom,
+            decay_excess_db: decay_ex,
+            bandwidth_oct: 0.22,
+            q_factor: 6.5,
+            severity_01: (mag_s + dec_b).clamp(0.0, 1.0),
+        }
+    };
+
+    for (idx, prom) in raw_peaks {
+        let f = freqs_hz[idx];
+        let too_close = found
+            .iter()
+            .any(|r| (f / r.freq_hz).log2().abs() < 0.28);
+        if !too_close {
+            found.push(make_res(idx, prom));
+        }
+    }
+
+    // Pass 2: Penalize any ~44–65 Hz resonance and keep searching strictly BELOW it (18..44 Hz)
+    // on a rolloff-detrended curve so a lower enclosure/port resonance isn't hidden on the slope!
+    let mut sub_50_resonance = found
+        .iter()
+        .copied()
+        .find(|r| r.freq_hz < 44.0);
+
+    if sub_50_resonance.is_none() {
+        let upper_50 = found
+            .iter()
+            .find(|r| (44.0..=68.0).contains(&r.freq_hz))
+            .copied();
+        let search_hi = upper_50.map(|r| (r.freq_hz * 0.78).min(44.0)).unwrap_or(44.0);
+        // Detrend smooth 2nd-order Butterworth LF rolloff below lf_rolloff_hz before scanning!
+        let lf_corner = (lf_rolloff_hz * 3.0_f64.powf(0.25)).max(15.0);
+        let mut detrended = vec![0.0_f64; n];
+        for i in 0..n {
+            let f = freqs_hz[i].max(1.0);
+            let rolloff = -10.0 * (1.0 + (lf_corner / f).powi(4)).log10();
+            let mut v = fine_smooth[i] - rolloff;
+            if let Some(u50) = upper_50 {
+                let oct = (f / u50.freq_hz).log2();
+                v -= u50.prominence_db * (-0.5 * (oct / 0.16).powi(2)).exp();
+            }
+            detrended[i] = v;
+        }
+        let mut best_sub: Option<(usize, f64)> = None;
+        for i in 1..(n - 1) {
+            let f = freqs_hz[i];
+            if f < 18.0 || f > search_hi {
+                continue;
+            }
+            if detrended[i] >= detrended[i - 1]
+                && detrended[i] >= detrended[i + 1]
+                && fine_smooth[i] >= midband_ref_db - 24.0
+            {
+                let prom = measure_local_prom(i, &detrended);
+                if prom >= 2.2 && best_sub.is_none_or(|(_, bp)| prom > bp) {
+                    best_sub = Some((i, prom));
+                }
+            }
+        }
+        if let Some((idx, prom)) = best_sub {
+            let r = make_res(idx, prom);
+            sub_50_resonance = Some(r);
+            if !found.iter().any(|x| (r.freq_hz / x.freq_hz).log2().abs() < 0.25) {
+                found.push(r);
+            }
+        }
+    }
+
+    found.sort_by(|a, b| a.freq_hz.total_cmp(&b.freq_hz));
+
+    // Pick the strongest separated pair below 100 Hz using true topographic saddle depth
+    // `min(peak_lo, peak_hi) - valley_min` and preferring pairs inside the speaker's usable
+    // passband (above ~0.75 * lf_rolloff_hz) so the inter-resonance bump acts on audible bass!
+    let mut best_pair: Option<(Sub100ResonancePair, f64)> = None;
+    for a in 0..found.len() {
+        for b in (a + 1)..found.len() {
+            let low = found[a];
+            let high = found[b];
+            if (high.freq_hz / low.freq_hz).log2() < 0.28 {
+                continue;
+            }
+            let i_lo = freqs_hz.partition_point(|&f| f < low.freq_hz).min(n - 1);
+            let i_hi = freqs_hz.partition_point(|&f| f < high.freq_hz).min(n - 1);
+            if i_hi <= i_lo + 2 {
+                continue;
+            }
+            let (val_idx, &val_db) = fine_smooth[i_lo..=i_hi]
+                .iter()
+                .enumerate()
+                .min_by(|(_, x), (_, y)| x.total_cmp(y))
+                .map(|(off, v)| (i_lo + off, v))
+                .unwrap();
+            let lower_peak_db = fine_smooth[i_lo].min(fine_smooth[i_hi]);
+            let depth = (lower_peak_db - val_db).max(0.0);
+            let valley_hz = freqs_hz[val_idx];
+            if depth >= 1.5 {
+                // Down-weight deep sub-rolloff pairs where the valley lies >12 dB below midband
+                // (still selectable if it's the only < 100 Hz pair!).
+                let valley_level_rel = val_db - midband_ref_db;
+                let passband_weight = if valley_hz >= lf_rolloff_hz * 0.85 && valley_level_rel >= -12.0 {
+                    2.0
+                } else if valley_level_rel >= -15.0 {
+                    1.0
+                } else {
+                    0.35
+                };
+                let score = depth * passband_weight;
+                let candidate = Sub100ResonancePair {
+                    low_res: low,
+                    high_res: high,
+                    valley_hz,
+                    valley_depth_db: depth,
+                };
+                if best_pair.is_none_or(|(_, bs)| score > bs) {
+                    best_pair = Some((candidate, score));
+                }
+            }
+        }
+    }
+
+    (found, sub_50_resonance, best_pair.map(|(p, _)| p))
 }
 
 fn estimate_lf_rolloff_hz(

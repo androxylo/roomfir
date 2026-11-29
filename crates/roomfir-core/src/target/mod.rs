@@ -39,7 +39,10 @@ pub struct AdaptiveTarget {
     pub harmonic_penalty_db: Vec<f64>,
     /// Smooth, capped combined adaptive penalty (`<= 0.0` dB).
     pub total_penalty_db: Vec<f64>,
-    /// Final target magnitude curve (`base_curve_db + total_penalty_db`, dB SPL).
+    /// Optional smooth inter-resonance lift (`>= 0.0` dB) applied strictly between two `< 100 Hz`
+    /// resonances (tapered to `0.0` at both resonance peaks so boominess is never boosted).
+    pub inter_resonance_lift_db: Vec<f64>,
+    /// Final target magnitude curve (`base_curve_db + total_penalty_db + inter_resonance_lift_db`, dB SPL).
     pub target_db: Vec<f64>,
     /// Per-bin positive boost ceiling (`0.0..=default_max_boost_db`, dB).
     pub max_boost_cap_db: Vec<f64>,
@@ -116,6 +119,35 @@ pub fn build_adaptive_target(
     let decay_penalty_db = smooth_db_hann(freqs_hz, &raw_decay_pen, sm_oct);
     let harmonic_penalty_db = smooth_db_hann(freqs_hz, &raw_harm_pen, sm_oct);
 
+    // 5b. Inter-resonance saddle lift strictly between two detected < 100 Hz resonances:
+    //     peaks smoothly at `valley_hz` and returns to exact 0.0 dB at `low_res` & `high_res`
+    //     so the area between the two resonances is gently bumped up while the boomy peaks stay cut!
+    let mut inter_resonance_lift_db = vec![0.0_f64; n];
+    if target_cfg.inter_resonance_bump_db > 1e-6
+        && let Some(pair) = bass.sub_100_pair
+    {
+        let log_lo = pair.low_res.freq_hz.log2();
+        let log_hi = pair.high_res.freq_hz.log2();
+        let log_val = pair.valley_hz.log2().clamp(log_lo + 0.02, log_hi - 0.02);
+        // Scale bump smoothly by actual valley depth (capped at configured `inter_resonance_bump_db`).
+        let eff_bump = target_cfg
+            .inter_resonance_bump_db
+            .min(pair.valley_depth_db * 0.75);
+        for (i, &f) in freqs_hz.iter().enumerate() {
+            let lf = f.log2();
+            if lf > log_lo && lf < log_hi {
+                let u = if lf <= log_val {
+                    (lf - log_lo) / (log_val - log_lo).max(1e-6)
+                } else {
+                    (log_hi - lf) / (log_hi - log_val).max(1e-6)
+                };
+                // Raised-cosine arch: 0 at both resonance peaks, 1.0 at valley_hz!
+                let arch = 0.5 * (1.0 - (PI * u.clamp(0.0, 1.0)).cos());
+                inter_resonance_lift_db[i] = eff_bump * arch;
+            }
+        }
+    }
+
     let mut total_penalty_db = Vec::with_capacity(n);
     let mut target_db = Vec::with_capacity(n);
     let mut max_boost_cap_db = Vec::with_capacity(n);
@@ -128,7 +160,7 @@ pub fn build_adaptive_target(
             (bass_resonance_penalty_db[i] + decay_penalty_db[i] + harmonic_penalty_db[i])
                 .clamp(-max_cap, 0.0);
         total_penalty_db.push(sum_pen);
-        target_db.push(base_curve_db[i] + sum_pen);
+        target_db.push(base_curve_db[i] + sum_pen + inter_resonance_lift_db[i]);
 
         // Positive boost cap:
         // - 0 dB at and below natural LF -6 dB rolloff (smooth 1/4-octave ramp above rolloff, C3).
@@ -167,6 +199,7 @@ pub fn build_adaptive_target(
         decay_penalty_db,
         harmonic_penalty_db,
         total_penalty_db,
+        inter_resonance_lift_db,
         target_db,
         max_boost_cap_db,
         midband_ref_db: bass.midband_ref_db,

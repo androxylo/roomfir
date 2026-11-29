@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use roomfir_core::analysis::db_to_mag;
+use roomfir_core::analysis::phase::SpeakerTopology;
+use roomfir_core::analysis::resonance::{BassResonance, Sub100ResonancePair};
 use roomfir_core::config::{RoomfirConfig, TargetAnchorMode};
 use roomfir_core::design::align::DelaySource;
 use roomfir_core::design::{ChannelAnalysis, design_stereo_filters, inspect_measurement_set};
@@ -58,9 +60,16 @@ pub struct ChannelInspectSummary {
     pub primary_bass_resonance_hz: Option<f64>,
     pub primary_bass_prominence_db: Option<f64>,
     pub primary_bass_q: Option<f64>,
+    pub sub_100_resonances: Vec<BassResonance>,
+    pub sub_50_resonance: Option<BassResonance>,
+    pub sub_100_pair: Option<Sub100ResonancePair>,
+    pub topology: Option<SpeakerTopology>,
     pub detected_crossover_hz: Option<f64>,
     pub crossover_excess_gd_ms: Option<f64>,
     pub crossover_phase_span_deg: Option<f64>,
+    pub detected_low_mid_crossover_hz: Option<f64>,
+    pub low_mid_crossover_gd_ms: Option<f64>,
+    pub bass_excess_gd_peak_ms: Option<f64>,
     pub top_decay_peaks_hz: Vec<f64>,
     pub top_harmonic_peaks_hz: Vec<f64>,
     pub guarded_null_bins: usize,
@@ -96,6 +105,7 @@ pub struct DesignArgs {
     pub taps: Option<usize>,
     pub max_boost_db: Option<f64>,
     pub bass_bump_db: Option<f64>,
+    pub inter_resonance_bump_db: Option<f64>,
     pub anchor_mode: Option<TargetAnchorMode>,
     pub override_lr_delay_us: Option<f64>,
     pub corr_min_hz: Option<f64>,
@@ -330,6 +340,41 @@ pub fn format_inspect_human(out: &InspectOutput) -> String {
             ch.primary_label, sr_str, ch.position_count
         );
         let _ = writeln!(s, "    LF -6 dB rolloff:   {:.1} Hz", ch.lf_rolloff_hz);
+        if let Some(ref topo) = ch.topology {
+            match topo {
+                SpeakerTopology::ThreeWay {
+                    low_mid_crossover_hz,
+                    mid_high_crossover_hz,
+                    low_mid_excess_gd_ms,
+                    mid_high_excess_gd_ms,
+                } => {
+                    let _ = writeln!(
+                        s,
+                        "    speaker topology:   3-WAY (low/mid {:.0} Hz [{:.2} ms], mid/high {:.0} Hz [{:.2} ms], bass GD {:.2} ms)",
+                        low_mid_crossover_hz,
+                        low_mid_excess_gd_ms,
+                        mid_high_crossover_hz,
+                        mid_high_excess_gd_ms,
+                        ch.bass_excess_gd_peak_ms.unwrap_or(0.0)
+                    );
+                }
+                SpeakerTopology::TwoWay {
+                    crossover_hz,
+                    excess_gd_ms,
+                } => {
+                    let _ = writeln!(
+                        s,
+                        "    speaker topology:   2-WAY (mid/high {:.0} Hz [{:.2} ms], bass GD {:.2} ms)",
+                        crossover_hz,
+                        excess_gd_ms,
+                        ch.bass_excess_gd_peak_ms.unwrap_or(0.0)
+                    );
+                }
+                SpeakerTopology::FullRangeOrUnknown => {
+                    let _ = writeln!(s, "    speaker topology:   full-range / unknown");
+                }
+            }
+        }
         if let Some(f) = ch.primary_bass_resonance_hz {
             let _ = writeln!(
                 s,
@@ -340,6 +385,25 @@ pub fn format_inspect_human(out: &InspectOutput) -> String {
             );
         } else {
             let _ = writeln!(s, "    bass resonance:     none detected");
+        }
+        if let Some(pair) = ch.sub_100_pair {
+            let _ = writeln!(
+                s,
+                "    sub-100 Hz pair:    {:.1} Hz (+{:.1} dB) & {:.1} Hz (+{:.1} dB) | valley {:.1} Hz (depth {:.1} dB)",
+                pair.low_res.freq_hz,
+                pair.low_res.prominence_db,
+                pair.high_res.freq_hz,
+                pair.high_res.prominence_db,
+                pair.valley_hz,
+                pair.valley_depth_db
+            );
+        }
+        if let Some(s50) = ch.sub_50_resonance {
+            let _ = writeln!(
+                s,
+                "    sub-50 Hz mode:     {:.1} Hz (+{:.1} dB, Q={:.1})",
+                s50.freq_hz, s50.prominence_db, s50.q_factor
+            );
         }
         let _ = writeln!(s, "    guarded null bins:  {}", ch.guarded_null_bins);
         let _ = writeln!(s, "    top decay ridges:   {:?}", ch.top_decay_peaks_hz);
@@ -358,6 +422,9 @@ pub fn run_design(args: &DesignArgs) -> Result<DesignOutput, String> {
     }
     if let Some(bb) = args.bass_bump_db {
         cfg.target.bass_bump_db = bb;
+    }
+    if let Some(irb) = args.inter_resonance_bump_db {
+        cfg.target.inter_resonance_bump_db = irb;
     }
     if let Some(am) = args.anchor_mode {
         cfg.target.anchor_mode = am;
@@ -1070,9 +1137,19 @@ fn summarize_channel(ch: &ChannelAnalysis) -> ChannelInspectSummary {
         primary_bass_resonance_hz: ch.bass.primary_resonance.map(|r| r.freq_hz),
         primary_bass_prominence_db: ch.bass.primary_resonance.map(|r| r.prominence_db),
         primary_bass_q: ch.bass.primary_resonance.map(|r| r.q_factor),
+        sub_100_resonances: ch.bass.sub_100_resonances.clone(),
+        sub_50_resonance: ch.bass.sub_50_resonance,
+        sub_100_pair: ch.bass.sub_100_pair,
+        topology: ch.phase.as_ref().map(|p| p.topology.clone()),
         detected_crossover_hz: ch.phase.as_ref().and_then(|p| p.detected_crossover_hz),
         crossover_excess_gd_ms: ch.phase.as_ref().and_then(|p| p.crossover_excess_gd_ms),
         crossover_phase_span_deg: ch.phase.as_ref().and_then(|p| p.crossover_phase_span_deg),
+        detected_low_mid_crossover_hz: ch
+            .phase
+            .as_ref()
+            .and_then(|p| p.detected_low_mid_crossover_hz),
+        low_mid_crossover_gd_ms: ch.phase.as_ref().and_then(|p| p.low_mid_crossover_gd_ms),
+        bass_excess_gd_peak_ms: ch.phase.as_ref().map(|p| p.bass_excess_gd_peak_ms),
         top_decay_peaks_hz: ch
             .decay
             .as_ref()

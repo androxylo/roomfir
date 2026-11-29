@@ -13,6 +13,23 @@ use crate::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
 use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::analysis::{ArrivalInfo, LogFreqGrid, db_to_mag};
 
+/// Automatically inferred per-channel speaker crossover topology (handles asymmetric DIY pairs!).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SpeakerTopology {
+    ThreeWay {
+        low_mid_crossover_hz: f64,
+        mid_high_crossover_hz: f64,
+        low_mid_excess_gd_ms: f64,
+        mid_high_excess_gd_ms: f64,
+    },
+    TwoWay {
+        crossover_hz: f64,
+        excess_gd_ms: f64,
+    },
+    FullRangeOrUnknown,
+}
+
 /// Direct-sound phase and crossover diagnostic analysis for one channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PhaseAnalysis {
@@ -23,14 +40,24 @@ pub struct PhaseAnalysis {
     pub min_phase_rad: Vec<f64>,
     /// Unwrapped excess phase `measured_phase_rad - min_phase_rad` anchored near 0 in treble (rad).
     pub excess_phase_rad: Vec<f64>,
-    /// 1/3-octave smoothed excess group delay `-d(phi_ex)/d(omega)` (ms).
+    /// 1/3-octave smoothed excess group delay `-d(phi_ex)/d(omega)` (ms) from tight direct FDW (mid-high).
     pub excess_gd_ms: Vec<f64>,
-    /// Auto-detected acoustic crossover frequency (Hz) from excess group delay peak in 400-6000 Hz.
+    /// 1/3-octave smoothed low-mid excess group delay (ms) from 180 ms bass/mid FDW (for 3-way detection).
+    pub low_mid_excess_gd_ms: Vec<f64>,
+    /// Auto-detected mid/high acoustic crossover frequency (Hz) in `1,000–6,000 Hz`.
     pub detected_crossover_hz: Option<f64>,
     /// Peak smoothed excess group delay at `detected_crossover_hz` (ms).
     pub crossover_excess_gd_ms: Option<f64>,
     /// Total excess phase rotation across `[f_xo / 2 .. f_xo * 2]` (degrees).
     pub crossover_phase_span_deg: Option<f64>,
+    /// Auto-detected secondary low/mid crossover frequency (Hz) in `120–1,000 Hz` (present on 3-way speakers).
+    pub detected_low_mid_crossover_hz: Option<f64>,
+    /// Peak smoothed excess group delay at `detected_low_mid_crossover_hz` (ms).
+    pub low_mid_crossover_gd_ms: Option<f64>,
+    /// Peak smoothed bass excess group delay in `30–90 Hz` (ms; elevated on 3-way woofer/vent alignments).
+    pub bass_excess_gd_peak_ms: f64,
+    /// Inferred per-channel speaker topology (2-way vs 3-way).
+    pub topology: SpeakerTopology,
 }
 
 /// Parameters controlling smooth bandwidth-limited crossover phase linearization.
@@ -155,16 +182,226 @@ pub fn analyze_direct_phase(
     let (detected_crossover_hz, crossover_excess_gd_ms, crossover_phase_span_deg) =
         detect_crossover_from_curves(&grid.freqs_hz, &excess_gd_ms, &excess_phase_rad);
 
+    // Use direct-sound FDW excess GD (with 45 ms bass floor) so room reflections don't inject
+    // spurious 50 ms comb spikes while preserving both 180-1000 Hz low/mid crossovers and the
+    // 45-85 Hz 3-way woofer excess-GD shelf!
+    let low_mid_excess_gd_ms = excess_gd_ms.clone();
+    let (detected_low_mid_crossover_hz, low_mid_crossover_gd_ms) =
+        detect_low_mid_crossover(&grid.freqs_hz, &low_mid_excess_gd_ms);
+
+    // Robust median excess GD across 45-85 Hz (immune to single-frequency room cancellation spikes!).
+    let mut bass_gd_vals: Vec<f64> = grid
+        .freqs_hz
+        .iter()
+        .enumerate()
+        .filter(|&(_, &f)| (45.0..=85.0).contains(&f))
+        .map(|(i, _)| low_mid_excess_gd_ms[i])
+        .collect();
+    bass_gd_vals.sort_by(f64::total_cmp);
+    let bass_excess_gd_peak_ms = bass_gd_vals
+        .get(bass_gd_vals.len() / 2)
+        .copied()
+        .unwrap_or(0.0)
+        .max(0.0);
+
+    // Midrange reference excess GD (400-900 Hz) & lower-mid shelf rise (150-250 Hz) for deep
+    // 150-250 Hz 3-way woofer-to-midrange crossovers.
+    let mid_gd_ref = median_in_band(&grid.freqs_hz, &low_mid_excess_gd_ms, 400.0, 900.0);
+    let lower_mid_gd_peak = grid
+        .freqs_hz
+        .iter()
+        .enumerate()
+        .filter(|&(_, &f)| (150.0..=250.0).contains(&f))
+        .map(|(i, _)| low_mid_excess_gd_ms[i])
+        .fold(f64::NEG_INFINITY, f64::max);
+
+    let topology = match (
+        detected_low_mid_crossover_hz.zip(low_mid_crossover_gd_ms),
+        detected_crossover_hz.zip(crossover_excess_gd_ms),
+    ) {
+        (Some((f_lm, gd_lm)), Some((f_mh, gd_mh))) if f_mh / f_lm >= 1.8 => {
+            SpeakerTopology::ThreeWay {
+                low_mid_crossover_hz: f_lm,
+                mid_high_crossover_hz: f_mh,
+                low_mid_excess_gd_ms: gd_lm,
+                mid_high_excess_gd_ms: gd_mh,
+            }
+        }
+        (None, Some((f_mh, gd_mh)))
+            if bass_excess_gd_peak_ms >= 0.90 && (lower_mid_gd_peak - mid_gd_ref) >= 0.18 =>
+        {
+            // Deep 3-way woofer/midrange crossover (~150-250 Hz): elevated median bass excess GD
+            // across 45-85 Hz (>= 0.90 ms) PLUS a clear transition shelf in 150-250 Hz above the
+            // 400-900 Hz midrange floor. Estimate f_lm at the steepest transition in 150-280 Hz!
+            let f_lm = estimate_lower_mid_shelf_hz(
+                &grid.freqs_hz,
+                &low_mid_excess_gd_ms,
+                mid_gd_ref,
+                lower_mid_gd_peak,
+            );
+            SpeakerTopology::ThreeWay {
+                low_mid_crossover_hz: f_lm,
+                mid_high_crossover_hz: f_mh,
+                low_mid_excess_gd_ms: lower_mid_gd_peak,
+                mid_high_excess_gd_ms: gd_mh,
+            }
+        }
+        (_, Some((f_mh, gd_mh))) => SpeakerTopology::TwoWay {
+            crossover_hz: f_mh,
+            excess_gd_ms: gd_mh,
+        },
+        (Some((f_lm, gd_lm)), None) => SpeakerTopology::TwoWay {
+            crossover_hz: f_lm,
+            excess_gd_ms: gd_lm,
+        },
+        (None, None) => SpeakerTopology::FullRangeOrUnknown,
+    };
+
     Ok(PhaseAnalysis {
         freqs_hz: grid.freqs_hz.clone(),
         measured_phase_rad,
         min_phase_rad,
         excess_phase_rad,
         excess_gd_ms,
+        low_mid_excess_gd_ms,
         detected_crossover_hz,
         crossover_excess_gd_ms,
         crossover_phase_span_deg,
+        detected_low_mid_crossover_hz,
+        low_mid_crossover_gd_ms,
+        bass_excess_gd_peak_ms,
+        topology,
     })
+}
+
+fn median_in_band(freqs_hz: &[f64], vals: &[f64], f_lo: f64, f_hi: f64) -> f64 {
+    let mut v: Vec<f64> = freqs_hz
+        .iter()
+        .enumerate()
+        .filter(|&(_, &f)| f >= f_lo && f <= f_hi)
+        .map(|(i, _)| vals[i])
+        .collect();
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+fn estimate_lower_mid_shelf_hz(
+    freqs_hz: &[f64],
+    gd_ms: &[f64],
+    mid_ref: f64,
+    peak_gd: f64,
+) -> f64 {
+    let target = mid_ref + 0.55 * (peak_gd - mid_ref);
+    // Walk downward from 300 Hz to 140 Hz to find where excess GD rises above the midpoint of the shelf.
+    for (i, &f) in freqs_hz.iter().enumerate().rev() {
+        if (140.0..=300.0).contains(&f) && gd_ms[i] >= target {
+            return f;
+        }
+    }
+    200.0
+}
+
+fn detect_low_mid_crossover(
+    freqs_hz: &[f64],
+    low_mid_gd_ms: &[f64],
+) -> (Option<f64>, Option<f64>) {
+    // Search 180 Hz - 1,000 Hz for a prominent woofer/midrange crossover excess-GD peak or shelf
+    // (above room Schroeder / floor-bounce region). Compare against the 1.2-3.5 kHz upper-mid
+    // baseline so an LR4 shelf isn't hidden by its own median!
+    let hi_baseline = median_in_band(freqs_hz, low_mid_gd_ms, 1_200.0, 3_500.0).max(0.0);
+
+    let mut best: Option<(usize, f64)> = None;
+    for i in 1..(freqs_hz.len().saturating_sub(1)) {
+        let f = freqs_hz[i];
+        if !(180.0..=1_000.0).contains(&f) {
+            continue;
+        }
+        let gd = low_mid_gd_ms[i];
+        let prominence = gd - hi_baseline;
+        // Mathematical identity: for an LR4 all-pass crossover, `f * excess_gd(f)` (dimensionless
+        // excess cycles!) has its exact analytical maximum at `f = f_xo`, whereas raw `excess_gd`
+        // peaks down at `0.6436 * f_xo`! Reject extreme >10 ms spikes (room reflection nulls).
+        if (0.65..=10.0).contains(&gd) && prominence >= 0.45 {
+            let score = prominence * (f / 500.0);
+            if best.is_none_or(|(_, bs)| score > bs) {
+                best = Some((i, score));
+            }
+        }
+    }
+    match best {
+        Some((idx, _)) => (Some(freqs_hz[idx]), Some(low_mid_gd_ms[idx])),
+        None => (None, None),
+    }
+}
+
+/// Build smooth bandwidth-limited all-pass phase correction automatically covering BOTH crossovers
+/// on a detected 3-way speaker (or the single crossover on a 2-way speaker), preserving exact unity
+/// magnitude everywhere and exact 0.0 rad ultrasonic phase (C7).
+pub fn build_topology_phase_correction(
+    phase: &PhaseAnalysis,
+    fallback_xo_hz: f64,
+    window_oct: f64,
+    strength: f64,
+    bulk_delay_s: f64,
+    max_corr_hz: f64,
+) -> Result<Vec<f64>, String> {
+    match &phase.topology {
+        SpeakerTopology::ThreeWay {
+            low_mid_crossover_hz,
+            mid_high_crossover_hz,
+            ..
+        } => {
+            // Smooth mid-high crossover using tight direct-sound excess GD, plus gentle low-mid
+            // crossover smoothing (capped strictly inside bulk_delay_s so C5 pre-ringing stays clean!).
+            let hi_cfg = CrossoverPhaseConfig {
+                crossover_hz: *mid_high_crossover_hz,
+                window_oct,
+                strength,
+                bulk_delay_s: bulk_delay_s * 0.45,
+                max_corr_hz,
+            };
+            let hi_corr = build_crossover_phase_correction(phase, &hi_cfg)?;
+
+            let mut lm_phase = phase.clone();
+            lm_phase.excess_gd_ms = phase.low_mid_excess_gd_ms.clone();
+            let lm_cfg = CrossoverPhaseConfig {
+                crossover_hz: *low_mid_crossover_hz,
+                window_oct: (window_oct * 0.65).clamp(1.0, 2.0),
+                strength: (strength * 0.70).clamp(0.0, 1.0),
+                bulk_delay_s: bulk_delay_s * 0.45,
+                max_corr_hz: (*mid_high_crossover_hz * 0.75).min(max_corr_hz),
+            };
+            let lm_corr = build_crossover_phase_correction(&lm_phase, &lm_cfg)?;
+            Ok(hi_corr
+                .iter()
+                .zip(lm_corr.iter())
+                .map(|(&a, &b)| a + b)
+                .collect())
+        }
+        SpeakerTopology::TwoWay { crossover_hz, .. } => {
+            let cfg = CrossoverPhaseConfig {
+                crossover_hz: *crossover_hz,
+                window_oct,
+                strength,
+                bulk_delay_s,
+                max_corr_hz,
+            };
+            build_crossover_phase_correction(phase, &cfg)
+        }
+        SpeakerTopology::FullRangeOrUnknown => {
+            let cfg = CrossoverPhaseConfig {
+                crossover_hz: fallback_xo_hz,
+                window_oct,
+                strength,
+                bulk_delay_s,
+                max_corr_hz,
+            };
+            build_crossover_phase_correction(phase, &cfg)
+        }
+    }
 }
 
 /// Detect the shared speaker crossover frequency across Left & Right channels (`400 Hz – 6,000 Hz`).
@@ -201,22 +438,46 @@ fn detect_crossover_from_curves(
     excess_gd_ms: &[f64],
     excess_phase_rad: &[f64],
 ) -> (Option<f64>, Option<f64>, Option<f64>) {
-    // Search standard 2-way/3-way speaker crossover region [400 Hz .. 6000 Hz].
-    let mut best: Option<(usize, f64)> = None;
-    for (i, &f) in freqs_hz.iter().enumerate() {
-        if !(400.0..=6_000.0).contains(&f) {
-            continue;
-        }
-        let gd = excess_gd_ms[i];
-        // Weight slightly by frequency-normalized cycles (`gd_ms * f_khz`) so a true 2.5 kHz LR4
-        // crossover (~0.25 ms = 0.63 cycles) stands out cleanly over slow low-mid room drift!
-        let score = gd * (f / 1_000.0).powf(0.65);
-        if gd >= 0.06 {
-            if best.is_none_or(|(_, bs)| score > bs) {
-                best = Some((i, score));
+    // Search standard 2-way/3-way mid-high tweeter crossover band [1,000 Hz .. 6,000 Hz] first
+    // (so a strong 3-way 300-900 Hz woofer/mid crossover never shadows the 1.5-4 kHz tweeter XO!),
+    // falling back to [400 Hz .. 1,000 Hz] only if no tweeter crossover signature exists.
+    // Mathematical identity: for an LR4 crossover all-pass, dimensionless excess cycles
+    // `f * excess_gd(f)` has its exact local maximum at `f = f_xo`! Prefer interior local maxima
+    // of `cycles(f)` in [1,000..6,000 Hz] so the upper tail of a 3-way 300-800 Hz crossover at
+    // 1,000 Hz can never beat the genuine tweeter crossover peak at 1.5-4 kHz.
+    let cycles: Vec<f64> = freqs_hz
+        .iter()
+        .zip(excess_gd_ms.iter())
+        .map(|(&f, &gd)| gd * (f / 1_000.0))
+        .collect();
+
+    let search_band = |f_lo: f64, f_hi: f64| -> Option<(usize, f64)> {
+        let mut best_local: Option<(usize, f64)> = None;
+        let mut best_any: Option<(usize, f64)> = None;
+        for i in 1..(freqs_hz.len().saturating_sub(1)) {
+            let f = freqs_hz[i];
+            if !(f_lo..=f_hi).contains(&f) {
+                continue;
+            }
+            let gd = excess_gd_ms[i];
+            if gd < 0.06 {
+                continue;
+            }
+            let score = cycles[i];
+            if cycles[i] >= cycles[i - 1]
+                && cycles[i] >= cycles[i + 1]
+                && best_local.is_none_or(|(_, bs)| score > bs)
+            {
+                best_local = Some((i, score));
+            }
+            if best_any.is_none_or(|(_, bs)| score > bs) {
+                best_any = Some((i, score));
             }
         }
-    }
+        best_local.or(best_any)
+    };
+
+    let best = search_band(1_000.0, 6_000.0).or_else(|| search_band(400.0, 1_000.0));
     let Some((idx, _)) = best else {
         return (None, None, None);
     };

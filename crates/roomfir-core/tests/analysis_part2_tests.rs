@@ -9,8 +9,10 @@ use roomfir_core::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
 use roomfir_core::analysis::harmonics::{HarmonicConfig, analyze_harmonics};
 use roomfir_core::analysis::resonance::{ResonanceConfig, analyze_bass};
 use roomfir_core::analysis::{LogFreqGrid, find_direct_arrival};
+use roomfir_core::config::{AdaptiveTargetConfig, PenaltyConfig};
 use roomfir_core::io::HarmonicDistortion;
 use roomfir_core::io::mdat::load_mdat;
+use roomfir_core::target::build_adaptive_target;
 
 /// Synthesize a direct delta plus a decaying damped sinusoid (resonator mode) at `f0_hz` with
 /// amplitude `amp` and exponential time constant `tau_s`.
@@ -176,6 +178,115 @@ fn review1_d4_d8_short_ir_decay_returns_err_and_mismatched_decay_grid_rejected()
     let small_grid = LogFreqGrid::new(20.0, 20_000.0, 12.0).unwrap();
     let flat = vec![75.0; small_grid.len()];
     assert!(analyze_bass(&small_grid.freqs_hz, &flat, Some(&decay), &ResonanceConfig::default()).is_err());
+}
+
+#[test]
+fn dual_sub100_resonances_penalize_50hz_find_sub50_and_bump_valley_between_them() {
+    let grid = LogFreqGrid::standard_audio();
+
+    // Case A: 3-way speaker rolling off around 42 Hz with:
+    //   - boomy 52 Hz peak (+6.5 dB)
+    //   - upper 76 Hz peak (+7.0 dB) with a deep ~63 Hz valley between them
+    //   - secondary sub-50 Hz resonance at 30 Hz (+4.5 dB on the LF rolloff slope!)
+    let mag_a: Vec<f64> = grid
+        .freqs_hz
+        .iter()
+        .map(|&f| {
+            let ratio = 44.0 / f;
+            let hpf_db = -10.0 * (1.0 + ratio.powi(4)).log10();
+            let m30 = 4.5 * (-0.5 * ((f / 30.0).log2() / 0.08).powi(2)).exp();
+            let m52 = 6.5 * (-0.5 * ((f / 52.0).log2() / 0.09).powi(2)).exp();
+            let m76 = 7.0 * (-0.5 * ((f / 76.0).log2() / 0.09).powi(2)).exp();
+            75.0 + hpf_db + m30 + m52 + m76
+        })
+        .collect();
+
+    let bass_a = analyze_bass(&grid.freqs_hz, &mag_a, None, &ResonanceConfig::default()).unwrap();
+    let sub50 = bass_a
+        .sub_50_resonance
+        .expect("should keep searching below 50 Hz and find the 30 Hz resonance");
+    assert!(
+        (sub50.freq_hz - 30.0).abs() < 4.0,
+        "expected sub-50 Hz resonance near 30 Hz, got {:.1} Hz",
+        sub50.freq_hz
+    );
+    let pair_a = bass_a
+        .sub_100_pair
+        .expect("should identify a dual < 100 Hz resonance pair + valley");
+    assert!(
+        pair_a.valley_hz > pair_a.low_res.freq_hz && pair_a.valley_hz < pair_a.high_res.freq_hz,
+        "valley {:.1} Hz must lie strictly between {:.1} and {:.1} Hz",
+        pair_a.valley_hz,
+        pair_a.low_res.freq_hz,
+        pair_a.high_res.freq_hz
+    );
+
+    // Build adaptive target with inter-resonance bump: 52 Hz peak MUST be penalized (< 0),
+    // while the valley between the two resonances MUST be lifted UP (> 0) and taper to 0 at both peaks!
+    let mut tcfg = AdaptiveTargetConfig::default();
+    tcfg.inter_resonance_bump_db = 2.5;
+    let target = build_adaptive_target(
+        &grid.freqs_hz,
+        &bass_a,
+        None,
+        None,
+        &tcfg,
+        &PenaltyConfig::default(),
+        5.0,
+    )
+    .unwrap();
+
+    let i52 = grid.nearest_index(52.0);
+    let i_lo = grid.nearest_index(pair_a.low_res.freq_hz);
+    let i_hi = grid.nearest_index(pair_a.high_res.freq_hz);
+    let i_val = grid.nearest_index(pair_a.valley_hz);
+
+    assert!(
+        target.bass_resonance_penalty_db[i52] < -0.5,
+        "52 Hz boominess must still be penalized, got {:.2} dB",
+        target.bass_resonance_penalty_db[i52]
+    );
+    assert!(
+        target.inter_resonance_lift_db[i_val] > 1.0,
+        "inter-resonance valley at {:.1} Hz should be bumped up, got {:.2} dB",
+        pair_a.valley_hz,
+        target.inter_resonance_lift_db[i_val]
+    );
+    assert!(
+        target.inter_resonance_lift_db[i_lo].abs() < 0.05
+            && target.inter_resonance_lift_db[i_hi].abs() < 0.05,
+        "inter-resonance lift must taper to 0 at both resonance peaks (lo={:.3}, hi={:.3})",
+        target.inter_resonance_lift_db[i_lo],
+        target.inter_resonance_lift_db[i_hi]
+    );
+
+    // Case B: dual resonances strictly at 32 Hz (sub-50) + 54 Hz -> pair MUST span 32..54 Hz with valley ~42 Hz!
+    let mag_b: Vec<f64> = grid
+        .freqs_hz
+        .iter()
+        .map(|&f| {
+            let ratio = 36.0 / f;
+            let hpf_db = -10.0 * (1.0 + ratio.powi(4)).log10();
+            let m32 = 5.5 * (-0.5 * ((f / 32.0).log2() / 0.08).powi(2)).exp();
+            let m54 = 7.0 * (-0.5 * ((f / 54.0).log2() / 0.09).powi(2)).exp();
+            75.0 + hpf_db + m32 + m54
+        })
+        .collect();
+    let bass_b = analyze_bass(&grid.freqs_hz, &mag_b, None, &ResonanceConfig::default()).unwrap();
+    let pair_b = bass_b
+        .sub_100_pair
+        .expect("should pair sub-50 Hz (32 Hz) with 54 Hz resonance");
+    assert!(
+        (pair_b.low_res.freq_hz - 32.0).abs() < 4.5 && (pair_b.high_res.freq_hz - 54.0).abs() < 4.5,
+        "expected ~32 Hz & ~54 Hz pair, got {:.1} Hz & {:.1} Hz",
+        pair_b.low_res.freq_hz,
+        pair_b.high_res.freq_hz
+    );
+    assert!(
+        pair_b.valley_hz > 36.0 && pair_b.valley_hz < 48.0,
+        "expected inter-resonance valley near ~42 Hz, got {:.1} Hz",
+        pair_b.valley_hz
+    );
 }
 
 #[test]

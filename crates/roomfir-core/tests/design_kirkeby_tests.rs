@@ -145,6 +145,9 @@ fn kirkeby_enforces_c3_boost_caps_lf_rolloff_and_c4_null_guard() {
         lf_rolloff_hz: 40.0,
         primary_resonance: None,
         resonances: Vec::new(),
+        sub_100_resonances: Vec::new(),
+        sub_50_resonance: None,
+        sub_100_pair: None,
     };
     let target = build_adaptive_target(
         &grid.freqs_hz,
@@ -321,6 +324,9 @@ fn review1_d2_d7_deep_min_phase_notch_not_guarded_and_nmp_null_strictly_zero_boo
         lf_rolloff_hz: 30.0,
         primary_resonance: None,
         resonances: Vec::new(),
+        sub_100_resonances: Vec::new(),
+        sub_50_resonance: None,
+        sub_100_pair: None,
     };
     let target = build_adaptive_target(
         &grid.freqs_hz,

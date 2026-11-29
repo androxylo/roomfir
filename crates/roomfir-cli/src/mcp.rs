@@ -227,6 +227,7 @@ fn call_design(args: &Value) -> Result<(String, bool), String> {
         taps,
         max_boost_db: opt_f64_strict(args, "max_boost_db")?,
         bass_bump_db: opt_f64_strict(args, "bass_bump_db")?,
+        inter_resonance_bump_db: opt_f64_strict(args, "inter_resonance_bump_db")?,
         anchor_mode,
         override_lr_delay_us: opt_f64_strict(args, "override_lr_delay_us")?,
         corr_min_hz: opt_f64_strict(args, "corr_min_hz")?,
@@ -436,6 +437,7 @@ fn tool_definitions() -> Value {
                     "taps": { "type": "integer", "description": "Power-of-two tap count at 8fS in [16384, 1048576] (default 524288)." },
                     "max_boost_db": { "type": "number", "description": "Maximum positive boost cap in dB (C3, default 6.0)." },
                     "bass_bump_db": { "type": "number", "description": "Psychoacoustic bass bump in dB (default 3.0)." },
+                    "inter_resonance_bump_db": { "type": "number", "description": "Target lift in dB (0..=6) applied strictly in the valley between two < 100 Hz resonances." },
                     "anchor_mode": { "type": "string", "enum": ["prefer_cuts", "midband"], "description": "Target level anchoring strategy (default prefer_cuts)." },
                     "override_lr_delay_us": { "type": "number", "description": "Explicit L/R delay override in microseconds (>0 delays Left, <0 delays Right)." },
                     "allow_fail": { "type": "boolean", "description": "Publish staged files even if C1-C7 criteria fail (default false)." }

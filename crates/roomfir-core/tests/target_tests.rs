@@ -107,6 +107,9 @@ fn adaptive_target_penalizes_bass_resonance_decay_and_harmonics_and_blocks_boost
             q_factor: 7.0,
             severity_01: 0.9,
         }],
+        sub_100_resonances: Vec::new(),
+        sub_50_resonance: None,
+        sub_100_pair: None,
     };
 
     // Synthetic decay ridge at 4.5 kHz.

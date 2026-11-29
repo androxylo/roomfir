@@ -7,7 +7,7 @@
 use std::f64::consts::PI;
 
 use roomfir_core::analysis::phase::{
-    CrossoverPhaseConfig, analyze_direct_phase, build_crossover_phase_correction,
+    CrossoverPhaseConfig, SpeakerTopology, analyze_direct_phase, build_crossover_phase_correction,
 };
 use roomfir_core::analysis::{LogFreqGrid, find_direct_arrival};
 use roomfir_core::config::{RoomfirConfig, TargetAnchorMode};
@@ -161,4 +161,188 @@ fn detects_2500hz_lr4_crossover_and_linearizes_excess_group_delay_smoothly() {
         gd_after < gd_before * 0.40,
         "expected > 60% excess GD reduction at 2500 Hz (before={gd_before:.3} ms, after={gd_after:.3} ms)"
     );
+}
+
+/// Apply an LR4 all-pass biquad at `f_xo_hz` in-place to an existing IR (cascades cleanly for 3-way!).
+fn apply_lr4_allpass(sr: u32, f_xo_hz: f64, input: &[f64]) -> Vec<f64> {
+    let w0 = 2.0 * PI * f_xo_hz / f64::from(sr);
+    let q = std::f64::consts::FRAC_1_SQRT_2;
+    let alpha = w0.sin() / (2.0 * q);
+    let cos_w0 = w0.cos();
+
+    let a0 = 1.0 + alpha;
+    let b0 = (1.0 - alpha) / a0;
+    let b1 = (-2.0 * cos_w0) / a0;
+    let b2 = (1.0 + alpha) / a0;
+    let a1 = (-2.0 * cos_w0) / a0;
+    let a2 = (1.0 - alpha) / a0;
+
+    let mut out = vec![0.0_f64; input.len()];
+    let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+    for (i, &x0) in input.iter().enumerate() {
+        let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        out[i] = y0;
+        x2 = x1;
+        x1 = x0;
+        y2 = y1;
+        y1 = y0;
+    }
+    out
+}
+
+#[test]
+fn asymmetric_three_way_left_and_two_way_right_topology_detected_and_linearized() {
+    let sr = 48_000u32;
+    // Right = 2-way (2,400 Hz LR4 crossover).
+    // Left  = 3-way (500 Hz LR4 low/mid crossover + 2,400 Hz LR4 mid/high crossover).
+    let ir_r = synth_lr4_allpass_ir(sr, 2_400.0, 16_384, 512);
+    let ir_l = apply_lr4_allpass(sr, 500.0, &ir_r);
+
+    let make_m = |label: &str, ch: Channel, ir: Vec<f64>| {
+        let arr = find_direct_arrival(&ir, None).expect("arrival");
+        Measurement {
+            label: label.to_string(),
+            channel: Some(ch),
+            sample_rate_hz: Some(sr),
+            ir: Some(ir),
+            ir_peak_index: Some(arr.peak_index),
+            ir_start_time_s: 0.0,
+            used_timing_ref: true,
+            timing_offset_s: 0.0,
+            uses_embedded_cal: true,
+            cal_state: CalibrationState::Embedded,
+            applied_cal: None,
+            spl_offset_db: 0.0,
+            output_name: None,
+            input_source_name: None,
+            active_profile_hash: None,
+            mic_angle_deg: Some(90.0),
+            position_label: Some("main".to_string()),
+            fr: None,
+            distortion: None,
+        }
+    };
+    let set = MeasurementSet {
+        left: vec![make_m("L_3way", Channel::Left, ir_l.clone())],
+        right: vec![make_m("R_2way", Channel::Right, ir_r.clone())],
+        unassigned: vec![],
+    };
+
+    let mut cfg = RoomfirConfig::default();
+    cfg.design.taps = 65_536;
+    cfg.design.corr_min_hz = 40.0;
+    cfg.design.crossover_phase_linearize = true;
+    cfg.design.crossover_phase_strength = 0.85;
+    cfg.design.crossover_phase_bulk_delay_ms = 8.0;
+    cfg.target.bass_bump_db = 0.0;
+    cfg.target.respect_lf_rolloff = false;
+    cfg.target.anchor_mode = TargetAnchorMode::Midband;
+
+    let design = design_stereo_filters(&set, &cfg).expect("asymmetric 3-way/2-way design");
+    let topo_l = &design.inspection.left.phase.as_ref().unwrap().topology;
+    let topo_r = &design.inspection.right.phase.as_ref().unwrap().topology;
+
+    match topo_l {
+        SpeakerTopology::ThreeWay {
+            low_mid_crossover_hz,
+            mid_high_crossover_hz,
+            ..
+        } => {
+            assert!(
+                (*low_mid_crossover_hz - 500.0).abs() / 500.0 < 0.25,
+                "expected Left low/mid XO ~500 Hz, got {low_mid_crossover_hz:.1} Hz"
+            );
+            assert!(
+                (*mid_high_crossover_hz - 2_400.0).abs() / 2_400.0 < 0.25,
+                "expected Left mid/high XO ~2400 Hz, got {mid_high_crossover_hz:.1} Hz"
+            );
+        }
+        other => panic!("expected Left speaker to classify as ThreeWay, got {other:?}"),
+    }
+    match topo_r {
+        SpeakerTopology::TwoWay { crossover_hz, .. } => {
+            assert!(
+                (*crossover_hz - 2_400.0).abs() / 2_400.0 < 0.25,
+                "expected Right 2-way XO ~2400 Hz, got {crossover_hz:.1} Hz"
+            );
+        }
+        other => panic!("expected Right speaker to classify as TwoWay, got {other:?}"),
+    }
+
+    let criteria = evaluate_criteria(&design, &cfg).expect("criteria");
+    assert!(
+        criteria.all_passed,
+        "asymmetric 3-way/2-way filter must pass C1-C7: {:?}",
+        criteria.checks
+    );
+
+    // Convolve Left 3-way IR with its FIR and verify BOTH 500 Hz AND 2,400 Hz excess GD drop!
+    let grid = LogFreqGrid::standard_audio();
+    let fir_l_48k = roomfir_core::measure::session::resample_fft_exact(
+        &design.filter_384000.left,
+        384_000,
+        sr,
+    )
+    .expect("resample L fir");
+    let f_len = fir_l_48k.len().min(4_096);
+    let mut conv_l = vec![0.0_f64; ir_l.len() + f_len];
+    for (i, &a) in ir_l.iter().enumerate() {
+        if a == 0.0 {
+            continue;
+        }
+        for j in 0..f_len {
+            conv_l[i + j] += a * fir_l_48k[j];
+        }
+    }
+    let arr_after = find_direct_arrival(&conv_l, None).expect("after L arrival");
+    let ph_before = design.inspection.left.phase.as_ref().unwrap();
+    let ph_after = analyze_direct_phase(&conv_l, sr, arr_after, &grid).expect("after L phase");
+
+    let i500 = grid.nearest_index(500.0);
+    let i2400 = grid.nearest_index(2_400.0);
+    assert!(
+        ph_after.low_mid_excess_gd_ms[i500].abs() < ph_before.low_mid_excess_gd_ms[i500].abs() * 0.65,
+        "expected Left 500 Hz low/mid excess GD to drop cleanly (before={:.3} ms, after={:.3} ms)",
+        ph_before.low_mid_excess_gd_ms[i500],
+        ph_after.low_mid_excess_gd_ms[i500]
+    );
+    assert!(
+        ph_after.excess_gd_ms[i2400].abs() < ph_before.excess_gd_ms[i2400].abs() * 0.50,
+        "expected Left 2400 Hz mid/high excess GD to drop cleanly (before={:.3} ms, after={:.3} ms)",
+        ph_before.excess_gd_ms[i2400],
+        ph_after.excess_gd_ms[i2400]
+    );
+}
+
+#[test]
+#[ignore = "local real-data diagnostic on captures/baseline_18hz"]
+fn local_baseline_18hz_topology_diagnostic() {
+    use std::path::PathBuf;
+    let paths = [
+        PathBuf::from(r"c:\Users\andro\work\roomfir\captures\baseline_18hz\L_umik.wav"),
+        PathBuf::from(r"c:\Users\andro\work\roomfir\captures\baseline_18hz\R_umik.wav"),
+    ];
+    let set = roomfir_core::io::load_input_paths(&paths, None, false, true).unwrap();
+    let grid = LogFreqGrid::standard_audio();
+    let cfg = RoomfirConfig::default();
+    let insp = roomfir_core::design::inspect_measurement_set(&set, &cfg).unwrap();
+    let pl = insp.left.phase.as_ref().unwrap();
+    let pr = insp.right.phase.as_ref().unwrap();
+    eprintln!("L topology: {:?}", pl.topology);
+    eprintln!("R topology: {:?}", pr.topology);
+    eprintln!("  freq_hz | L_dir_gd | R_dir_gd | L_lm_gd  | R_lm_gd");
+    for &f in &[
+        40.0, 50.0, 60.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0, 400.0, 500.0, 630.0,
+        700.0, 800.0, 900.0, 1000.0, 1250.0, 1600.0, 2000.0, 2200.0, 2400.0, 2800.0, 3500.0,
+    ] {
+        let i = grid.nearest_index(f);
+        eprintln!(
+            "  {:7.1} | {:+8.3} | {:+8.3} | {:+8.3} | {:+8.3}",
+            grid.freqs_hz[i],
+            pl.excess_gd_ms[i],
+            pr.excess_gd_ms[i],
+            pl.low_mid_excess_gd_ms[i],
+            pr.low_mid_excess_gd_ms[i]
+        );
+    }
 }
