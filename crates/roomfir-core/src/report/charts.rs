@@ -336,8 +336,9 @@ pub fn render_frequency_response_svg(
         );
         let _ = writeln!(
             svg,
-            r#"  <text x="{:.1}" y="{ly:.1}" fill="{TEXT}" font-size="11">{text}</text>"#,
-            lx + 25.0
+            r#"  <text x="{:.1}" y="{ly:.1}" fill="{TEXT}" font-size="11">{}</text>"#,
+            lx + 25.0,
+            svg_escape(text)
         );
     }
 
@@ -517,8 +518,9 @@ pub fn render_correction_dampening_svg(
         );
         let _ = writeln!(
             svg,
-            r#"  <text x="{:.1}" y="{ly:.1}" fill="{TEXT}" font-size="11">{text}</text>"#,
-            lx + 30.0
+            r#"  <text x="{:.1}" y="{ly:.1}" fill="{TEXT}" font-size="11">{}</text>"#,
+            lx + 30.0,
+            svg_escape(text)
         );
     }
 
@@ -653,8 +655,9 @@ pub fn render_distortion_h2_h3_svg(
         );
         let _ = writeln!(
             svg,
-            r#"  <text x="{:.1}" y="{ly:.1}" fill="{TEXT}" font-size="11">{text}</text>"#,
-            lx + 30.0
+            r#"  <text x="{:.1}" y="{ly:.1}" fill="{TEXT}" font-size="11">{}</text>"#,
+            lx + 30.0,
+            svg_escape(text)
         );
     }
 
@@ -963,8 +966,9 @@ pub fn render_crossover_phase_gd_svg(
         );
         let _ = writeln!(
             svg,
-            r#"  <text x="{:.1}" y="{ly:.1}" fill="{TEXT}" font-size="11">{text}</text>"#,
-            lx + 30.0
+            r#"  <text x="{:.1}" y="{ly:.1}" fill="{TEXT}" font-size="11">{}</text>"#,
+            lx + 30.0,
+            svg_escape(text)
         );
     }
 

@@ -380,7 +380,8 @@ fn asymmetric_sub100_targets_let_capable_speaker_play_40hz_and_compensate_omni_s
     let svg = std::fs::read_to_string(tmp.join("charts/speakers_response.svg")).expect("read svg");
     assert!(svg.contains("100 Hz Omni Bass Split"));
     assert!(svg.contains("Left Target"));
-    assert!(svg.contains("Right Target (&lt;100Hz)") || svg.contains("Right Target (<100Hz)"));
+    assert!(svg.contains("Right Target (&lt;100Hz)"));
+    assert!(!svg.contains("Right Target (<100Hz)"), "SVG XML must escape '<' in legend text");
     let md = std::fs::read_to_string(tmp.join("speakers_room_report.md")).expect("read md");
     assert!(md.contains("Asymmetric Sub-100 Hz Omnidirectional Bass Targets"));
     let _ = std::fs::remove_dir_all(&tmp);

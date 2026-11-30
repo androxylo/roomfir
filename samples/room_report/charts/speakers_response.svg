@@ -64,7 +64,7 @@
   <line x1="381.3" y1="438.0" x2="401.3" y2="438.0" stroke="#3fb950" stroke-width="2.4" stroke-dasharray="6,3"/>
   <text x="406.3" y="442.0" fill="#e6edf3" font-size="11">Left Target</text>
   <line x1="538.0" y1="438.0" x2="558.0" y2="438.0" stroke="#e3b341" stroke-width="2.4" stroke-dasharray="3,3"/>
-  <text x="563.0" y="442.0" fill="#e6edf3" font-size="11">Right Target (<100Hz)</text>
+  <text x="563.0" y="442.0" fill="#e6edf3" font-size="11">Right Target (&lt;100Hz)</text>
   <line x1="694.7" y1="438.0" x2="714.7" y2="438.0" stroke="#58a6ff" stroke-width="2.4" stroke-dasharray="4,4" opacity="0.55"/>
   <text x="719.7" y="442.0" fill="#e6edf3" font-size="11">Left Raw</text>
   <line x1="851.3" y1="438.0" x2="871.3" y2="438.0" stroke="#f78166" stroke-width="2.4" stroke-dasharray="4,4" opacity="0.55"/>
