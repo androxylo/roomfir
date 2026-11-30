@@ -117,9 +117,10 @@ pub fn analyze_bass(
     // 1. Midband reference SPL (median over [200, 1000] Hz).
     let midband_ref_db = median_in_range(freqs_hz, mag_db, cfg.midband_ref_range_hz.0, cfg.midband_ref_range_hz.1);
 
-    // 2. Smooth at 1/3-octave so isolated narrow room nulls do not fool the LF -6 dB rolloff estimate.
-    let broad_smooth = smooth_fractional_octave(freqs_hz, mag_db, 1.0 / 3.0)?;
-    let lf_rolloff_hz = estimate_lf_rolloff_hz(freqs_hz, &broad_smooth, midband_ref_db, cfg);
+    // 2. Smooth at 1/6-octave so isolated narrow room nulls do not fool the LF -6 dB rolloff
+    //    estimate (handled by `recovers_below`) while strong narrow bass modes (~50 Hz) do not
+    //    smear +6 dB downward across a full 1/3 octave and mask a speaker's true rolloff.
+    let lf_rolloff_hz = estimate_lf_rolloff_hz_against_ref(freqs_hz, mag_db, midband_ref_db, cfg)?;
 
     // 3. Smooth at 1/12-octave to keep modal bass peaks sharp while suppressing bin noise,
     //    then compare against a broad 1.2-octave local median baseline.
@@ -492,6 +493,19 @@ fn detect_sub100_dual_resonances(
     }
 
     (found, sub_50_resonance, best_pair.map(|(p, _)| p))
+}
+
+/// Estimate a channel's natural `-6 dB` low-frequency rolloff against an explicit reference SPL
+/// (`ref_db`, e.g. the shared stereo `common_midband_ref_db` after L/R level anchoring) using
+/// `1/6`-octave smoothing so strong narrow bass modes do not artificially smear downward.
+pub fn estimate_lf_rolloff_hz_against_ref(
+    freqs_hz: &[f64],
+    mag_db: &[f64],
+    ref_db: f64,
+    cfg: &ResonanceConfig,
+) -> Result<f64, String> {
+    let smooth6 = smooth_fractional_octave(freqs_hz, mag_db, 1.0 / 6.0)?;
+    Ok(estimate_lf_rolloff_hz(freqs_hz, &smooth6, ref_db, cfg))
 }
 
 fn estimate_lf_rolloff_hz(

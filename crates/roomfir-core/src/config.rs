@@ -174,6 +174,22 @@ impl RoomfirConfig {
                 self.target.open_baffle_lf_floor_hz
             ));
         }
+        if !self.target.omni_bass_max_hz.is_finite()
+            || !(60.0..=200.0).contains(&self.target.omni_bass_max_hz)
+        {
+            return Err(format!(
+                "target.omni_bass_max_hz must be in [60, 200] Hz, got {}",
+                self.target.omni_bass_max_hz
+            ));
+        }
+        if !self.target.omni_bass_compensation_max_db.is_finite()
+            || !(0.0..=6.0).contains(&self.target.omni_bass_compensation_max_db)
+        {
+            return Err(format!(
+                "target.omni_bass_compensation_max_db must be in [0, 6] dB, got {}",
+                self.target.omni_bass_compensation_max_db
+            ));
+        }
         for (name, v) in [
             ("penalties.max_bass_resonance_penalty_db", self.penalties.max_bass_resonance_penalty_db),
             ("penalties.max_decay_penalty_db", self.penalties.max_decay_penalty_db),
@@ -396,6 +412,19 @@ pub struct AdaptiveTargetConfig {
     /// Safe low-frequency floor (Hz, default `30.0`, above typical 8"–12" OB woofer `f_s ≈ 28 Hz`)
     /// used when `open_baffle_3way_eq` is active on a detected 3-way channel.
     pub open_baffle_lf_floor_hz: f64,
+    /// Allow Left and Right speakers to have independent, capability-adapted target curves below
+    /// `omni_bass_max_hz` (default `true` for `<= 100 Hz`), because bass `<= 100 Hz` is strictly
+    /// omnidirectional — a speaker capable of deeper/stronger bass should play it rather than
+    /// being held back by a less-capable opposite speaker or asymmetric room coupling.
+    pub asymmetric_sub100_target: bool,
+    /// Upper boundary frequency (Hz, default `100.0`) below which bass is strictly omnidirectional
+    /// and L/R target curves may diverge smoothly according to per-channel capability.
+    pub omni_bass_max_hz: f64,
+    /// Maximum cross-channel omnidirectional bass-sum compensation lift (dB, default `3.0`,
+    /// matching power-sum conservation `10*log10(2)`) granted to the more capable speaker below
+    /// `omni_bass_max_hz` when the opposite speaker rolls off (strictly bounded by C3 boost caps,
+    /// LF rolloff, and resonance/distortion guards).
+    pub omni_bass_compensation_max_db: f64,
 }
 
 impl Default for AdaptiveTargetConfig {
@@ -412,6 +441,9 @@ impl Default for AdaptiveTargetConfig {
             inter_resonance_bump_db: 0.0,
             open_baffle_3way_eq: true,
             open_baffle_lf_floor_hz: 30.0,
+            asymmetric_sub100_target: true,
+            omni_bass_max_hz: 100.0,
+            omni_bass_compensation_max_db: 3.0,
         }
     }
 }

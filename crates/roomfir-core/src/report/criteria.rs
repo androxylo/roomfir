@@ -289,7 +289,8 @@ pub fn evaluate_criteria(
             }
         }
 
-        // C6: 1/3-octave L/R match across 200 Hz - 10 kHz on unsmoothed+realized responses.
+        // C6: 1/3-octave L/R match strictly above the omnidirectional bass band (200 Hz - 10 kHz)
+        // on unsmoothed+realized responses; below 100 Hz L/R targets are intentionally independent.
         let pred_l_oct3 = smooth_fractional_octave(&grid.freqs_hz, &raw_pred_l, 1.0 / 3.0)?;
         let pred_r_oct3 = smooth_fractional_octave(&grid.freqs_hz, &raw_pred_r, 1.0 / 3.0)?;
         for (i, &f) in grid.freqs_hz.iter().enumerate() {

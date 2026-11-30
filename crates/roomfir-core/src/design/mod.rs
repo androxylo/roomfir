@@ -27,7 +27,9 @@ use crate::analysis::reflections::{
     EtcAnalysis, GeometryReflectionMatch, analyze_reflections, compare_etc_to_geometry,
     predict_shoebox_reflections,
 };
-use crate::analysis::resonance::{BassAnalysis, ResonanceConfig, analyze_bass};
+use crate::analysis::resonance::{
+    BassAnalysis, ResonanceConfig, analyze_bass, estimate_lf_rolloff_hz_against_ref,
+};
 use crate::analysis::sbir::{
     DEFAULT_SBIR_FMAX_HZ, SbirPrediction, predict_sbir_for_channel, sbir_null_severity_on_grid,
 };
@@ -44,7 +46,7 @@ use crate::design::synthesize::{
     SynthesizedStereoFilter, synthesize_stereo_filter_with_phase,
 };
 use crate::io::{Channel, Measurement, MeasurementMeta, MeasurementSet};
-use crate::target::{AdaptiveTarget, build_adaptive_target};
+use crate::target::{AdaptiveTarget, apply_asymmetric_sub100_targets, build_adaptive_target};
 
 /// Complete acoustic analysis snapshot for one channel (Left or Right).
 #[derive(Debug, Clone)]
@@ -145,8 +147,23 @@ pub fn inspect_measurement_set(
 
     // Anchor BOTH channels to the shared L/R reference (`common_midband_ref_db`) so L and R are
     // matched to the exact same acoustic target level (C6: louder channel is cut to match quieter).
+    // Also re-estimate each channel's natural `-6 dB` LF rolloff against `common_midband_ref_db`
+    // so a louder midband on one speaker never falsely inflates its apparent bass rolloff!
     left.bass.midband_ref_db = alignment.common_midband_ref_db;
     right.bass.midband_ref_db = alignment.common_midband_ref_db;
+    let res_cfg = ResonanceConfig::default();
+    left.bass.lf_rolloff_hz = estimate_lf_rolloff_hz_against_ref(
+        &grid.freqs_hz,
+        &left.spatial.power_avg_db,
+        alignment.common_midband_ref_db,
+        &res_cfg,
+    )?;
+    right.bass.lf_rolloff_hz = estimate_lf_rolloff_hz_against_ref(
+        &grid.freqs_hz,
+        &right.spatial.power_avg_db,
+        alignment.common_midband_ref_db,
+        &res_cfg,
+    )?;
 
     // Open-baffle / dipole 3-way bass capability: when a channel is automatically detected as a
     // 3-way speaker (dedicated bass woofer) with a gentle dipole rolloff slope (<= 20 dB/oct
@@ -206,6 +223,22 @@ pub fn inspect_measurement_set(
             *v += shift;
         }
     }
+
+    // Asymmetric sub-100 Hz omnidirectional bass targets: strictly below `omni_bass_max_hz`
+    // (default 100 Hz), speakers radiate omnidirectionally, so each speaker gets its own
+    // capability-adapted target curve (and smooth omnidirectional bass-sum compensation when
+    // one speaker extends deeper than the other), while targets >= 100 Hz remain identical!
+    apply_asymmetric_sub100_targets(
+        &grid.freqs_hz,
+        &left.smoothed_mag_db,
+        &right.smoothed_mag_db,
+        &mut left_target,
+        &mut right_target,
+        alignment.common_midband_ref_db,
+        alignment.headroom_shift_db,
+        &cfg.target,
+        cfg.design.max_boost_db,
+    )?;
 
     let shared_xo = detect_shared_crossover_hz(left.phase.as_ref(), right.phase.as_ref());
 
@@ -555,18 +588,29 @@ fn apply_open_baffle_lf_floor(
         return bass;
     }
 
-    // Check low-frequency slope below `lf_rolloff_hz` (from f6 down to 0.70 * f6):
-    // open-baffle dipoles roll off smoothly (~6–16 dB/oct), whereas vented boxes plunge >= 24 dB/oct.
+    // Check low-frequency slope below `lf_rolloff_hz` across both 0.70*f6 and 0.50*f6 spans
+    // using 1/3-oct smoothed magnitude so a single narrow sub-30 Hz room dip does not mask a
+    // genuine open-baffle dipole (~6–18 dB/oct), whereas a vented box plunges >= 24 dB/oct
+    // monotonically across both spans.
+    let broad = smooth_fractional_octave(freqs_hz, &ch.spatial.power_avg_db, 1.0 / 3.0)
+        .unwrap_or_else(|_| ch.smoothed_mag_db.clone());
     let f_hi = bass.lf_rolloff_hz;
-    let f_lo = (f_hi * 0.70).max(freqs_hz.first().copied().unwrap_or(20.0));
-    let oct_span = (f_hi / f_lo).log2();
-    let gentle_dipole_slope = if oct_span > 0.15 {
-        let i_hi = freqs_hz.partition_point(|&f| f < f_hi).min(freqs_hz.len() - 1);
-        let i_lo = freqs_hz.partition_point(|&f| f < f_lo).min(freqs_hz.len() - 1);
-        let drop_db = ch.smoothed_mag_db[i_hi] - ch.smoothed_mag_db[i_lo];
-        (drop_db / oct_span) <= 22.0
-    } else {
-        true
+    let f_min = freqs_hz.first().copied().unwrap_or(20.0);
+    let slope_to = |factor: f64| -> Option<f64> {
+        let f_lo = (f_hi * factor).max(f_min);
+        let oct_span = (f_hi / f_lo).log2();
+        if oct_span > 0.15 {
+            let i_hi = freqs_hz.partition_point(|&f| f < f_hi).min(freqs_hz.len() - 1);
+            let i_lo = freqs_hz.partition_point(|&f| f < f_lo).min(freqs_hz.len() - 1);
+            Some((broad[i_hi] - broad[i_lo]) / oct_span)
+        } else {
+            None
+        }
+    };
+    let gentle_dipole_slope = match (slope_to(0.70), slope_to(0.50)) {
+        (Some(s1), Some(s2)) => s1.min(s2) <= 22.0,
+        (Some(s), None) | (None, Some(s)) => s <= 22.0,
+        (None, None) => true,
     };
 
     if gentle_dipole_slope {

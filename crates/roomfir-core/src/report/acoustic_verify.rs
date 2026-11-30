@@ -50,8 +50,12 @@ pub struct AcousticReference {
     pub guarded_or_capped_left: Vec<bool>,
     /// Per-bin mask of C4 null-guarded or boost/cut-capped bins (R).
     pub guarded_or_capped_right: Vec<bool>,
-    /// Active interior correction band lower edge (Hz).
+    /// Active interior correction band lower edge (Hz, minimum across L & R).
     pub eff_lo_hz: f64,
+    /// Per-channel active lower edge for Left (Hz, derived from `left_target.lf_rolloff_hz`).
+    pub eff_lo_left_hz: f64,
+    /// Per-channel active lower edge for Right (Hz, derived from `right_target.lf_rolloff_hz`).
+    pub eff_lo_right_hz: f64,
     /// Active interior correction band upper edge (Hz).
     pub eff_hi_hz: f64,
     /// Expected `active_profile_hash` for C9 provenance verification.
@@ -104,12 +108,10 @@ impl AcousticReference {
             .min(0.45 * f64::from(meas_sr))
             .min(grid.freqs_hz[grid.len() - 1])
             / trans;
-        let eff_lo_hz = inspection
-            .left
-            .bass
-            .lf_rolloff_hz
-            .max(inspection.right.bass.lf_rolloff_hz)
-            .max(cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans);
+        let min_band_lo = cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans;
+        let eff_lo_left_hz = inspection.left_target.lf_rolloff_hz.max(min_band_lo);
+        let eff_lo_right_hz = inspection.right_target.lf_rolloff_hz.max(min_band_lo);
+        let eff_lo_hz = eff_lo_left_hz.min(eff_lo_right_hz);
 
         let k_cfg = KirkebyConfig::from(&cfg.design);
         let left_corr = design_kirkeby_magnitude(
@@ -171,6 +173,8 @@ impl AcousticReference {
             guarded_or_capped_left,
             guarded_or_capped_right,
             eff_lo_hz,
+            eff_lo_left_hz,
+            eff_lo_right_hz,
             eff_hi_hz,
             expected_profile_hash,
         })
@@ -368,15 +372,23 @@ pub fn evaluate_acoustic_verification(
     let active_hi = reference
         .eff_hi_hz
         .min(0.42 * f64::from(session.capture_rate_hz));
-    let active_lo = reference.eff_lo_hz.max(cfg.verify.sweep_start_hz * 1.5);
+    let active_lo_l = reference
+        .eff_lo_left_hz
+        .max(reference.eff_lo_hz)
+        .max(cfg.verify.sweep_start_hz * 1.5);
+    let active_lo_r = reference
+        .eff_lo_right_hz
+        .max(reference.eff_lo_hz)
+        .max(cfg.verify.sweep_start_hz * 1.5);
 
-    for (oct6, oct24, tgt6, tgt_raw, guarded) in [
+    for (oct6, oct24, tgt6, tgt_raw, guarded, ch_lo) in [
         (
             &la_oct6,
             &la_oct24,
             &tgt_l_oct6,
             &reference.target_left_db,
             &reference.guarded_or_capped_left,
+            active_lo_l,
         ),
         (
             &ra_oct6,
@@ -384,10 +396,11 @@ pub fn evaluate_acoustic_verification(
             &tgt_r_oct6,
             &reference.target_right_db,
             &reference.guarded_or_capped_right,
+            active_lo_r,
         ),
     ] {
         for (i, &f) in freqs.iter().enumerate() {
-            if f < active_lo || f > active_hi {
+            if f < ch_lo || f > active_hi {
                 continue;
             }
             if guarded.get(i).copied().unwrap_or(false) {
@@ -416,13 +429,13 @@ pub fn evaluate_acoustic_verification(
     let mut sq_err_cnt = 0usize;
     let mut active_sq_err_sum = 0.0_f64;
     let mut active_sq_err_cnt = 0usize;
-    for (act, byp, pred) in [
-        (&la_oct6, &lb_oct6, &reference.predicted_corr_left_db),
-        (&ra_oct6, &rb_oct6, &reference.predicted_corr_right_db),
+    for (act, byp, pred, ch_lo) in [
+        (&la_oct6, &lb_oct6, &reference.predicted_corr_left_db, active_lo_l),
+        (&ra_oct6, &rb_oct6, &reference.predicted_corr_right_db, active_lo_r),
     ] {
         let pred6 = smooth_fractional_octave(freqs, pred, 1.0 / 6.0)?;
         for (i, &f) in freqs.iter().enumerate() {
-            if f >= active_lo && f <= active_hi {
+            if f >= ch_lo && f <= active_hi {
                 let measured_delta = act[i] - byp[i];
                 let d = measured_delta - pred6[i];
                 sq_err_sum += d * d;

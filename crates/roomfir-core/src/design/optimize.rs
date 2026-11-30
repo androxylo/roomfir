@@ -321,7 +321,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             &verify_report.left_active_db,
             &inspection.left_target.target_db,
             &reference.guarded_or_capped_left,
-            reference.eff_lo_hz,
+            reference.eff_lo_left_hz,
             reference.eff_hi_hz,
             left_pair,
         );
@@ -330,15 +330,23 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             &verify_report.right_active_db,
             &inspection.right_target.target_db,
             &reference.guarded_or_capped_right,
-            reference.eff_lo_hz,
+            reference.eff_lo_right_hz,
             reference.eff_hi_hz,
             right_pair,
         );
+        // Strictly apply L/R matching above the omnidirectional bass band (>= omni_bass_max_hz,
+        // default 100 Hz) so below 100 Hz each speaker is judged strictly against its own target
+        // rather than being penalized for asymmetric deep-bass capability!
+        let lr_match_lo = if cfg.target.asymmetric_sub100_target {
+            cfg.target.omni_bass_max_hz.max(reference.eff_lo_hz)
+        } else {
+            reference.eff_lo_hz
+        };
         let lr_match_rms = compute_lr_match_rms(
             &grid.freqs_hz,
             &aligned_l,
             &aligned_r,
-            reference.eff_lo_hz,
+            lr_match_lo,
             reference.eff_hi_hz,
         );
 

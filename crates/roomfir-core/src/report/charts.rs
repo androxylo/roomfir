@@ -174,7 +174,11 @@ fn svg_header(w: usize, h: usize, title: &str, subtitle: &str) -> String {
     s
 }
 
-/// 1. Final Speakers Frequency Response Curves (Bypass vs Final Corrected vs Adaptive Target).
+/// 1. Final Speakers Frequency Response Curves (Bypass vs Final Corrected vs Adaptive Targets).
+///
+/// When `right_target_rel_db` is supplied and diverges from `left_target_rel_db` (e.g. asymmetric
+/// omnidirectional sub-100 Hz bass targets), BOTH Left and Right target curves are rendered with
+/// distinct dashes and a `100 Hz omni bass` vertical boundary line.
 #[allow(clippy::too_many_arguments)]
 pub fn render_frequency_response_svg(
     freqs_hz: &[f64],
@@ -182,7 +186,8 @@ pub fn render_frequency_response_svg(
     right_bypass_rel_db: &[f64],
     left_active_rel_db: &[f64],
     right_active_rel_db: &[f64],
-    target_rel_db: &[f64],
+    left_target_rel_db: &[f64],
+    right_target_rel_db: Option<&[f64]>,
     crossover_markers_hz: &[(f64, String)],
     subtitle: &str,
 ) -> String {
@@ -251,12 +256,41 @@ pub fn render_frequency_response_svg(
         r#"  <polyline fill="none" stroke="{ORANGE}" stroke-width="1.3" stroke-dasharray="5,4" opacity="0.45" points="{pts_rb}"/>"#
     );
 
-    // Target curve.
-    let pts_t = polyline_points(freqs_hz, target_rel_db, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
+    // Detect whether Left & Right have distinct targets below 100 Hz (omnidirectional bass split).
+    let targets_diverge = right_target_rel_db.is_some_and(|rt| {
+        left_target_rel_db
+            .iter()
+            .zip(rt.iter())
+            .any(|(l, r)| (l - r).abs() > 0.35)
+    });
+    if targets_diverge {
+        let x100 = log_x(100.0, f_min, f_max, x0, pw);
+        let _ = writeln!(
+            svg,
+            r#"  <line x1="{x100:.1}" y1="{y0:.1}" x2="{x100:.1}" y2="{:.1}" stroke="{YELLOW}" stroke-width="1" stroke-dasharray="3,4" opacity="0.65"/>"#,
+            y0 + ph
+        );
+        let _ = writeln!(
+            svg,
+            r#"  <text x="{:.1}" y="{:.1}" fill="{YELLOW}" font-size="10">100 Hz Omni Bass Split</text>"#,
+            x100 + 4.0,
+            y0 + ph - 8.0
+        );
+    }
+
+    // Target curve(s).
+    let pts_tl = polyline_points(freqs_hz, left_target_rel_db, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
     let _ = writeln!(
         svg,
-        r#"  <polyline fill="none" stroke="{GREEN}" stroke-width="2.0" stroke-dasharray="7,3" opacity="0.9" points="{pts_t}"/>"#
+        r#"  <polyline fill="none" stroke="{GREEN}" stroke-width="2.0" stroke-dasharray="7,3" opacity="0.9" points="{pts_tl}"/>"#
     );
+    if targets_diverge && let Some(rt) = right_target_rel_db {
+        let pts_tr = polyline_points(freqs_hz, rt, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
+        let _ = writeln!(
+            svg,
+            r#"  <polyline fill="none" stroke="{YELLOW}" stroke-width="2.0" stroke-dasharray="3,3" opacity="0.9" points="{pts_tr}"/>"#
+        );
+    }
 
     // Final corrected curves (crisp solid).
     let pts_la = polyline_points(freqs_hz, left_active_rel_db, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
@@ -272,28 +306,38 @@ pub fn render_frequency_response_svg(
 
     // Legend row at bottom.
     let ly = 442.0;
-    for (idx, (color, dash, text)) in [
-        (CYAN, "", "Left Corrected"),
-        (ORANGE, "", "Right Corrected"),
-        (GREEN, r#"stroke-dasharray="6,3""#, "Adaptive Target"),
-        (CYAN, r#"stroke-dasharray="4,4" opacity="0.55""#, "Left Raw (Bypass)"),
-        (ORANGE, r#"stroke-dasharray="4,4" opacity="0.55""#, "Right Raw (Bypass)"),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let lx = 70.0 + (idx as f64) * 188.0;
+    let legend_items: Vec<(&str, &str, &str)> = if targets_diverge {
+        vec![
+            (CYAN, "", "Left Corrected"),
+            (ORANGE, "", "Right Corrected"),
+            (GREEN, r#"stroke-dasharray="6,3""#, "Left Target"),
+            (YELLOW, r#"stroke-dasharray="3,3""#, "Right Target (<100Hz)"),
+            (CYAN, r#"stroke-dasharray="4,4" opacity="0.55""#, "Left Raw"),
+            (ORANGE, r#"stroke-dasharray="4,4" opacity="0.55""#, "Right Raw"),
+        ]
+    } else {
+        vec![
+            (CYAN, "", "Left Corrected"),
+            (ORANGE, "", "Right Corrected"),
+            (GREEN, r#"stroke-dasharray="6,3""#, "Adaptive Target"),
+            (CYAN, r#"stroke-dasharray="4,4" opacity="0.55""#, "Left Raw (Bypass)"),
+            (ORANGE, r#"stroke-dasharray="4,4" opacity="0.55""#, "Right Raw (Bypass)"),
+        ]
+    };
+    let step_x = 940.0 / (legend_items.len() as f64);
+    for (idx, (color, dash, text)) in legend_items.iter().enumerate() {
+        let lx = 68.0 + (idx as f64) * step_x;
         let _ = writeln!(
             svg,
             r#"  <line x1="{lx:.1}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke="{color}" stroke-width="2.4" {dash}/>"#,
             ly - 4.0,
-            lx + 24.0,
+            lx + 20.0,
             ly - 4.0
         );
         let _ = writeln!(
             svg,
             r#"  <text x="{:.1}" y="{ly:.1}" fill="{TEXT}" font-size="11">{text}</text>"#,
-            lx + 30.0
+            lx + 25.0
         );
     }
 

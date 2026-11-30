@@ -570,6 +570,15 @@ pub fn render_report_markdown(
     let _ = writeln!(s, "- **Input:** `{}`", sanitize_markdown_inline(&m.input_source));
     let _ = writeln!(s, "- **Evidence step:** Step {}", m.evidence_step);
     let _ = writeln!(s, "- **L/R level mismatch:** `{:+.2} dB` | **Headroom shift:** `{:+.2} dB`", m.lr_level_mismatch_db, m.headroom_shift_db);
+    if m.config.target.asymmetric_sub100_target {
+        let _ = writeln!(
+            s,
+            "- **Sub-{:.0} Hz omnidirectional bass targets:** independent per-channel capability targets (power-sum compensation `<= +{:.1} dB`, stereo targets matched `>= {:.0} Hz`)",
+            m.config.target.omni_bass_max_hz,
+            m.config.target.omni_bass_compensation_max_db,
+            m.config.target.omni_bass_max_hz
+        );
+    }
     let _ = writeln!(s, "- **Overall criteria pass:** {}", if m.criteria.all_passed { "PASS" } else { "REVIEW NEEDED" });
     let _ = writeln!(s);
 

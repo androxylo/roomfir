@@ -90,6 +90,18 @@ pub struct RoomReportCharts {
     pub crossover_phase_gd_svg: String,
 }
 
+/// Snapshot of Left vs Right omnidirectional sub-100 Hz asymmetric target levels at a band center.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Sub100TargetPoint {
+    pub freq_hz: f64,
+    pub left_target_rel_db: f64,
+    pub right_target_rel_db: f64,
+    pub left_omni_comp_db: f64,
+    pub right_omni_comp_db: f64,
+    pub left_corr_db: f64,
+    pub right_corr_db: f64,
+}
+
 /// Complete machine-readable speakers & room acoustic report (exported to `speakers_room_report.json`
 /// and rendered to `speakers_room_report.md` with embedded SVG charts).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +121,9 @@ pub struct RoomReportData {
     pub left_eq_lf_floor_hz: f64,
     #[serde(default)]
     pub right_eq_lf_floor_hz: f64,
+    /// Per-band Left vs Right omnidirectional sub-100 Hz target & compensation summary.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub100_target_profile: Vec<Sub100TargetPoint>,
     pub left_sub100_pair: Option<Sub100ResonancePair>,
     pub right_sub100_pair: Option<Sub100ResonancePair>,
     pub left_sub50_resonance: Option<BassResonance>,
@@ -178,12 +193,46 @@ pub fn generate_room_report(
 
     // 1. Align frequency response curves to 0 dB midband reference (300-2000 Hz) for crisp plotting.
     let target_ref = median_in_band(freqs, &input.inspection.left_target.target_db, 300.0, 2_000.0);
-    let target_rel: Vec<f64> = input
+    let left_target_rel: Vec<f64> = input
         .inspection
         .left_target
         .target_db
         .iter()
         .map(|&v| v - target_ref)
+        .collect();
+    let right_target_rel: Vec<f64> = input
+        .inspection
+        .right_target
+        .target_db
+        .iter()
+        .map(|&v| v - target_ref)
+        .collect();
+    let sub100_target_profile: Vec<Sub100TargetPoint> = [31.5, 40.0, 50.0, 63.0, 80.0, 100.0]
+        .iter()
+        .map(|&f_band| {
+            let idx = grid.nearest_index(f_band);
+            Sub100TargetPoint {
+                freq_hz: f_band,
+                left_target_rel_db: left_target_rel[idx],
+                right_target_rel_db: right_target_rel[idx],
+                left_omni_comp_db: input
+                    .inspection
+                    .left_target
+                    .omni_bass_compensation_db
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(0.0),
+                right_omni_comp_db: input
+                    .inspection
+                    .right_target
+                    .omni_bass_compensation_db
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(0.0),
+                left_corr_db: fir_l_db[idx],
+                right_corr_db: fir_r_db[idx],
+            }
+        })
         .collect();
 
     let (lb_rel, rb_rel, la_rel, ra_rel, delta_l_opt, delta_r_opt) =
@@ -401,7 +450,8 @@ pub fn generate_room_report(
         &rb_rel,
         &la_rel,
         &ra_rel,
-        &target_rel,
+        &left_target_rel,
+        Some(&right_target_rel),
         &xo_markers,
         &mic_sub,
     );
@@ -557,6 +607,7 @@ pub fn generate_room_report(
         right_lf_rolloff_hz: input.inspection.right.bass.lf_rolloff_hz,
         left_eq_lf_floor_hz: input.inspection.left_target.lf_rolloff_hz,
         right_eq_lf_floor_hz: input.inspection.right_target.lf_rolloff_hz,
+        sub100_target_profile,
         left_sub100_pair: input.inspection.left.bass.sub_100_pair,
         right_sub100_pair: input.inspection.right.bass.sub_100_pair,
         left_sub50_resonance: input.inspection.left.bass.sub_50_resonance,
@@ -688,6 +739,34 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
         }
     }
     let _ = writeln!(md);
+
+    if !r.sub100_target_profile.is_empty() {
+        let _ = writeln!(md, "### Asymmetric Sub-100 Hz Omnidirectional Bass Targets\n");
+        let _ = writeln!(
+            md,
+            "Below `100 Hz`, bass radiation is strictly omnidirectional; each speaker uses its own capability-adapted target curve (with smooth power-sum compensation when one speaker extends deeper than the other), while targets `>= 100 Hz` remain matched for stereo imaging.\n"
+        );
+        let _ = writeln!(
+            md,
+            "| Band (Hz) | Left Target (rel mid) | Right Target (rel mid) | L−R Target Δ | Left Omni Comp | Right Omni Comp | Left FIR | Right FIR |"
+        );
+        let _ = writeln!(md, "|---:|---:|---:|---:|---:|---:|---:|---:|");
+        for pt in &r.sub100_target_profile {
+            let _ = writeln!(
+                md,
+                "| {:.1} | {:+.1} dB | {:+.1} dB | {:+.1} dB | {:+.1} dB | {:+.1} dB | {:+.1} dB | {:+.1} dB |",
+                pt.freq_hz,
+                pt.left_target_rel_db,
+                pt.right_target_rel_db,
+                pt.left_target_rel_db - pt.right_target_rel_db,
+                pt.left_omni_comp_db,
+                pt.right_omni_comp_db,
+                pt.left_corr_db,
+                pt.right_corr_db
+            );
+        }
+        let _ = writeln!(md);
+    }
 
     // 2. Final Speakers Response Curves
     let _ = writeln!(md, "## 2. Final Speakers Frequency Response\n");

@@ -22,6 +22,12 @@ treble_tilt_start_hz = 1000.0
 respect_lf_rolloff = true
 open_baffle_3way_eq = true
 open_baffle_lf_floor_hz = 30.0
+# Below 100 Hz bass is strictly omnidirectional: allow L & R independent capability targets
+# (+ smooth power-sum compensation up to +3 dB on the deeper-extending speaker) while keeping
+# stereo targets identical >= 100 Hz.
+asymmetric_sub100_target = true
+omni_bass_max_hz = 100.0
+omni_bass_compensation_max_db = 3.0
 anchor_mode = "prefer_cuts"
 # custom_curve_path = "house_curve.txt"
 

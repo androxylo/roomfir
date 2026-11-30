@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 androxylo
 
+use std::f64::consts::PI;
 use std::path::PathBuf;
 
 use roomfir_core::analysis::decay::{DecayAnalysis, DecayConfig, analyze_decay};
@@ -9,9 +10,13 @@ use roomfir_core::analysis::harmonics::{HarmonicAnalysis, HarmonicConfig, analyz
 use roomfir_core::analysis::resonance::{
     BassAnalysis, BassResonance, ResonanceConfig, analyze_bass,
 };
-use roomfir_core::analysis::{LogFreqGrid, find_direct_arrival};
+use roomfir_core::analysis::{LogFreqGrid, db_to_power, find_direct_arrival, power_to_db};
 use roomfir_core::config::{AdaptiveTargetConfig, PenaltyConfig, RoomfirConfig};
+use roomfir_core::design::{design_stereo_filters, inspect_measurement_set};
 use roomfir_core::io::mdat::load_mdat;
+use roomfir_core::io::{CalibrationState, Channel, FrequencyResponse, Measurement, MeasurementSet};
+use roomfir_core::report::criteria::evaluate_criteria;
+use roomfir_core::report::room_report::{RoomReportInput, generate_room_report};
 use roomfir_core::target::build_adaptive_target;
 use roomfir_core::target::curves::{base_psychoacoustic_curve, parse_rew_target_txt};
 
@@ -194,6 +199,279 @@ fn rew_custom_target_txt_parser_handles_comments_and_sorts() {
     let (freqs, offsets) = parse_rew_target_txt(txt).unwrap();
     assert_eq!(freqs, vec![20.0, 1000.0, 20000.0]);
     assert_eq!(offsets, vec![3.0, 0.0, -1.5]);
+}
+
+fn synthetic_hp2_ir(sr: u32, len: usize, peak_idx: usize, f_hp_hz: f64, gain_db: f64) -> Vec<f64> {
+    let g = 10.0_f64.powf(gain_db / 20.0);
+    let mut x = vec![0.0_f64; len];
+    x[peak_idx] = g;
+    // 2nd-order Butterworth high-pass biquad (Q = 1/sqrt(2)).
+    let w0 = 2.0 * PI * f_hp_hz / f64::from(sr);
+    let cos_w0 = w0.cos();
+    let alpha = w0.sin() / 2.0_f64.sqrt();
+    let a0 = 1.0 + alpha;
+    let b0 = (1.0 + cos_w0) * 0.5 / a0;
+    let b1 = -(1.0 + cos_w0) / a0;
+    let b2 = (1.0 + cos_w0) * 0.5 / a0;
+    let a1 = -2.0 * cos_w0 / a0;
+    let a2 = (1.0 - alpha) / a0;
+    let mut y = vec![0.0_f64; len];
+    let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+    for i in 0..len {
+        let x0 = x[i];
+        let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        y[i] = y0;
+        x2 = x1;
+        x1 = x0;
+        y2 = y1;
+        y1 = y0;
+    }
+    y
+}
+
+fn make_ir_meas(label: &str, ch: Channel, sr: u32, ir: Vec<f64>) -> Measurement {
+    let arr = find_direct_arrival(&ir, None).expect("arrival");
+    Measurement {
+        label: label.to_string(),
+        channel: Some(ch),
+        sample_rate_hz: Some(sr),
+        ir: Some(ir),
+        ir_peak_index: Some(arr.peak_index),
+        ir_start_time_s: 0.0,
+        used_timing_ref: true,
+        timing_offset_s: 0.0,
+        uses_embedded_cal: true,
+        cal_state: CalibrationState::Embedded,
+        applied_cal: None,
+        spl_offset_db: 75.0,
+        output_name: None,
+        input_source_name: None,
+        active_profile_hash: None,
+        mic_angle_deg: Some(90.0),
+        position_label: Some("main".to_string()),
+        position_m: None,
+        fr: None,
+        distortion: None,
+    }
+}
+
+#[test]
+fn asymmetric_sub100_targets_let_capable_speaker_play_40hz_and_compensate_omni_sum_while_matching_above_100hz() {
+    let sr = 48_000_u32;
+    let len = 16_384_usize;
+    let peak = 256_usize;
+    // Left plays deep (24 Hz HP) AND is +5 dB louder in midband; Right rolls off below 65 Hz.
+    let ir_l = synthetic_hp2_ir(sr, len, peak, 24.0, 5.0);
+    let ir_r = synthetic_hp2_ir(sr, len, peak, 65.0, 0.0);
+    let set = MeasurementSet {
+        left: vec![make_ir_meas("L_deep", Channel::Left, sr, ir_l)],
+        right: vec![make_ir_meas("R_small", Channel::Right, sr, ir_r)],
+        unassigned: vec![],
+    };
+
+    let mut cfg = RoomfirConfig::default();
+    cfg.design.taps = 131_072;
+    cfg.target.asymmetric_sub100_target = true;
+    cfg.target.omni_bass_max_hz = 100.0;
+    cfg.target.omni_bass_compensation_max_db = 3.0;
+
+    let design = design_stereo_filters(&set, &cfg).expect("asymmetric sub-100 Hz design");
+    let grid = &design.inspection.grid;
+
+    // 1. Anchored LF rolloff must NOT be inflated by Left's +5 dB louder midband!
+    assert!(
+        design.inspection.left.bass.lf_rolloff_hz < 30.0,
+        "Left deep speaker anchored LF rolloff should be < 30 Hz, got {:.1} Hz",
+        design.inspection.left.bass.lf_rolloff_hz
+    );
+    assert!(
+        design.inspection.right.bass.lf_rolloff_hz > 45.0,
+        "Right small speaker anchored LF rolloff should be > 45 Hz, got {:.1} Hz",
+        design.inspection.right.bass.lf_rolloff_hz
+    );
+
+    // 2. Strictly above 100 Hz: Left and Right targets MUST match for stereo imaging.
+    for &f in &[125.0, 200.0, 500.0, 1_000.0, 5_000.0] {
+        let i = grid.nearest_index(f);
+        let diff = (design.inspection.left_target.target_db[i]
+            - design.inspection.right_target.target_db[i])
+            .abs();
+        assert!(
+            diff < 0.05,
+            "targets must match above 100 Hz at {f} Hz (diff={diff:.3} dB)"
+        );
+        assert_eq!(design.inspection.left_target.omni_bass_compensation_db[i], 0.0);
+        assert_eq!(design.inspection.right_target.omni_bass_compensation_db[i], 0.0);
+    }
+
+    // 3. At 40 Hz (< 100 Hz omnidirectional bass): Left stays >= 100 Hz target (+ omni compensation),
+    //    while Right gracefully rolls off with 0 dB boost!
+    let i40 = grid.nearest_index(40.0);
+    let i100 = grid.nearest_index(100.0);
+    let l_tgt_40 = design.inspection.left_target.target_db[i40];
+    let l_tgt_100 = design.inspection.left_target.target_db[i100];
+    let r_tgt_40 = design.inspection.right_target.target_db[i40];
+    assert!(
+        l_tgt_40 >= l_tgt_100 - 0.1,
+        "Left capable speaker should play 40 Hz at least as loud as 100 Hz (40Hz={l_tgt_40:.2}, 100Hz={l_tgt_100:.2})"
+    );
+    assert!(
+        l_tgt_40 - r_tgt_40 > 5.0,
+        "Left & Right targets at 40 Hz should diverge clearly (L={l_tgt_40:.2}, R={r_tgt_40:.2})"
+    );
+    assert!(
+        design.inspection.left_target.omni_bass_compensation_db[i40] > 1.5,
+        "Left should receive omnidirectional bass-sum compensation at 40 Hz, got {:.2} dB",
+        design.inspection.left_target.omni_bass_compensation_db[i40]
+    );
+    assert_eq!(design.inspection.right_target.omni_bass_compensation_db[i40], 0.0);
+    assert!(
+        design.right_correction.correction_db[i40] <= 0.05,
+        "Right must NOT boost below its rolloff at 40 Hz, got {:+.2} dB",
+        design.right_correction.correction_db[i40]
+    );
+
+    // 4. Combined L+R acoustic power sum at 40 Hz matches 100 Hz within ~1.2 dB!
+    let sum_40 = power_to_db(
+        db_to_power(design.left_correction.predicted_db[i40])
+            + db_to_power(design.right_correction.predicted_db[i40]),
+    );
+    let sum_100 = power_to_db(
+        db_to_power(design.left_correction.predicted_db[i100])
+            + db_to_power(design.right_correction.predicted_db[i100]),
+    );
+    assert!(
+        (sum_40 - sum_100).abs() <= 1.2,
+        "omnidirectional L+R acoustic sum at 40 Hz ({sum_40:.2}) should match 100 Hz ({sum_100:.2})"
+    );
+
+    // 5. All static acceptance criteria C1–C7 must PASS!
+    let crit = evaluate_criteria(&design, &cfg).expect("criteria");
+    assert!(
+        crit.all_passed,
+        "asymmetric sub-100 Hz design must pass all C1-C7 criteria: {:?}",
+        crit.checks
+    );
+
+    // 6. Report & SVG must surface both Left and Right sub-100 Hz targets cleanly!
+    let tmp = std::env::temp_dir().join("roomfir_test_asymmetric_sub100_report");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let rep = generate_room_report(
+        &tmp,
+        &RoomReportInput {
+            title: "Asymmetric Sub-100 Hz Test".to_string(),
+            inspection: &design.inspection,
+            fir_left_8fs: &design.filter_384000.left,
+            fir_right_8fs: &design.filter_384000.right,
+            fir_sample_rate_hz: design.filter_384000.sample_rate_hz,
+            max_boost_cap_db: cfg.design.max_boost_db,
+            session: None,
+            seed_left: Some(&set.left[0]),
+            seed_right: Some(&set.right[0]),
+            verify_report: None,
+            experiment_summary: None,
+            geometry: None,
+            mic_angle_deg: 90.0,
+            cal_source_name: None,
+        },
+    )
+    .expect("generate_room_report");
+    assert!(!rep.sub100_target_profile.is_empty());
+    let svg = std::fs::read_to_string(tmp.join("charts/speakers_response.svg")).expect("read svg");
+    assert!(svg.contains("100 Hz Omni Bass Split"));
+    assert!(svg.contains("Left Target"));
+    assert!(svg.contains("Right Target (&lt;100Hz)") || svg.contains("Right Target (<100Hz)"));
+    let md = std::fs::read_to_string(tmp.join("speakers_room_report.md")).expect("read md");
+    assert!(md.contains("Asymmetric Sub-100 Hz Omnidirectional Bass Targets"));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn asymmetric_sub100_never_lifts_room_resonance_and_symmetric_pair_has_zero_compensation() {
+    let grid = LogFreqGrid::standard_audio();
+    // 1. Symmetric pair -> zero omnidirectional compensation everywhere, identical targets.
+    let make_fr_meas = |label: &str, ch: Channel, spl: Vec<f64>| Measurement {
+        label: label.to_string(),
+        channel: Some(ch),
+        sample_rate_hz: Some(48_000),
+        ir: None,
+        ir_peak_index: None,
+        ir_start_time_s: 0.0,
+        used_timing_ref: false,
+        timing_offset_s: 0.0,
+        uses_embedded_cal: true,
+        cal_state: CalibrationState::Embedded,
+        applied_cal: None,
+        spl_offset_db: 75.0,
+        output_name: None,
+        input_source_name: None,
+        active_profile_hash: None,
+        mic_angle_deg: Some(90.0),
+        position_label: Some("main".to_string()),
+        position_m: None,
+        fr: Some(FrequencyResponse {
+            freqs_hz: grid.freqs_hz.clone(),
+            spl_db: spl,
+            phase_deg: None,
+        }),
+        distortion: None,
+    };
+
+    let sym_spl: Vec<f64> = grid
+        .freqs_hz
+        .iter()
+        .map(|&f| 75.0 - 10.0 * (1.0 + (45.0 / f).powi(4)).log10())
+        .collect();
+    let sym_set = MeasurementSet {
+        left: vec![make_fr_meas("L_sym", Channel::Left, sym_spl.clone())],
+        right: vec![make_fr_meas("R_sym", Channel::Right, sym_spl)],
+        unassigned: vec![],
+    };
+    let cfg = RoomfirConfig::default();
+    let sym_insp = inspect_measurement_set(&sym_set, &cfg).expect("sym inspect");
+    for i in 0..grid.len() {
+        assert_eq!(sym_insp.left_target.omni_bass_compensation_db[i], 0.0);
+        assert_eq!(sym_insp.right_target.omni_bass_compensation_db[i], 0.0);
+        assert!(
+            (sym_insp.left_target.target_db[i] - sym_insp.right_target.target_db[i]).abs() < 1e-9
+        );
+    }
+
+    // 2. Asymmetric pair where capable Left ALSO has a +10 dB boomy room mode at 52 Hz:
+    //    omni compensation MUST be ~0 at 52 Hz (never lifting boom!) while 38-40 Hz stays strong!
+    let l_spl: Vec<f64> = grid
+        .freqs_hz
+        .iter()
+        .map(|&f| {
+            let roll = -10.0 * (1.0 + (22.0 / f).powi(4)).log10();
+            let oct = (f / 52.0).log2();
+            let boom = 10.0 * (-0.5 * (oct / 0.08).powi(2)).exp();
+            75.0 + roll + boom
+        })
+        .collect();
+    let r_spl: Vec<f64> = grid
+        .freqs_hz
+        .iter()
+        .map(|&f| 75.0 - 10.0 * (1.0 + (75.0 / f).powi(4)).log10())
+        .collect();
+    let asym_set = MeasurementSet {
+        left: vec![make_fr_meas("L_boom", Channel::Left, l_spl)],
+        right: vec![make_fr_meas("R_small", Channel::Right, r_spl)],
+        unassigned: vec![],
+    };
+    let asym_insp = inspect_measurement_set(&asym_set, &cfg).expect("asym inspect");
+    let i52 = grid.nearest_index(52.0);
+    let i38 = grid.nearest_index(38.0);
+    assert!(
+        asym_insp.left_target.omni_bass_compensation_db[i52] < 0.2,
+        "omni compensation must NOT lift a detected 52 Hz room resonance (got {:.2} dB)",
+        asym_insp.left_target.omni_bass_compensation_db[i52]
+    );
+    assert!(
+        asym_insp.left_target.omni_bass_compensation_db[i38] > 1.5,
+        "clean 38 Hz below the 52 Hz mode should still receive omni compensation (got {:.2} dB)",
+        asym_insp.left_target.omni_bass_compensation_db[i38]
+    );
 }
 
 #[test]
