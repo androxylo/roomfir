@@ -56,3 +56,15 @@ t4_max_prering_db = -20.0
 t6_lr_level_tol_db = 0.5
 t6_lr_delay_tol_us = 150.0
 t8_max_thd_percent = 5.0
+
+[geometry]
+# Shoebox room: 14'0" W (left-to-right) x 10'0" D (front-to-back) x 7'7" H
+# Origin [0, 0, 0] = front-left-floor corner (front wall = wall behind speakers).
+dims_m = [4.2672, 3.0480, 2.3114]
+# Left speaker center: 4'0" from left wall, 1'0" from front wall (behind speakers), ~3'1" height
+speaker_l_m = [1.2192, 0.3048, 0.9500]
+# Right speaker center: 3'8" center-to-center from Left (7'8" from left wall / 6'4" from right wall), 1'0" from front wall
+speaker_r_m = [2.3368, 0.3048, 0.9500]
+# Confirmed primary listening seat: 6'0" from left wall, 4'1" from front wall, ~3'1" ear height
+listener_m = [1.8288, 1.2446, 0.9500]
+surface_absorption = 0.15
