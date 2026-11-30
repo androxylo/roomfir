@@ -1,11 +1,11 @@
 {
-  "title": "Live Tuned Sub-100 Hz Clean Bass Report (3-Way OB Left / 2-Way Right)",
-  "dac_name": "Speakers (3- Gungnir 2 Unison 384)",
-  "mic_name": "Microphone (UMIK-1) [WASAPI Exclusive]",
+  "title": "Speakers & Room Acoustic Report",
+  "dac_name": "Simulated DAC (loopback)",
+  "mic_name": "Simulated UMIK-1 (loopback)",
   "mic_angle_deg": 90.0,
   "cal_source_name": "7211809_90deg.txt",
   "playback_tier": "tier_b_full_player_pipeline",
-  "active_profile_hash": "fnv1a128:7c474911806105b8960a8183c38e3829",
+  "active_profile_hash": "fnv1a128:95d3580bb0cad427fa5dd60f227af1c0",
   "left_topology": {
     "kind": "three_way",
     "low_mid_crossover_hz": 158.84891527860586,
@@ -18,163 +18,183 @@
     "crossover_hz": 2364.541523232188,
     "excess_gd_ms": 0.17396034960058362
   },
-  "left_lf_rolloff_hz": 37.797384650462526,
-  "right_lf_rolloff_hz": 41.26438512666633,
-  "left_eq_lf_floor_hz": 32.85749876656338,
-  "right_eq_lf_floor_hz": 41.26438512666633,
+  "left_lf_rolloff_hz": 39.56076481442793,
+  "right_lf_rolloff_hz": 41.299255406172634,
+  "left_eq_lf_floor_hz": 30.0,
+  "right_eq_lf_floor_hz": 41.299255406172634,
   "sub100_target_profile": [
     {
       "freq_hz": 31.5,
-      "left_target_rel_db": -7.100017643096628,
-      "right_target_rel_db": -5.454620627178379,
+      "left_target_rel_db": -7.90436306110599,
+      "right_target_rel_db": -4.759110358828892,
       "left_omni_comp_db": 0.0,
       "right_omni_comp_db": 0.0,
-      "left_corr_db": -0.11462233592551248,
-      "right_corr_db": -0.001798723385206623
+      "left_corr_db": -0.11479219634845292,
+      "right_corr_db": -0.0018203665786020139
     },
     {
       "freq_hz": 40.0,
-      "left_target_rel_db": 5.845778882728439,
-      "right_target_rel_db": -4.657038890503301,
-      "left_omni_comp_db": 1.358417380880546,
+      "left_target_rel_db": 7.487260587178817,
+      "right_target_rel_db": -5.941893760879161,
+      "left_omni_comp_db": 2.5664943474374837,
       "right_omni_comp_db": 0.0,
-      "left_corr_db": 3.7290828882458396,
-      "right_corr_db": -0.001216389777592543
+      "left_corr_db": 3.7293024693407264,
+      "right_corr_db": -0.0013523409518581267
     },
     {
       "freq_hz": 50.0,
-      "left_target_rel_db": 2.603732086535338,
-      "right_target_rel_db": 2.3194213419349268,
+      "left_target_rel_db": 3.1591245174774656,
+      "right_target_rel_db": 1.5921866919490597,
       "left_omni_comp_db": 0.0,
       "right_omni_comp_db": 0.0,
-      "left_corr_db": -5.129778623762095,
-      "right_corr_db": -6.604209911253185
+      "left_corr_db": -5.1279072542554935,
+      "right_corr_db": -6.604802673215511
     },
     {
       "freq_hz": 63.0,
-      "left_target_rel_db": 6.816961560522103,
-      "right_target_rel_db": 4.25814573068682,
-      "left_omni_comp_db": 0.8593404542925001,
+      "left_target_rel_db": 5.58291716367723,
+      "right_target_rel_db": 5.024742690486477,
+      "left_omni_comp_db": 0.2928459220476469,
       "right_omni_comp_db": 0.0,
-      "left_corr_db": -0.12563901365372057,
-      "right_corr_db": 0.009776391159733385
+      "left_corr_db": -0.639714546786416,
+      "right_corr_db": 0.014956052258140319
     },
     {
       "freq_hz": 80.0,
-      "left_target_rel_db": 4.53986092337307,
-      "right_target_rel_db": 2.471506144535681,
+      "left_target_rel_db": 4.879870483259488,
+      "right_target_rel_db": 2.3356325280290875,
       "left_omni_comp_db": 0.0,
       "right_omni_comp_db": 0.0,
-      "left_corr_db": -2.9954249258064234,
-      "right_corr_db": -10.539060589488919
+      "left_corr_db": -2.9965078463026145,
+      "right_corr_db": -10.539767520578614
     },
     {
       "freq_hz": 100.0,
-      "left_target_rel_db": 3.094407228924176,
-      "right_target_rel_db": 1.877334312976764,
+      "left_target_rel_db": 3.094266146621756,
+      "right_target_rel_db": 1.8461649108785423,
       "left_omni_comp_db": 0.0,
       "right_omni_comp_db": 0.0,
-      "left_corr_db": -6.950291259451764,
-      "right_corr_db": -4.207003495824179
+      "left_corr_db": -6.949497386716931,
+      "right_corr_db": -4.20752923027483
     }
   ],
   "left_sub100_pair": {
     "low_res": {
-      "freq_hz": 49.67431248293974,
-      "prominence_db": 5.9818739564228665,
-      "decay_excess_db": 3.6411534230132787,
-      "bandwidth_oct": 0.267248574079526,
-      "q_factor": 5.2148044311593065,
-      "severity_01": 0.5618495868541862
+      "freq_hz": 53.780506160239625,
+      "prominence_db": 6.2912151054978125,
+      "decay_excess_db": 6.893923566074388,
+      "bandwidth_oct": 0.23519354533193979,
+      "q_factor": 6.302770018983566,
+      "severity_01": 0.8864018881872265
     },
     "high_res": {
       "freq_hz": 76.05712120310089,
-      "prominence_db": 3.2794319445885236,
+      "prominence_db": 5.251603623583364,
       "decay_excess_db": 0.0,
-      "bandwidth_oct": 0.1075261764555594,
-      "q_factor": 13.425996006953321,
-      "severity_01": 0.15992899307356545
+      "bandwidth_oct": 0.1324307344335355,
+      "q_factor": 10.897667164217616,
+      "severity_01": 0.4064504529479205
     },
-    "valley_hz": 59.93228307506782,
-    "valley_depth_db": 2.3902084491259643
+    "valley_hz": 68.25020282090814,
+    "valley_depth_db": 3.6937282731686665
   },
   "right_sub100_pair": {
     "low_res": {
-      "freq_hz": 48.60989439921913,
-      "prominence_db": 12.099165707328076,
-      "decay_excess_db": 4.467518095845726,
-      "bandwidth_oct": 0.1505786865498206,
-      "q_factor": 9.516831876064957,
+      "freq_hz": 48.96214173218659,
+      "prominence_db": 18.38757073858622,
+      "decay_excess_db": 4.8122629692930055,
+      "bandwidth_oct": 0.15255905989601048,
+      "q_factor": 9.438727250546574,
       "severity_01": 1.0
     },
     "high_res": {
-      "freq_hz": 74.96670536441285,
-      "prominence_db": 11.675162284775094,
+      "freq_hz": 74.42737393217256,
+      "prominence_db": 14.400309651300255,
       "decay_excess_db": 0.0,
-      "bandwidth_oct": 0.13842680670994464,
-      "q_factor": 10.439166819347689,
+      "bandwidth_oct": 0.1405181591107796,
+      "q_factor": 10.29571394188947,
       "severity_01": 1.0
     },
-    "valley_hz": 61.68843301631823,
-    "valley_depth_db": 7.982595098456585
+    "valley_hz": 61.2446291867432,
+    "valley_depth_db": 12.330405474647002
   },
   "left_sub50_resonance": {
-    "freq_hz": 31.2928559681556,
-    "prominence_db": 3.314234722330454,
-    "decay_excess_db": 0.6459013228340815,
-    "bandwidth_oct": 0.03683393951675818,
-    "q_factor": 30.0,
-    "severity_01": 0.16427934029130675
+    "freq_hz": 23.956491999547886,
+    "prominence_db": 11.057268983752593,
+    "decay_excess_db": 0.5830819573457475,
+    "bandwidth_oct": 0.12018109597533641,
+    "q_factor": 12.091397609771132,
+    "severity_01": 1.0
   },
   "right_sub50_resonance": {
-    "freq_hz": 24.130090616010477,
-    "prominence_db": 5.59356514657901,
-    "decay_excess_db": 1.5301634733694307,
-    "bandwidth_oct": 0.13121535399745096,
-    "q_factor": 10.954797555156368,
-    "severity_01": 0.44919564332237627
+    "freq_hz": 23.956491999547886,
+    "prominence_db": 7.51460543069156,
+    "decay_excess_db": 2.032896678288367,
+    "bandwidth_oct": 0.1504662911768983,
+    "q_factor": 9.57529947142842,
+    "severity_01": 0.689325678836445
   },
   "left_resonances": [
     {
-      "freq_hz": 191.6519359963865,
-      "prominence_db": 5.521299568624835,
-      "decay_excess_db": 13.31362003270245,
+      "freq_hz": 23.956491999547886,
+      "prominence_db": 11.057268983752593,
+      "decay_excess_db": 4.973176082712725,
+      "excess_gd_ms": 108.74552002279219,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 12.091397609771132,
+      "methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "excess_group_delay"
+      ],
+      "confidence_01": 1.0,
+      "is_true_room_mode": true,
+      "cause": {
+        "kind": "unknown"
+      },
+      "dampening_applied_db": 0.00273452832288814,
+      "measured_reduction_db": -0.03897444387435911
+    },
+    {
+      "freq_hz": 188.90426025978283,
+      "prominence_db": 6.113547441833977,
+      "decay_excess_db": 13.30535706473461,
       "excess_gd_ms": 0.4754200541409008,
       "harmonic_annoyance_01": 0.0,
-      "q_factor": 11.076251640970401,
+      "q_factor": 10.896387756356901,
       "methods": [
         "magnitude_prominence",
         "csd_slow_decay",
         "theoretical_room_mode"
       ],
-      "confidence_01": 0.9572867326184014,
+      "confidence_01": 0.9839378869128128,
       "is_true_room_mode": true,
       "cause": {
         "kind": "modal",
         "order": [
-          3,
           0,
+          2,
           2
         ],
         "mode_kind": "tangential",
-        "predicted_hz": 191.20246787483475
+        "predicted_hz": 186.23824238167228
       },
-      "dampening_applied_db": -18.65353662956451,
-      "measured_reduction_db": -17.9129611987372
+      "dampening_applied_db": -18.526369382659848,
+      "measured_reduction_db": -17.71488570553847
     },
     {
-      "freq_hz": 145.66509756915775,
-      "prominence_db": 5.123144506120342,
-      "decay_excess_db": 7.257864863872463,
+      "freq_hz": 146.7206469127499,
+      "prominence_db": 5.88058835167077,
+      "decay_excess_db": 8.350776519584151,
       "excess_gd_ms": 0.4867556882870016,
       "harmonic_annoyance_01": 0.0,
-      "q_factor": 13.634847679995678,
+      "q_factor": 13.415995794693353,
       "methods": [
         "magnitude_prominence",
         "csd_slow_decay",
         "theoretical_room_mode"
       ],
-      "confidence_01": 0.8702414626829894,
+      "confidence_01": 0.931649227125551,
       "is_true_room_mode": true,
       "cause": {
         "kind": "modal",
@@ -186,83 +206,69 @@
         "mode_kind": "axial",
         "predicted_hz": 148.39491217443975
       },
-      "dampening_applied_db": -18.463681879734168,
-      "measured_reduction_db": -17.67780185082415
+      "dampening_applied_db": -18.396353676837798,
+      "measured_reduction_db": -17.52399433531431
     },
     {
-      "freq_hz": 49.67431248293974,
-      "prominence_db": 5.9818739564228665,
-      "decay_excess_db": 6.895338909773116,
-      "excess_gd_ms": 1.1765355409577465,
-      "harmonic_annoyance_01": 0.5629586890062726,
-      "q_factor": 5.2148044311593065,
+      "freq_hz": 53.780506160239625,
+      "prominence_db": 6.2912151054978125,
+      "decay_excess_db": 6.893923566074388,
+      "excess_gd_ms": 0.8072682692330162,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 6.302770018983566,
       "methods": [
         "magnitude_prominence",
         "csd_slow_decay",
-        "excess_group_delay",
-        "harmonic_excitation"
+        "theoretical_room_mode"
       ],
-      "confidence_01": 0.8356878835692724,
+      "confidence_01": 0.9257253289954993,
       "is_true_room_mode": true,
       "cause": {
-        "kind": "unknown"
+        "kind": "modal",
+        "order": [
+          0,
+          1,
+          0
+        ],
+        "mode_kind": "axial",
+        "predicted_hz": 56.26640419947507
       },
-      "dampening_applied_db": -5.095587836609581,
-      "measured_reduction_db": -4.991331436934466
+      "dampening_applied_db": -5.311952297360001,
+      "measured_reduction_db": -4.45054077189004
     },
     {
-      "freq_hz": 20.437942973082336,
-      "prominence_db": 2.757579356956178,
-      "decay_excess_db": 9.056954422013327,
-      "excess_gd_ms": 108.74552002279219,
+      "freq_hz": 30.402009102982404,
+      "prominence_db": 6.88747121902415,
+      "decay_excess_db": 3.5582422077205056,
+      "excess_gd_ms": 23.610614153285944,
       "harmonic_annoyance_01": 0.0,
-      "q_factor": 5.546752571051556,
+      "q_factor": 16.04639399611581,
       "methods": [
         "magnitude_prominence",
         "csd_slow_decay",
         "excess_group_delay"
       ],
-      "confidence_01": 0.8005149316133611,
+      "confidence_01": 0.8488922600490993,
       "is_true_room_mode": true,
       "cause": {
         "kind": "unknown"
       },
-      "dampening_applied_db": 0.020981938045311826,
-      "measured_reduction_db": 1.2089071085765113
-    },
-    {
-      "freq_hz": 31.2928559681556,
-      "prominence_db": 3.314234722330454,
-      "decay_excess_db": 3.2018566873843106,
-      "excess_gd_ms": 18.792610180523212,
-      "harmonic_annoyance_01": 0.0,
-      "q_factor": 30.0,
-      "methods": [
-        "magnitude_prominence",
-        "csd_slow_decay",
-        "excess_group_delay"
-      ],
-      "confidence_01": 0.6791869796894782,
-      "is_true_room_mode": true,
-      "cause": {
-        "kind": "unknown"
-      },
-      "dampening_applied_db": -0.16600241681590264,
-      "measured_reduction_db": -0.07809425929882252
+      "dampening_applied_db": -0.34271031839367877,
+      "measured_reduction_db": -0.25038543999848173
     },
     {
       "freq_hz": 76.05712120310089,
-      "prominence_db": 3.2794319445885236,
+      "prominence_db": 5.251603623583364,
       "decay_excess_db": 0.0,
       "excess_gd_ms": 2.1122290335184544,
       "harmonic_annoyance_01": 0.0,
-      "q_factor": 13.425996006953321,
+      "q_factor": 10.897667164217616,
       "methods": [
         "magnitude_prominence",
         "excess_group_delay",
         "theoretical_room_mode"
       ],
-      "confidence_01": 0.6667830262634256,
+      "confidence_01": 0.7555307518181934,
       "is_true_room_mode": true,
       "cause": {
         "kind": "modal",
@@ -274,60 +280,13 @@
         "mode_kind": "axial",
         "predicted_hz": 74.19745608721988
       },
-      "dampening_applied_db": -4.331842718310312,
-      "measured_reduction_db": -3.4464719987133776
-    },
-    {
-      "freq_hz": 95.13656920021896,
-      "prominence_db": 0.0,
-      "decay_excess_db": 6.920385081369794,
-      "excess_gd_ms": 91.14301852708086,
-      "harmonic_annoyance_01": 0.4934763265865172,
-      "q_factor": 6.0,
-      "methods": [
-        "csd_slow_decay",
-        "excess_group_delay",
-        "harmonic_excitation"
-      ],
-      "confidence_01": 0.6230096270342449,
-      "is_true_room_mode": true,
-      "cause": {
-        "kind": "unknown"
-      },
-      "dampening_applied_db": -5.293912636017278,
-      "measured_reduction_db": -5.709277683526608
-    },
-    {
-      "freq_hz": 38.30413122794316,
-      "prominence_db": 0.0,
-      "decay_excess_db": 0.0,
-      "excess_gd_ms": 3.3942229319406927,
-      "harmonic_annoyance_01": 0.9546168445355177,
-      "q_factor": 6.0,
-      "methods": [
-        "excess_group_delay",
-        "harmonic_excitation",
-        "theoretical_room_mode"
-      ],
-      "confidence_01": 0.567283359947776,
-      "is_true_room_mode": true,
-      "cause": {
-        "kind": "modal",
-        "order": [
-          1,
-          0,
-          0
-        ],
-        "mode_kind": "axial",
-        "predicted_hz": 40.19028871391076
-      },
-      "dampening_applied_db": 3.8343426066061395,
-      "measured_reduction_db": 4.032999467345299
+      "dampening_applied_db": -4.333526018201364,
+      "measured_reduction_db": -3.521560840701895
     },
     {
       "freq_hz": 257.6784531118863,
       "prominence_db": 0.0,
-      "decay_excess_db": 8.945531592161945,
+      "decay_excess_db": 8.957932648976765,
       "excess_gd_ms": 0.2640470281037419,
       "harmonic_annoyance_01": 0.0,
       "q_factor": 6.0,
@@ -335,7 +294,7 @@
         "csd_slow_decay",
         "theoretical_room_mode"
       ],
-      "confidence_01": 0.474540053357939,
+      "confidence_01": 0.47485007977830945,
       "is_true_room_mode": true,
       "cause": {
         "kind": "modal",
@@ -347,58 +306,83 @@
         "mode_kind": "tangential",
         "predicted_hz": 253.14955297314233
       },
-      "dampening_applied_db": -15.202376727340427,
-      "measured_reduction_db": -15.80838803325566
+      "dampening_applied_db": -15.203996152831046,
+      "measured_reduction_db": -15.72279657399757
     },
     {
-      "freq_hz": 26.696797083400753,
+      "freq_hz": 95.13656920021896,
       "prominence_db": 0.0,
-      "decay_excess_db": 3.5582422077205056,
-      "excess_gd_ms": 24.976850243411512,
+      "decay_excess_db": 6.919091113702084,
+      "excess_gd_ms": 91.14301852708086,
       "harmonic_annoyance_01": 0.0,
       "q_factor": 6.0,
       "methods": [
         "csd_slow_decay",
         "excess_group_delay"
       ],
-      "confidence_01": 0.38895605519301263,
+      "confidence_01": 0.47297727784255206,
       "is_true_room_mode": true,
       "cause": {
         "kind": "unknown"
       },
-      "dampening_applied_db": -0.01186258923442061,
-      "measured_reduction_db": -3.7832102228625004
+      "dampening_applied_db": -5.293237508507745,
+      "measured_reduction_db": -5.221879367179639
+    },
+    {
+      "freq_hz": 38.30413122794316,
+      "prominence_db": 0.0,
+      "decay_excess_db": 0.0,
+      "excess_gd_ms": 3.3942229319406927,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 6.0,
+      "methods": [
+        "excess_group_delay",
+        "theoretical_room_mode"
+      ],
+      "confidence_01": 0.417283359947776,
+      "is_true_room_mode": true,
+      "cause": {
+        "kind": "modal",
+        "order": [
+          1,
+          0,
+          0
+        ],
+        "mode_kind": "axial",
+        "predicted_hz": 40.19028871391076
+      },
+      "dampening_applied_db": 3.8343725505332222,
+      "measured_reduction_db": 3.5120244512981174
     }
   ],
   "right_resonances": [
     {
-      "freq_hz": 48.60989439921913,
-      "prominence_db": 12.099165707328076,
-      "decay_excess_db": 7.303830087412589,
+      "freq_hz": 48.96214173218659,
+      "prominence_db": 18.38757073858622,
+      "decay_excess_db": 7.303830087412578,
       "excess_gd_ms": 1.8394741895385982,
-      "harmonic_annoyance_01": 0.34907795420872423,
-      "q_factor": 9.516831876064957,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 9.438727250546574,
       "methods": [
         "magnitude_prominence",
         "csd_slow_decay",
-        "excess_group_delay",
-        "harmonic_excitation"
+        "excess_group_delay"
       ],
       "confidence_01": 1.0,
       "is_true_room_mode": true,
       "cause": {
         "kind": "unknown"
       },
-      "dampening_applied_db": -7.165466913127971,
-      "measured_reduction_db": -6.170345602890336
+      "dampening_applied_db": -7.196056969873536,
+      "measured_reduction_db": -6.019445832139191
     },
     {
-      "freq_hz": 145.66509756915775,
-      "prominence_db": 11.0112163640343,
-      "decay_excess_db": 3.5744505678869984,
+      "freq_hz": 146.7206469127499,
+      "prominence_db": 12.68324407535603,
+      "decay_excess_db": 3.5717154368365804,
       "excess_gd_ms": 0.6738372081256806,
       "harmonic_annoyance_01": 0.0,
-      "q_factor": 10.759611402895224,
+      "q_factor": 9.730391696741473,
       "methods": [
         "magnitude_prominence",
         "csd_slow_decay",
@@ -416,16 +400,59 @@
         "mode_kind": "axial",
         "predicted_hz": 148.39491217443975
       },
-      "dampening_applied_db": -20.000062349566967,
-      "measured_reduction_db": -19.40674647316608
+      "dampening_applied_db": -20.00014041875217,
+      "measured_reduction_db": -19.558671527089256
     },
     {
-      "freq_hz": 74.96670536441285,
-      "prominence_db": 11.675162284775094,
+      "freq_hz": 23.956491999547886,
+      "prominence_db": 7.51460543069156,
+      "decay_excess_db": 9.122237518156648,
+      "excess_gd_ms": 3.467591356981842,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 9.57529947142842,
+      "methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "excess_group_delay"
+      ],
+      "confidence_01": 0.9962478582218555,
+      "is_true_room_mode": true,
+      "cause": {
+        "kind": "unknown"
+      },
+      "dampening_applied_db": 0.00021769884688966186,
+      "measured_reduction_db": -0.04700026574234073
+    },
+    {
+      "freq_hz": 89.79696386475099,
+      "prominence_db": 8.431382795140737,
+      "decay_excess_db": 4.925068380590751,
+      "excess_gd_ms": 4.889767813555373,
+      "harmonic_annoyance_01": 0.0,
+      "q_factor": 11.244231767256501,
+      "methods": [
+        "magnitude_prominence",
+        "csd_slow_decay",
+        "excess_group_delay"
+      ],
+      "confidence_01": 0.952538935296102,
+      "is_true_room_mode": true,
+      "cause": {
+        "kind": "sbir",
+        "surface": "right_wall",
+        "distance_m": 1.9303999999999997,
+        "predicted_hz": 88.84169084127643
+      },
+      "dampening_applied_db": -11.011135622661515,
+      "measured_reduction_db": -10.121513307146891
+    },
+    {
+      "freq_hz": 74.42737393217256,
+      "prominence_db": 14.400309651300255,
       "decay_excess_db": 0.0,
       "excess_gd_ms": 1.2811917145089156,
       "harmonic_annoyance_01": 0.0,
-      "q_factor": 10.439166819347689,
+      "q_factor": 10.29571394188947,
       "methods": [
         "magnitude_prominence",
         "excess_group_delay",
@@ -443,33 +470,13 @@
         "mode_kind": "axial",
         "predicted_hz": 74.19745608721988
       },
-      "dampening_applied_db": -14.42695888935432,
-      "measured_reduction_db": -13.05226095278286
-    },
-    {
-      "freq_hz": 24.130090616010477,
-      "prominence_db": 5.59356514657901,
-      "decay_excess_db": 8.6278623050572,
-      "excess_gd_ms": 3.904604272706604,
-      "harmonic_annoyance_01": 0.0,
-      "q_factor": 10.954797555156368,
-      "methods": [
-        "magnitude_prominence",
-        "csd_slow_decay",
-        "excess_group_delay"
-      ],
-      "confidence_01": 0.913829649448983,
-      "is_true_room_mode": true,
-      "cause": {
-        "kind": "unknown"
-      },
-      "dampening_applied_db": 0.00017330235801556513,
-      "measured_reduction_db": -0.7046130573192855
+      "dampening_applied_db": -14.374039166226808,
+      "measured_reduction_db": -12.860799801687666
     },
     {
       "freq_hz": 111.51506107592155,
       "prominence_db": 0.0,
-      "decay_excess_db": 18.610056449183027,
+      "decay_excess_db": 18.604365928700176,
       "excess_gd_ms": 73.14212529958728,
       "harmonic_annoyance_01": 0.0,
       "q_factor": 6.0,
@@ -490,36 +497,13 @@
         "mode_kind": "axial",
         "predicted_hz": 112.53280839895014
       },
-      "dampening_applied_db": 0.002916693600321246,
-      "measured_reduction_db": -3.4446227086660244
-    },
-    {
-      "freq_hz": 89.79696386475099,
-      "prominence_db": 6.789831130424288,
-      "decay_excess_db": 4.92237389354532,
-      "excess_gd_ms": 4.889767813555373,
-      "harmonic_annoyance_01": 0.0,
-      "q_factor": 10.173827370769104,
-      "methods": [
-        "magnitude_prominence",
-        "csd_slow_decay",
-        "excess_group_delay"
-      ],
-      "confidence_01": 0.878601748207726,
-      "is_true_room_mode": true,
-      "cause": {
-        "kind": "sbir",
-        "surface": "right_wall",
-        "distance_m": 1.9303999999999997,
-        "predicted_hz": 88.84169084127643
-      },
-      "dampening_applied_db": -11.010688693689428,
-      "measured_reduction_db": -9.923098737458226
+      "dampening_applied_db": 0.002981560228016098,
+      "measured_reduction_db": -3.482073197542988
     },
     {
       "freq_hz": 194.43957759687885,
       "prominence_db": 0.0,
-      "decay_excess_db": 9.887860574643758,
+      "decay_excess_db": 9.885612331930146,
       "excess_gd_ms": 0.2947793966501935,
       "harmonic_annoyance_01": 0.0,
       "q_factor": 6.0,
@@ -527,7 +511,7 @@
         "csd_slow_decay",
         "theoretical_room_mode"
       ],
-      "confidence_01": 0.5482507417404762,
+      "confidence_01": 0.5481945356726359,
       "is_true_room_mode": true,
       "cause": {
         "kind": "modal",
@@ -539,33 +523,13 @@
         "mode_kind": "axial",
         "predicted_hz": 200.95144356955382
       },
-      "dampening_applied_db": -14.87725928330284,
-      "measured_reduction_db": -14.560827476878984
-    },
-    {
-      "freq_hz": 37.754972507267944,
-      "prominence_db": 0.0,
-      "decay_excess_db": 5.788773817448156,
-      "excess_gd_ms": 2.5576704122278326,
-      "harmonic_annoyance_01": 0.8156304972889277,
-      "q_factor": 6.0,
-      "methods": [
-        "csd_slow_decay",
-        "excess_group_delay",
-        "harmonic_excitation"
-      ],
-      "confidence_01": 0.5406319858947476,
-      "is_true_room_mode": true,
-      "cause": {
-        "kind": "unknown"
-      },
-      "dampening_applied_db": -0.0010030456525300807,
-      "measured_reduction_db": -0.5967616299028862
+      "dampening_applied_db": -14.878681442876186,
+      "measured_reduction_db": -14.462024910126658
     },
     {
       "freq_hz": 297.7094957286938,
       "prominence_db": 0.0,
-      "decay_excess_db": 8.166160312109529,
+      "decay_excess_db": 8.167946905796438,
       "excess_gd_ms": 0.32630524906976216,
       "harmonic_annoyance_01": 0.0,
       "q_factor": 6.0,
@@ -573,7 +537,7 @@
         "csd_slow_decay",
         "theoretical_room_mode"
       ],
-      "confidence_01": 0.5063904546428543,
+      "confidence_01": 0.5064351194850271,
       "is_true_room_mode": true,
       "cause": {
         "kind": "modal",
@@ -585,38 +549,38 @@
         "mode_kind": "axial",
         "predicted_hz": 296.7898243488795
       },
-      "dampening_applied_db": -10.91953750155466,
-      "measured_reduction_db": -11.26888926611727
+      "dampening_applied_db": -10.920355596881773,
+      "measured_reduction_db": -12.328378370947362
     },
     {
-      "freq_hz": 29.966141537533733,
-      "prominence_db": 2.0573645247756858,
-      "decay_excess_db": 0.0,
-      "excess_gd_ms": 5.099952344791244,
+      "freq_hz": 37.754972507267944,
+      "prominence_db": 0.0,
+      "decay_excess_db": 5.788773817448135,
+      "excess_gd_ms": 2.5576704122278326,
       "harmonic_annoyance_01": 0.0,
-      "q_factor": 11.462622076602177,
+      "q_factor": 6.0,
       "methods": [
-        "magnitude_prominence",
+        "csd_slow_decay",
         "excess_group_delay"
       ],
-      "confidence_01": 0.3925814036149059,
+      "confidence_01": 0.39063198589474707,
       "is_true_room_mode": true,
       "cause": {
         "kind": "unknown"
       },
-      "dampening_applied_db": -0.20565496283295276,
-      "measured_reduction_db": -1.0210759583284172
+      "dampening_applied_db": -0.001105417077071142,
+      "measured_reduction_db": 0.11406034072196292
     }
   ],
   "dampened_frequencies": [
     {
       "channel": "Right",
-      "freq_hz": 145.66509756915775,
-      "fir_cut_db": -20.000062349566967,
-      "measured_reduction_db": -19.40674647316608,
-      "raw_prominence_db": 11.0112163640343,
-      "decay_excess_db": 3.5744505678869984,
-      "decay_improvement_db": 2.128453508879499,
+      "freq_hz": 146.7206469127499,
+      "fir_cut_db": -20.00014041875217,
+      "measured_reduction_db": -19.558671527089256,
+      "raw_prominence_db": 12.68324407535603,
+      "decay_excess_db": 3.5717154368365804,
+      "decay_improvement_db": 2.2985422127938335,
       "detection_methods": [
         "magnitude_prominence",
         "csd_slow_decay",
@@ -625,11 +589,11 @@
     },
     {
       "channel": "Left",
-      "freq_hz": 191.6519359963865,
-      "fir_cut_db": -18.65353662956451,
-      "measured_reduction_db": -17.9129611987372,
-      "raw_prominence_db": 5.521299568624835,
-      "decay_excess_db": 13.31362003270245,
+      "freq_hz": 188.90426025978283,
+      "fir_cut_db": -18.526369382659848,
+      "measured_reduction_db": -17.71488570553847,
+      "raw_prominence_db": 6.113547441833977,
+      "decay_excess_db": 13.30535706473461,
       "decay_improvement_db": 0.0,
       "detection_methods": [
         "magnitude_prominence",
@@ -639,12 +603,12 @@
     },
     {
       "channel": "Left",
-      "freq_hz": 145.66509756915775,
-      "fir_cut_db": -18.463681879734168,
-      "measured_reduction_db": -17.67780185082415,
-      "raw_prominence_db": 5.123144506120342,
-      "decay_excess_db": 7.257864863872463,
-      "decay_improvement_db": 1.3267262758154814,
+      "freq_hz": 146.7206469127499,
+      "fir_cut_db": -18.396353676837798,
+      "measured_reduction_db": -17.52399433531431,
+      "raw_prominence_db": 5.88058835167077,
+      "decay_excess_db": 8.350776519584151,
+      "decay_improvement_db": 1.2916180397219534,
       "detection_methods": [
         "magnitude_prominence",
         "csd_slow_decay",
@@ -654,9 +618,9 @@
     {
       "channel": "Right",
       "freq_hz": 226.2741699796999,
-      "fir_cut_db": -15.388995885607143,
-      "measured_reduction_db": -15.07287846270038,
-      "raw_prominence_db": 15.388995885607143,
+      "fir_cut_db": -15.388992809416738,
+      "measured_reduction_db": -15.060689829294198,
+      "raw_prominence_db": 15.388992809416738,
       "decay_excess_db": 0.0,
       "decay_improvement_db": 0.0,
       "detection_methods": [
@@ -666,24 +630,36 @@
     {
       "channel": "Left",
       "freq_hz": 257.6784531118863,
-      "fir_cut_db": -15.202376727340427,
-      "measured_reduction_db": -15.80838803325566,
+      "fir_cut_db": -15.203996152831046,
+      "measured_reduction_db": -15.72279657399757,
       "raw_prominence_db": 0.0,
-      "decay_excess_db": 8.945531592161945,
-      "decay_improvement_db": 0.08091403914532513,
+      "decay_excess_db": 8.957932648976765,
+      "decay_improvement_db": 0.48650325132752137,
       "detection_methods": [
         "csd_slow_decay",
         "theoretical_room_mode"
+      ]
+    },
+    {
+      "channel": "Left",
+      "freq_hz": 126.99208415745798,
+      "fir_cut_db": -14.914597069920013,
+      "measured_reduction_db": -14.561183678485534,
+      "raw_prominence_db": 14.914597069920013,
+      "decay_excess_db": 0.0,
+      "decay_improvement_db": 0.0,
+      "detection_methods": [
+        "fir_peak_cut"
       ]
     },
     {
       "channel": "Right",
       "freq_hz": 194.43957759687885,
-      "fir_cut_db": -14.87725928330284,
-      "measured_reduction_db": -14.560827476878984,
+      "fir_cut_db": -14.878681442876186,
+      "measured_reduction_db": -14.462024910126658,
       "raw_prominence_db": 0.0,
-      "decay_excess_db": 9.887860574643758,
-      "decay_improvement_db": 3.2988806383804903,
+      "decay_excess_db": 9.885612331930146,
+      "decay_improvement_db": -1.9821001995279204,
       "detection_methods": [
         "csd_slow_decay",
         "theoretical_room_mode"
@@ -691,10 +667,10 @@
     },
     {
       "channel": "Right",
-      "freq_hz": 74.96670536441285,
-      "fir_cut_db": -14.42695888935432,
-      "measured_reduction_db": -13.05226095278286,
-      "raw_prominence_db": 11.675162284775094,
+      "freq_hz": 74.42737393217256,
+      "fir_cut_db": -14.374039166226808,
+      "measured_reduction_db": -12.860799801687666,
+      "raw_prominence_db": 14.400309651300255,
       "decay_excess_db": 0.0,
       "decay_improvement_db": 0.0,
       "detection_methods": [
@@ -706,11 +682,11 @@
     {
       "channel": "Left",
       "freq_hz": 334.1676103767805,
-      "fir_cut_db": -13.043879029088421,
-      "measured_reduction_db": -12.675431790439248,
-      "raw_prominence_db": 13.043879029088421,
-      "decay_excess_db": 1.0795666197033142,
-      "decay_improvement_db": -0.28523318558813315,
+      "fir_cut_db": -13.043927535535298,
+      "measured_reduction_db": -12.713647241090207,
+      "raw_prominence_db": 13.043927535535298,
+      "decay_excess_db": 1.0757927445759208,
+      "decay_improvement_db": 0.19874569054260327,
       "detection_methods": [
         "fir_peak_cut"
       ]
@@ -718,11 +694,11 @@
     {
       "channel": "Left",
       "freq_hz": 526.6417530092835,
-      "fir_cut_db": -12.245471344745345,
-      "measured_reduction_db": -11.621468625760542,
-      "raw_prominence_db": 12.245471344745345,
-      "decay_excess_db": 17.277519102705988,
-      "decay_improvement_db": 11.000793657198344,
+      "fir_cut_db": -12.24551028874687,
+      "measured_reduction_db": -11.165493637852897,
+      "raw_prominence_db": 12.24551028874687,
+      "decay_excess_db": 17.257594959046894,
+      "decay_improvement_db": -0.5254698168497391,
       "detection_methods": [
         "fir_peak_cut"
       ]
@@ -730,10 +706,10 @@
     {
       "channel": "Right",
       "freq_hz": 89.79696386475099,
-      "fir_cut_db": -11.010688693689428,
-      "measured_reduction_db": -9.923098737458226,
-      "raw_prominence_db": 6.789831130424288,
-      "decay_excess_db": 4.92237389354532,
+      "fir_cut_db": -11.011135622661515,
+      "measured_reduction_db": -10.121513307146891,
+      "raw_prominence_db": 8.431382795140737,
+      "decay_excess_db": 4.925068380590751,
       "decay_improvement_db": 0.0,
       "detection_methods": [
         "magnitude_prominence",
@@ -744,11 +720,11 @@
     {
       "channel": "Right",
       "freq_hz": 297.7094957286938,
-      "fir_cut_db": -10.91953750155466,
-      "measured_reduction_db": -11.26888926611727,
+      "fir_cut_db": -10.920355596881773,
+      "measured_reduction_db": -12.328378370947362,
       "raw_prominence_db": 0.0,
-      "decay_excess_db": 8.166160312109529,
-      "decay_improvement_db": 2.929897535752737,
+      "decay_excess_db": 8.167946905796438,
+      "decay_improvement_db": 1.667367145281336,
       "detection_methods": [
         "csd_slow_decay",
         "theoretical_room_mode"
@@ -757,9 +733,9 @@
     {
       "channel": "Left",
       "freq_hz": 449.29258071052226,
-      "fir_cut_db": -10.271482303079317,
-      "measured_reduction_db": -9.955960715866212,
-      "raw_prominence_db": 10.271482303079317,
+      "fir_cut_db": -10.271374849058464,
+      "measured_reduction_db": -10.190973400769913,
+      "raw_prominence_db": 10.271374849058464,
       "decay_excess_db": 0.0,
       "decay_improvement_db": 0.0,
       "detection_methods": [
@@ -769,38 +745,37 @@
     {
       "channel": "Left",
       "freq_hz": 718.3757109180209,
-      "fir_cut_db": -7.885405235873944,
-      "measured_reduction_db": -7.149871185542864,
-      "raw_prominence_db": 7.885405235873944,
-      "decay_excess_db": 16.29394852245147,
-      "decay_improvement_db": 13.232381729212062,
+      "fir_cut_db": -7.886368796698995,
+      "measured_reduction_db": -6.9258805170226125,
+      "raw_prominence_db": 7.886368796698995,
+      "decay_excess_db": 16.29496222448848,
+      "decay_improvement_db": 1.154806168754586,
       "detection_methods": [
         "fir_peak_cut"
       ]
     },
     {
       "channel": "Right",
-      "freq_hz": 48.60989439921913,
-      "fir_cut_db": -7.165466913127971,
-      "measured_reduction_db": -6.170345602890336,
-      "raw_prominence_db": 12.099165707328076,
-      "decay_excess_db": 7.303830087412589,
-      "decay_improvement_db": 4.467518095845726,
+      "freq_hz": 48.96214173218659,
+      "fir_cut_db": -7.196056969873536,
+      "measured_reduction_db": -6.019445832139191,
+      "raw_prominence_db": 18.38757073858622,
+      "decay_excess_db": 7.303830087412578,
+      "decay_improvement_db": 2.07950280393214,
       "detection_methods": [
         "magnitude_prominence",
         "csd_slow_decay",
-        "excess_group_delay",
-        "harmonic_excitation"
+        "excess_group_delay"
       ]
     },
     {
       "channel": "Left",
       "freq_hz": 924.9157164653402,
-      "fir_cut_db": -6.7186880140471965,
-      "measured_reduction_db": -6.140555958637449,
-      "raw_prominence_db": 6.7186880140471965,
-      "decay_excess_db": 6.261086540821117,
-      "decay_improvement_db": 6.261086540821117,
+      "fir_cut_db": -6.708955010805652,
+      "measured_reduction_db": -6.322651682114277,
+      "raw_prominence_db": 6.708955010805652,
+      "decay_excess_db": 6.198466383557179,
+      "decay_improvement_db": 0.5020361891038814,
       "detection_methods": [
         "fir_peak_cut"
       ]
@@ -808,52 +783,50 @@
     {
       "channel": "Right",
       "freq_hz": 436.5020930836068,
-      "fir_cut_db": -6.692291417022514,
-      "measured_reduction_db": -6.119617268232744,
-      "raw_prominence_db": 6.692291417022514,
-      "decay_excess_db": 1.7440028567026857,
-      "decay_improvement_db": 1.7440028567026857,
+      "fir_cut_db": -6.6922919315240454,
+      "measured_reduction_db": -6.237580976630753,
+      "raw_prominence_db": 6.6922919315240454,
+      "decay_excess_db": 1.7461572091866184,
+      "decay_improvement_db": -0.41700844547595484,
       "detection_methods": [
         "fir_peak_cut"
       ]
     },
     {
       "channel": "Left",
-      "freq_hz": 95.13656920021896,
-      "fir_cut_db": -5.293912636017278,
-      "measured_reduction_db": -5.709277683526608,
-      "raw_prominence_db": 0.0,
-      "decay_excess_db": 6.920385081369794,
-      "decay_improvement_db": -16.612768604729574,
+      "freq_hz": 53.780506160239625,
+      "fir_cut_db": -5.311952297360001,
+      "measured_reduction_db": -4.45054077189004,
+      "raw_prominence_db": 6.2912151054978125,
+      "decay_excess_db": 6.893923566074388,
+      "decay_improvement_db": 0.4484124911887619,
       "detection_methods": [
+        "magnitude_prominence",
         "csd_slow_decay",
-        "excess_group_delay",
-        "harmonic_excitation"
+        "theoretical_room_mode"
       ]
     },
     {
       "channel": "Left",
-      "freq_hz": 49.67431248293974,
-      "fir_cut_db": -5.095587836609581,
-      "measured_reduction_db": -4.991331436934466,
-      "raw_prominence_db": 5.9818739564228665,
-      "decay_excess_db": 6.895338909773116,
-      "decay_improvement_db": 0.5076680782793979,
+      "freq_hz": 95.13656920021896,
+      "fir_cut_db": -5.293237508507745,
+      "measured_reduction_db": -5.221879367179639,
+      "raw_prominence_db": 0.0,
+      "decay_excess_db": 6.919091113702084,
+      "decay_improvement_db": -1.3976251711840142,
       "detection_methods": [
-        "magnitude_prominence",
         "csd_slow_decay",
-        "excess_group_delay",
-        "harmonic_excitation"
+        "excess_group_delay"
       ]
     },
     {
       "channel": "Right",
       "freq_hz": 515.3569062237758,
-      "fir_cut_db": -4.978101098892299,
-      "measured_reduction_db": -4.603021339518172,
-      "raw_prominence_db": 4.978101098892299,
+      "fir_cut_db": -4.978105562868609,
+      "measured_reduction_db": -4.770966301215765,
+      "raw_prominence_db": 4.978105562868609,
       "decay_excess_db": 0.0,
-      "decay_improvement_db": -15.28590698210579,
+      "decay_improvement_db": 0.0,
       "detection_methods": [
         "fir_peak_cut"
       ]
@@ -861,9 +834,9 @@
     {
       "channel": "Left",
       "freq_hz": 76.05712120310089,
-      "fir_cut_db": -4.331842718310312,
-      "measured_reduction_db": -3.4464719987133776,
-      "raw_prominence_db": 3.2794319445885236,
+      "fir_cut_db": -4.333526018201364,
+      "measured_reduction_db": -3.521560840701895,
+      "raw_prominence_db": 5.251603623583364,
       "decay_excess_db": 0.0,
       "decay_improvement_db": 0.0,
       "detection_methods": [
@@ -874,60 +847,60 @@
     }
   ],
   "distortion_left": {
-    "broadband_thd_percent": 0.031932220888360785,
-    "broadband_h2_percent": 0.03193222088836081,
+    "broadband_thd_percent": 0.00013755121652809656,
+    "broadband_h2_percent": 0.00009999999999999999,
     "broadband_h3_percent": 0.00009999999999999999,
-    "midband_h2_dbc": -43.562030760018374,
-    "midband_h2_percent": 0.6635879054863374,
-    "midband_h3_dbc": -43.286954157594636,
-    "midband_h3_percent": 0.6849396257252651,
-    "peak_h2_hz": 91.70040432046714,
-    "peak_h2_dbc": -29.21965676712982,
-    "peak_h2_percent": 3.459530482866698,
-    "peak_h3_hz": 40.8478863310275,
-    "peak_h3_dbc": -34.68735529188045,
-    "peak_h3_percent": 1.8434537043462877,
-    "worst_thd_hz": 91.70040432046714,
-    "worst_thd_percent": 3.616179121582735
+    "midband_h2_dbc": null,
+    "midband_h2_percent": null,
+    "midband_h3_dbc": null,
+    "midband_h3_percent": null,
+    "peak_h2_hz": 40.8478863310275,
+    "peak_h2_dbc": -77.72993651732095,
+    "peak_h2_percent": 0.012986830554968857,
+    "peak_h3_hz": 5868.825876509902,
+    "peak_h3_dbc": -40.362717995496695,
+    "peak_h3_percent": 0.9591004620740272,
+    "worst_thd_hz": 5868.825876509902,
+    "worst_thd_percent": 0.9591004620740272
   },
   "distortion_right": {
-    "broadband_thd_percent": 0.14212226387914545,
-    "broadband_h2_percent": 0.05090213621126222,
-    "broadband_h3_percent": 0.07368712230192462,
-    "midband_h2_dbc": -42.61948772123074,
-    "midband_h2_percent": 0.7396488969863322,
-    "midband_h3_dbc": -42.42035493920871,
-    "midband_h3_percent": 0.7568019685193119,
+    "broadband_thd_percent": 0.0002026312020015513,
+    "broadband_h2_percent": 0.00009999999999999999,
+    "broadband_h3_percent": 0.0001960558796389244,
+    "midband_h2_dbc": null,
+    "midband_h2_percent": null,
+    "midband_h3_dbc": null,
+    "midband_h3_percent": null,
     "peak_h2_hz": 40.8478863310275,
-    "peak_h2_dbc": -32.06800068495258,
-    "peak_h2_percent": 2.4922979815147817,
-    "peak_h3_hz": 57.767634843613656,
-    "peak_h3_dbc": -33.60261535952557,
-    "peak_h3_percent": 2.0886671293134524,
-    "worst_thd_hz": 40.8478863310275,
-    "worst_thd_percent": 2.883940106389405
+    "peak_h2_dbc": -78.42713836363959,
+    "peak_h2_percent": 0.011985139182241429,
+    "peak_h3_hz": 5868.825876509902,
+    "peak_h3_dbc": -41.731587378013316,
+    "peak_h3_percent": 0.8192578871311567,
+    "worst_thd_hz": 5868.825876509902,
+    "worst_thd_percent": 0.8192578871311567
   },
   "waterfall_left": {
-    "edt_ms": 315.3165305798926,
-    "t20_ms": 292.20607121239203,
+    "edt_ms": 276.4123092088698,
+    "t20_ms": 278.01805081095296,
     "top_raw_decay_ridges_hz": [
-      522.9,
+      526.6,
       169.5,
       257.7,
       95.1,
       53.8
     ],
     "top_corrected_decay_ridges_hz": [
-      95.1,
-      515.4,
-      26.3,
+      522.9,
+      20.4,
+      168.3,
       257.7,
-      167.1
+      95.1
     ]
   },
   "waterfall_right": {
-    "edt_ms": 285.8725372423926,
-    "t20_ms": 300.02896492719304,
+    "edt_ms": 295.56785358666957,
+    "t20_ms": 296.4315330295771,
     "top_raw_decay_ridges_hz": [
       111.5,
       194.4,
@@ -936,70 +909,70 @@
       52.6
     ],
     "top_corrected_decay_ridges_hz": [
-      109.9,
-      515.4,
-      291.3,
-      61.7,
-      35.1
+      111.5,
+      194.4,
+      582.7,
+      62.6,
+      295.6
     ]
   },
-  "lr_balance_1_3_oct_db": 2.856893674598524,
-  "lr_arrival_delay_us": 46.38882828192012,
-  "t3_delta_rms_db": 0.7485429740540619,
-  "t4_prering_db": -24.61857288046688,
-  "max_boost_db": 4.074417052466482,
+  "lr_balance_1_3_oct_db": 2.5098277642836138,
+  "lr_arrival_delay_us": 37.97142688047317,
+  "t3_delta_rms_db": 0.7906708700948833,
+  "t4_prering_db": -26.12258646904524,
+  "max_boost_db": 4.074504623148961,
   "c8_passed": false,
   "c9_passed": false,
   "verification_checks": [
     {
       "id": "T1",
-      "passed": false,
-      "summary": "bypass vs seed REW max err (40-10k Hz) = 5.87 dB (<=2.00 dB)"
+      "passed": true,
+      "summary": "bypass vs seed REW max err (40-10k Hz) = 0.00 dB (<=2.00 dB)"
     },
     {
       "id": "T2/C8",
       "passed": false,
-      "summary": "acoustic active vs target: above 250 Hz = 5.57 dB (<=1.00), below = 5.92 dB (<=2.00), 1/24-oct = 14.87 dB [137 guarded bins]"
+      "summary": "acoustic active vs target: above 250 Hz = 5.32 dB (<=1.00), below = 6.41 dB (<=2.00), 1/24-oct = 11.68 dB [174 guarded bins]"
     },
     {
       "id": "T3",
       "passed": true,
-      "summary": "realized delta (active-bypass) vs predicted FIR RMS = 0.75 dB (<=1.50 dB)"
+      "summary": "realized delta (active-bypass) vs predicted FIR RMS = 0.79 dB (<=1.50 dB)"
     },
     {
       "id": "T4/C5",
       "passed": true,
-      "summary": "acoustic pre-ringing = -24.6 dB (<=-20.0 dB), median excess GD = 0.63 ms"
+      "summary": "acoustic pre-ringing = -26.1 dB (<=-20.0 dB), median excess GD = 0.80 ms (<=6.0 ms)"
     },
     {
       "id": "T5",
       "passed": true,
-      "summary": "ETC reflections (report-only): L=15 (first=1.1ms/-23.6dB), R=7 (first=1.3ms/-22.5dB), T20=292/300 ms"
+      "summary": "ETC reflections (report-only): L=9 (first=1.1ms/-22.5dB), R=12 (first=1.0ms/-17.5dB), T20=278/296 ms"
     },
     {
       "id": "T6/C6",
       "passed": false,
-      "summary": "acoustic L/R 1/3-oct diff = 2.86 dB (<=0.50), arrival delay diff = 46.4 us (<=150.0 us)"
+      "summary": "acoustic L/R 1/3-oct diff = 2.51 dB (<=0.50), arrival delay diff = 38.0 us (<=150.0 us)"
     },
     {
       "id": "T7",
       "passed": true,
-      "summary": "stereo sum vs L+R power sum worst comb dip = 10.12 dB at 3977 Hz [WARN > 6 dB]"
+      "summary": "stereo sum vs L+R power sum worst comb dip = 1.54 dB at 99 Hz"
     },
     {
       "id": "T8",
       "passed": true,
-      "summary": "broadband THD = 0.16% (<=5.00%), H2=0.05%, H3=0.14%, capture_overs=0"
+      "summary": "broadband THD = 0.00% (<=5.00%), H2=0.00%, H3=0.00%, capture_overs=0"
     },
     {
       "id": "T9",
       "passed": true,
-      "summary": "playback gain = -7.10 dB, peak = -14.43 dBFS, playback_overs = 0, capture_overs = 0"
+      "summary": "playback gain = -7.10 dB, peak = -22.61 dBFS, playback_overs = 0, capture_overs = 0"
     },
     {
       "id": "C9",
       "passed": false,
-      "summary": "aggregate closed-loop verification FAIL (active_profile_hash=fnv1a128:7c474911806105b8960a8183c38e3829)"
+      "summary": "aggregate closed-loop verification FAIL (active_profile_hash=fnv1a128:95d3580bb0cad427fa5dd60f227af1c0)"
     }
   ],
   "experiment_summary": null,
@@ -1007,49 +980,106 @@
     "problems": [
       {
         "channel": "Right",
-        "freq_hz": 48.60989439921913,
+        "freq_hz": 48.96214173218659,
         "band_hz": [
-          45.60989439921913,
-          51.60989439921913
+          45.96214173218659,
+          51.96214173218659
         ],
-        "severity_01": 0.8284387231971757,
+        "severity_01": 1.0,
         "cause": {
           "kind": "unknown"
         },
-        "evidence": "measured +12.1 dB peak, CSD decay +7.3 dB, methods=[magnitude_prominence, csd_slow_decay, excess_group_delay, harmonic_excitation]",
+        "evidence": "measured +18.4 dB peak, CSD decay +7.3 dB, methods=[magnitude_prominence, csd_slow_decay, excess_group_delay]",
         "affected_positions": [
           "listening_position"
-        ]
-      },
-      {
-        "channel": "Left",
-        "freq_hz": 191.6519359963865,
-        "band_hz": [
-          183.0004561362018,
-          200.3034158565712
         ],
-        "severity_01": 0.7523203147883135,
-        "cause": {
-          "kind": "modal",
-          "order": [
-            3,
-            0,
-            2
-          ],
-          "mode_kind": "tangential",
-          "predicted_hz": 191.20246787483475
-        },
-        "evidence": "measured +5.5 dB peak, CSD decay +13.3 dB, methods=[magnitude_prominence, csd_slow_decay, theoretical_room_mode]",
-        "affected_positions": [
-          "listening_position"
-        ]
+        "measured": true
       },
       {
         "channel": "Right",
-        "freq_hz": 145.66509756915775,
+        "freq_hz": 154.30514316781657,
         "band_hz": [
-          138.8960288679423,
-          152.4341662703732
+          154.30514316781657,
+          1234.4411453425325
+        ],
+        "severity_01": 0.95,
+        "cause": {
+          "kind": "reflection",
+          "surface": "floor",
+          "delay_ms": 3.2403326923213345
+        },
+        "evidence": "floor early reflection at 3.24 ms (-6.9 dB rel direct; image-source prediction)",
+        "affected_positions": [
+          "listening_position"
+        ],
+        "measured": false
+      },
+      {
+        "channel": "Left",
+        "freq_hz": 158.00005604044313,
+        "band_hz": [
+          158.00005604044313,
+          1264.000448323545
+        ],
+        "severity_01": 0.95,
+        "cause": {
+          "kind": "reflection",
+          "surface": "floor",
+          "delay_ms": 3.1645558396005598
+        },
+        "evidence": "floor early reflection at 3.16 ms (-6.6 dB rel direct; image-source prediction)",
+        "affected_positions": [
+          "listening_position"
+        ],
+        "measured": false
+      },
+      {
+        "channel": "Left",
+        "freq_hz": 188.90426025978283,
+        "band_hz": [
+          180.23605458999208,
+          197.57246592957358
+        ],
+        "severity_01": 0.7791551476782719,
+        "cause": {
+          "kind": "modal",
+          "order": [
+            0,
+            2,
+            2
+          ],
+          "mode_kind": "tangential",
+          "predicted_hz": 186.23824238167228
+        },
+        "evidence": "measured +6.1 dB peak, CSD decay +13.3 dB, methods=[magnitude_prominence, csd_slow_decay, theoretical_room_mode]",
+        "affected_positions": [
+          "listening_position"
+        ],
+        "measured": true
+      },
+      {
+        "channel": "Left",
+        "freq_hz": 23.956491999547886,
+        "band_hz": [
+          20.956491999547886,
+          26.956491999547886
+        ],
+        "severity_01": 0.75,
+        "cause": {
+          "kind": "unknown"
+        },
+        "evidence": "measured +11.1 dB peak, CSD decay +5.0 dB, methods=[magnitude_prominence, csd_slow_decay, excess_group_delay]",
+        "affected_positions": [
+          "listening_position"
+        ],
+        "measured": true
+      },
+      {
+        "channel": "Right",
+        "freq_hz": 146.7206469127499,
+        "band_hz": [
+          139.18134883074754,
+          154.2599449947523
         ],
         "severity_01": 0.75,
         "cause": {
@@ -1062,17 +1092,55 @@
           "mode_kind": "axial",
           "predicted_hz": 148.39491217443975
         },
-        "evidence": "measured +11.0 dB peak, CSD decay +3.6 dB, methods=[magnitude_prominence, csd_slow_decay, theoretical_room_mode]",
+        "evidence": "measured +12.7 dB peak, CSD decay +3.6 dB, methods=[magnitude_prominence, csd_slow_decay, theoretical_room_mode]",
         "affected_positions": [
           "listening_position"
-        ]
+        ],
+        "measured": true
       },
       {
         "channel": "Right",
-        "freq_hz": 74.96670536441285,
+        "freq_hz": 23.956491999547886,
         "band_hz": [
-          71.37605935493096,
-          78.55735137389473
+          20.956491999547886,
+          26.956491999547886
+        ],
+        "severity_01": 0.7471858936663915,
+        "cause": {
+          "kind": "unknown"
+        },
+        "evidence": "measured +7.5 dB peak, CSD decay +9.1 dB, methods=[magnitude_prominence, csd_slow_decay, excess_group_delay]",
+        "affected_positions": [
+          "listening_position"
+        ],
+        "measured": true
+      },
+      {
+        "channel": "Right",
+        "freq_hz": 89.79696386475099,
+        "band_hz": [
+          85.80394034284876,
+          93.78998738665322
+        ],
+        "severity_01": 0.7144042014720765,
+        "cause": {
+          "kind": "sbir",
+          "surface": "right_wall",
+          "distance_m": 1.9303999999999997,
+          "predicted_hz": 88.84169084127643
+        },
+        "evidence": "measured +8.4 dB peak, CSD decay +4.9 dB, methods=[magnitude_prominence, csd_slow_decay, excess_group_delay]",
+        "affected_positions": [
+          "listening_position"
+        ],
+        "measured": true
+      },
+      {
+        "channel": "Right",
+        "freq_hz": 74.42737393217256,
+        "band_hz": [
+          70.81289054849213,
+          78.04185731585298
         ],
         "severity_01": 0.7035335169705632,
         "cause": {
@@ -1085,10 +1153,35 @@
           "mode_kind": "axial",
           "predicted_hz": 74.19745608721988
         },
-        "evidence": "measured +11.7 dB peak, CSD decay +0.0 dB, methods=[magnitude_prominence, excess_group_delay, theoretical_room_mode]",
+        "evidence": "measured +14.4 dB peak, CSD decay +0.0 dB, methods=[magnitude_prominence, excess_group_delay, theoretical_room_mode]",
         "affected_positions": [
           "listening_position"
-        ]
+        ],
+        "measured": true
+      },
+      {
+        "channel": "Left",
+        "freq_hz": 146.7206469127499,
+        "band_hz": [
+          141.25252329531463,
+          152.1887705301852
+        ],
+        "severity_01": 0.6987369203441632,
+        "cause": {
+          "kind": "modal",
+          "order": [
+            0,
+            0,
+            2
+          ],
+          "mode_kind": "axial",
+          "predicted_hz": 148.39491217443975
+        },
+        "evidence": "measured +5.9 dB peak, CSD decay +8.4 dB, methods=[magnitude_prominence, csd_slow_decay, theoretical_room_mode]",
+        "affected_positions": [
+          "listening_position"
+        ],
+        "measured": true
       },
       {
         "channel": "Right",
@@ -1097,7 +1190,7 @@
           102.22213931959476,
           120.80798283224834
         ],
-        "severity_01": 0.6978771168443635,
+        "severity_01": 0.6976637223262566,
         "cause": {
           "kind": "modal",
           "order": [
@@ -1111,65 +1204,51 @@
         "evidence": "measured +0.0 dB peak, CSD decay +18.6 dB, methods=[csd_slow_decay, excess_group_delay, theoretical_room_mode]",
         "affected_positions": [
           "listening_position"
-        ]
-      },
-      {
-        "channel": "Right",
-        "freq_hz": 24.130090616010477,
-        "band_hz": [
-          21.130090616010477,
-          27.130090616010477
         ],
-        "severity_01": 0.6853722370867372,
-        "cause": {
-          "kind": "unknown"
-        },
-        "evidence": "measured +5.6 dB peak, CSD decay +8.6 dB, methods=[magnitude_prominence, csd_slow_decay, excess_group_delay]",
-        "affected_positions": [
-          "listening_position"
-        ]
-      },
-      {
-        "channel": "Right",
-        "freq_hz": 89.79696386475099,
-        "band_hz": [
-          85.38382805104774,
-          94.21009967845424
-        ],
-        "severity_01": 0.6589513111557945,
-        "cause": {
-          "kind": "sbir",
-          "surface": "right_wall",
-          "distance_m": 1.9303999999999997,
-          "predicted_hz": 88.84169084127643
-        },
-        "evidence": "measured +6.8 dB peak, CSD decay +4.9 dB, methods=[magnitude_prominence, csd_slow_decay, excess_group_delay]",
-        "affected_positions": [
-          "listening_position"
-        ]
+        "measured": true
       },
       {
         "channel": "Left",
-        "freq_hz": 145.66509756915775,
+        "freq_hz": 53.780506160239625,
         "band_hz": [
-          140.32345015996557,
-          151.00674497834993
+          49.5140879030086,
+          58.04692441747065
         ],
-        "severity_01": 0.6526810970122421,
+        "severity_01": 0.6942939967466245,
         "cause": {
           "kind": "modal",
           "order": [
             0,
-            0,
-            2
+            1,
+            0
           ],
           "mode_kind": "axial",
-          "predicted_hz": 148.39491217443975
+          "predicted_hz": 56.26640419947507
         },
-        "evidence": "measured +5.1 dB peak, CSD decay +7.3 dB, methods=[magnitude_prominence, csd_slow_decay, theoretical_room_mode]",
+        "evidence": "measured +6.3 dB peak, CSD decay +6.9 dB, methods=[magnitude_prominence, csd_slow_decay, theoretical_room_mode]",
         "affected_positions": [
           "listening_position"
-        ]
+        ],
+        "measured": true
+      },
+      {
+        "channel": "Right",
+        "freq_hz": 80.0,
+        "band_hz": [
+          80.0,
+          640.0
+        ],
+        "severity_01": 0.6613555491627704,
+        "cause": {
+          "kind": "reflection",
+          "surface": "left_wall",
+          "delay_ms": 9.335240364616556
+        },
+        "evidence": "left_wall early reflection at 9.34 ms (-12.7 dB rel direct; image-source prediction)",
+        "affected_positions": [
+          "listening_position"
+        ],
+        "measured": false
       },
       {
         "channel": "Left",
@@ -1187,64 +1266,53 @@
         "evidence": "back_wall early reflection at 10.11 ms (-13.0 dB rel direct; image-source prediction)",
         "affected_positions": [
           "listening_position"
-        ]
+        ],
+        "measured": false
       },
       {
         "channel": "Left",
-        "freq_hz": 49.67431248293974,
+        "freq_hz": 30.402009102982404,
         "band_hz": [
-          44.91149604958247,
-          54.43712891629701
+          27.402009102982404,
+          33.402009102982404
         ],
-        "severity_01": 0.6267659126769543,
+        "severity_01": 0.6366691950368245,
         "cause": {
           "kind": "unknown"
         },
-        "evidence": "measured +6.0 dB peak, CSD decay +6.9 dB, methods=[magnitude_prominence, csd_slow_decay, excess_group_delay, harmonic_excitation]",
+        "evidence": "measured +6.9 dB peak, CSD decay +3.6 dB, methods=[magnitude_prominence, csd_slow_decay, excess_group_delay]",
         "affected_positions": [
           "listening_position"
-        ]
+        ],
+        "measured": true
       },
       {
-        "channel": "Left",
-        "freq_hz": 20.437942973082336,
+        "channel": "Right",
+        "freq_hz": 102.50514091692153,
         "band_hz": [
-          17.437942973082336,
-          23.437942973082336
+          102.50514091692153,
+          820.0411273353723
         ],
-        "severity_01": 0.6003861987100207,
+        "severity_01": 0.6098936013527886,
         "cause": {
-          "kind": "unknown"
+          "kind": "reflection",
+          "surface": "ceiling",
+          "delay_ms": 4.877804132821401
         },
-        "evidence": "measured +2.8 dB peak, CSD decay +9.1 dB, methods=[magnitude_prominence, csd_slow_decay, excess_group_delay]",
+        "evidence": "ceiling early reflection at 4.88 ms (-13.5 dB rel direct; measured ETC match)",
         "affected_positions": [
           "listening_position"
-        ]
-      },
-      {
-        "channel": "Left",
-        "freq_hz": 31.2928559681556,
-        "band_hz": [
-          28.2928559681556,
-          34.2928559681556
         ],
-        "severity_01": 0.5093902347671087,
-        "cause": {
-          "kind": "unknown"
-        },
-        "evidence": "measured +3.3 dB peak, CSD decay +3.2 dB, methods=[magnitude_prominence, csd_slow_decay, excess_group_delay]",
-        "affected_positions": [
-          "listening_position"
-        ]
+        "measured": true
       },
       {
         "channel": "Left",
         "freq_hz": 76.05712120310089,
         "band_hz": [
-          73.05712120310089,
-          79.05712120310089
+          72.56751558122826,
+          79.54672682497352
         ],
-        "severity_01": 0.5000872696975691,
+        "severity_01": 0.5666480638636451,
         "cause": {
           "kind": "modal",
           "order": [
@@ -1255,85 +1323,30 @@
           "mode_kind": "axial",
           "predicted_hz": 74.19745608721988
         },
-        "evidence": "measured +3.3 dB peak, CSD decay +0.0 dB, methods=[magnitude_prominence, excess_group_delay, theoretical_room_mode]",
+        "evidence": "measured +5.3 dB peak, CSD decay +0.0 dB, methods=[magnitude_prominence, excess_group_delay, theoretical_room_mode]",
         "affected_positions": [
           "listening_position"
-        ]
+        ],
+        "measured": true
       },
       {
-        "channel": "Right",
-        "freq_hz": 100.1367350871422,
+        "channel": "Left",
+        "freq_hz": 101.99226164190611,
         "band_hz": [
-          100.1367350871422,
-          801.0938806971376
+          101.99226164190611,
+          815.9380931352489
         ],
-        "severity_01": 0.48402854070459017,
+        "severity_01": 0.5256365233013257,
         "cause": {
           "kind": "reflection",
-          "surface": "ceiling",
-          "delay_ms": 4.993172581120045
+          "surface": "left_wall",
+          "delay_ms": 4.902332705940921
         },
-        "evidence": "ceiling early reflection at 4.99 ms (-15.2 dB rel direct; measured ETC match)",
+        "evidence": "left_wall early reflection at 4.90 ms (-14.6 dB rel direct; measured ETC match)",
         "affected_positions": [
           "listening_position"
-        ]
-      },
-      {
-        "channel": "Left",
-        "freq_hz": 99.21498308705681,
-        "band_hz": [
-          99.21498308705681,
-          793.7198646964545
         ],
-        "severity_01": 0.46831670518017166,
-        "cause": {
-          "kind": "reflection",
-          "surface": "ceiling",
-          "delay_ms": 5.039561409401964
-        },
-        "evidence": "ceiling early reflection at 5.04 ms (-15.4 dB rel direct; measured ETC match)",
-        "affected_positions": [
-          "listening_position"
-        ]
-      },
-      {
-        "channel": "Left",
-        "freq_hz": 95.13656920021896,
-        "band_hz": [
-          87.20852176686738,
-          103.06461663357054
-        ],
-        "severity_01": 0.46725722027568367,
-        "cause": {
-          "kind": "unknown"
-        },
-        "evidence": "measured +0.0 dB peak, CSD decay +6.9 dB, methods=[csd_slow_decay, excess_group_delay, harmonic_excitation]",
-        "affected_positions": [
-          "listening_position"
-        ]
-      },
-      {
-        "channel": "Left",
-        "freq_hz": 38.30413122794316,
-        "band_hz": [
-          35.11212029228123,
-          41.496142163605086
-        ],
-        "severity_01": 0.425462519960832,
-        "cause": {
-          "kind": "modal",
-          "order": [
-            1,
-            0,
-            0
-          ],
-          "mode_kind": "axial",
-          "predicted_hz": 40.19028871391076
-        },
-        "evidence": "measured +0.0 dB peak, CSD decay +0.0 dB, methods=[excess_group_delay, harmonic_excitation, theoretical_room_mode]",
-        "affected_positions": [
-          "listening_position"
-        ]
+        "measured": true
       },
       {
         "channel": "Right",
@@ -1342,7 +1355,7 @@
           178.2362794638056,
           210.6428757299521
         ],
-        "severity_01": 0.41118805630535715,
+        "severity_01": 0.4111459017544769,
         "cause": {
           "kind": "modal",
           "order": [
@@ -1356,42 +1369,8 @@
         "evidence": "measured +0.0 dB peak, CSD decay +9.9 dB, methods=[csd_slow_decay, theoretical_room_mode]",
         "affected_positions": [
           "listening_position"
-        ]
-      },
-      {
-        "channel": "Left",
-        "freq_hz": 62.98663140884384,
-        "band_hz": [
-          55.42823563978258,
-          70.54502717790511
         ],
-        "severity_01": 0.4110731136334804,
-        "cause": {
-          "kind": "sbir",
-          "surface": "ceiling",
-          "distance_m": 1.3614,
-          "predicted_hz": 62.98663140884384
-        },
-        "evidence": "predicted quarter-wave SBIR null from ceiling (d = 1.36 m -> c/4d = 63.0 Hz)",
-        "affected_positions": [
-          "listening_position"
-        ]
-      },
-      {
-        "channel": "Right",
-        "freq_hz": 37.754972507267944,
-        "band_hz": [
-          34.60872479832895,
-          40.90122021620694
-        ],
-        "severity_01": 0.4054739894210607,
-        "cause": {
-          "kind": "unknown"
-        },
-        "evidence": "measured +0.0 dB peak, CSD decay +5.8 dB, methods=[csd_slow_decay, excess_group_delay, harmonic_excitation]",
-        "affected_positions": [
-          "listening_position"
-        ]
+        "measured": true
       },
       {
         "channel": "Right",
@@ -1400,7 +1379,7 @@
           272.900371084636,
           322.5186203727516
         ],
-        "severity_01": 0.3797928409821407,
+        "severity_01": 0.3798263396137703,
         "cause": {
           "kind": "modal",
           "order": [
@@ -1414,7 +1393,27 @@
         "evidence": "measured +0.0 dB peak, CSD decay +8.2 dB, methods=[csd_slow_decay, theoretical_room_mode]",
         "affected_positions": [
           "listening_position"
-        ]
+        ],
+        "measured": true
+      },
+      {
+        "channel": "Left",
+        "freq_hz": 91.49410913465671,
+        "band_hz": [
+          91.49410913465671,
+          731.9528730772537
+        ],
+        "severity_01": 0.3733197462492492,
+        "cause": {
+          "kind": "reflection",
+          "surface": "ceiling",
+          "delay_ms": 5.464832705940921
+        },
+        "evidence": "ceiling early reflection at 5.46 ms (-16.8 dB rel direct; measured ETC match)",
+        "affected_positions": [
+          "listening_position"
+        ],
+        "measured": true
       },
       {
         "channel": "Left",
@@ -1423,7 +1422,7 @@
           236.20524868589578,
           279.1516575378768
         ],
-        "severity_01": 0.35590504001845424,
+        "severity_01": 0.3561375598337321,
         "cause": {
           "kind": "modal",
           "order": [
@@ -1434,42 +1433,107 @@
           "mode_kind": "tangential",
           "predicted_hz": 253.14955297314233
         },
-        "evidence": "measured +0.0 dB peak, CSD decay +8.9 dB, methods=[csd_slow_decay, theoretical_room_mode]",
+        "evidence": "measured +0.0 dB peak, CSD decay +9.0 dB, methods=[csd_slow_decay, theoretical_room_mode]",
         "affected_positions": [
           "listening_position"
-        ]
-      },
-      {
-        "channel": "Right",
-        "freq_hz": 29.966141537533733,
-        "band_hz": [
-          26.966141537533733,
-          32.96614153753373
         ],
-        "severity_01": 0.29443605271117945,
-        "cause": {
-          "kind": "unknown"
-        },
-        "evidence": "measured +2.1 dB peak, CSD decay +0.0 dB, methods=[magnitude_prominence, excess_group_delay]",
-        "affected_positions": [
-          "listening_position"
-        ]
+        "measured": true
       },
       {
         "channel": "Left",
-        "freq_hz": 26.696797083400753,
+        "freq_hz": 95.13656920021896,
         "band_hz": [
-          23.696797083400753,
-          29.696797083400753
+          87.20852176686738,
+          103.06461663357054
         ],
-        "severity_01": 0.29171704139475946,
+        "severity_01": 0.35473295838191404,
         "cause": {
           "kind": "unknown"
         },
-        "evidence": "measured +0.0 dB peak, CSD decay +3.6 dB, methods=[csd_slow_decay, excess_group_delay]",
+        "evidence": "measured +0.0 dB peak, CSD decay +6.9 dB, methods=[csd_slow_decay, excess_group_delay]",
         "affected_positions": [
           "listening_position"
-        ]
+        ],
+        "measured": true
+      },
+      {
+        "channel": "Left",
+        "freq_hz": 80.0,
+        "band_hz": [
+          80.0,
+          640.0
+        ],
+        "severity_01": 0.3288430161331658,
+        "cause": {
+          "kind": "reflection",
+          "surface": "right_wall",
+          "delay_ms": 12.735666039274255
+        },
+        "evidence": "right_wall early reflection at 12.74 ms (-17.4 dB rel direct; measured ETC match)",
+        "affected_positions": [
+          "listening_position"
+        ],
+        "measured": true
+      },
+      {
+        "channel": "Right",
+        "freq_hz": 478.71132466802135,
+        "band_hz": [
+          478.71132466802135,
+          3829.690597344171
+        ],
+        "severity_01": 0.3186892811698578,
+        "cause": {
+          "kind": "reflection",
+          "surface": "front_wall",
+          "delay_ms": 1.0444707994880673
+        },
+        "evidence": "front_wall early reflection at 1.04 ms (-17.5 dB rel direct; measured ETC match)",
+        "affected_positions": [
+          "listening_position"
+        ],
+        "measured": true
+      },
+      {
+        "channel": "Left",
+        "freq_hz": 38.30413122794316,
+        "band_hz": [
+          35.11212029228123,
+          41.496142163605086
+        ],
+        "severity_01": 0.312962519960832,
+        "cause": {
+          "kind": "modal",
+          "order": [
+            1,
+            0,
+            0
+          ],
+          "mode_kind": "axial",
+          "predicted_hz": 40.19028871391076
+        },
+        "evidence": "measured +0.0 dB peak, CSD decay +0.0 dB, methods=[excess_group_delay, theoretical_room_mode]",
+        "affected_positions": [
+          "listening_position"
+        ],
+        "measured": true
+      },
+      {
+        "channel": "Right",
+        "freq_hz": 37.754972507267944,
+        "band_hz": [
+          34.60872479832895,
+          40.90122021620694
+        ],
+        "severity_01": 0.2929739894210603,
+        "cause": {
+          "kind": "unknown"
+        },
+        "evidence": "measured +0.0 dB peak, CSD decay +5.8 dB, methods=[csd_slow_decay, excess_group_delay]",
+        "affected_positions": [
+          "listening_position"
+        ],
+        "measured": true
       }
     ],
     "move_suggestions": [
@@ -1481,30 +1545,30 @@
           0.95
         ],
         "suggested_m": [
-          1.9088,
+          1.9487999999999999,
           1.1046,
           0.8899999999999999
         ],
         "delta_m": [
-          0.08000000000000007,
+          0.11999999999999988,
           -0.1399999999999999,
           -0.06000000000000005
         ],
-        "displacement_m": 0.1720465053408525,
+        "displacement_m": 0.19390719429665304,
         "predicted_effect": [
+          {
+            "problem_label": "Mode (5,0,0)",
+            "freq_hz": 200.95144356955382,
+            "before_score": 0.3513564150633863,
+            "after_score": 0.0,
+            "predicted_delta_db": 2.1081384903803175
+          },
           {
             "problem_label": "Mode (0,2,0)",
             "freq_hz": 112.53280839895014,
             "before_score": 0.26413879512359345,
             "after_score": 0.0,
             "predicted_delta_db": 1.5848327707415608
-          },
-          {
-            "problem_label": "Mode (5,0,0)",
-            "freq_hz": 200.95144356955382,
-            "before_score": 0.3513564150633863,
-            "after_score": 0.12074798488463809,
-            "predicted_delta_db": 1.383650581072489
           },
           {
             "problem_label": "Mode (0,0,1)",
@@ -1521,9 +1585,9 @@
             "predicted_delta_db": 0.9774097172664289
           }
         ],
-        "confidence_01": 0.6994548678230474,
+        "confidence_01": 0.8367883669927263,
         "verified": false,
-        "rationale": "Slight 17 cm move (dx=+8 cm, dy=-14 cm, dz=-6 cm, within 30 cm bound) reduces predicted modal/SBIR coupling cost by 0.36. Predicted only — re-measure to confirm."
+        "rationale": "Slight 19 cm move (dx=+12 cm, dy=-14 cm, dz=-6 cm, within 30 cm bound) reduces predicted modal/SBIR coupling cost by 0.55. Predicted only — re-measure to confirm."
       },
       {
         "which": "speaker_l",
@@ -1533,30 +1597,37 @@
           0.95
         ],
         "suggested_m": [
-          1.0892000000000002,
-          0.32480000000000003,
+          1.1592,
+          0.5248,
           0.8899999999999999
         ],
         "delta_m": [
-          -0.1299999999999999,
-          0.020000000000000018,
+          -0.06000000000000005,
+          0.22000000000000003,
           -0.06000000000000005
         ],
-        "displacement_m": 0.14456832294800953,
+        "displacement_m": 0.23579652245103197,
         "predicted_effect": [
           {
-            "problem_label": "Mode (3,0,2)",
-            "freq_hz": 191.20246787483475,
-            "before_score": 0.5833146728641811,
-            "after_score": 0.30928967677877617,
-            "predicted_delta_db": 1.64414997651243
+            "problem_label": "Mode (0,2,2)",
+            "freq_hz": 186.23824238167228,
+            "before_score": 0.47032560289154024,
+            "after_score": 0.1242079997695893,
+            "predicted_delta_db": 2.0767056187317054
           },
           {
             "problem_label": "SBIR (floor)",
             "freq_hz": 90.26315789473685,
-            "before_score": 1.5085410650253945,
-            "after_score": 1.1492210825063498,
-            "predicted_delta_db": 1.6169399213357014
+            "before_score": 1.0029796007801204,
+            "after_score": 0.6798915963265963,
+            "predicted_delta_db": 1.4538960200408582
+          },
+          {
+            "problem_label": "Mode (0,1,0)",
+            "freq_hz": 56.26640419947507,
+            "before_score": 0.9045084971874736,
+            "after_score": 0.7348571138052848,
+            "predicted_delta_db": 1.0179083002931326
           },
           {
             "problem_label": "Mode (0,0,2)",
@@ -1564,18 +1635,11 @@
             "before_score": 0.71859357810113,
             "after_score": 0.5629659624946334,
             "predicted_delta_db": 0.9337656936389798
-          },
-          {
-            "problem_label": "Mode (0,0,1)",
-            "freq_hz": 74.19745608721988,
-            "before_score": 0.07615050486607573,
-            "after_score": 0.12484471132122058,
-            "predicted_delta_db": -0.2921652387308691
           }
         ],
-        "confidence_01": 0.7381234488541812,
+        "confidence_01": 0.7998695606566321,
         "verified": false,
-        "rationale": "Slight 14 cm move (dx=-13 cm, dy=+2 cm, dz=-6 cm, within 25 cm bound) reduces predicted modal/SBIR coupling cost by 0.41. Predicted only — re-measure to confirm."
+        "rationale": "Slight 24 cm move (dx=-6 cm, dy=+22 cm, dz=-6 cm, within 25 cm bound) reduces predicted modal/SBIR coupling cost by 0.50. Predicted only — re-measure to confirm."
       },
       {
         "which": "speaker_r",
@@ -1625,47 +1689,15 @@
             "predicted_delta_db": -0.2921652387308691
           }
         ],
-        "confidence_01": 0.5354924769694105,
+        "confidence_01": 0.5388091126315918,
         "verified": false,
-        "rationale": "Slight 7 cm move (dx=-3 cm, dy=+2 cm, dz=-6 cm, within 25 cm bound) reduces predicted modal/SBIR coupling cost by 0.12. Predicted only — re-measure to confirm."
+        "rationale": "Slight 7 cm move (dx=-3 cm, dy=+2 cm, dz=-6 cm, within 25 cm bound) reduces predicted modal/SBIR coupling cost by 0.13. Predicted only — re-measure to confirm."
       }
     ],
     "treatment_suggestions": [
       {
-        "problem": "Right 111.5 Hz mode (0,2,0) (+0.0 dB peak, CSD +18.6 dB, Q=6.0)",
-        "freq_hz": 111.51506107592155,
-        "kind": "bass_trap",
-        "surface": "back_wall",
-        "location_m": [
-          2.1336,
-          3.048,
-          0.95
-        ],
-        "location_description": "Rear wall center (2.13 m from left wall, 0.95 m height) modal antinode",
-        "expected_improvement_db": 6.513519757214059,
-        "confidence_01": 0.7565,
-        "verified": false,
-        "rationale": "Thick velocity/pressure bass trap (porous >= 20 cm with air gap or tuned membrane trap near 112 Hz) reduces lingering modal ringing that FIR cuts alone cannot fully eliminate."
-      },
-      {
-        "problem": "Left 191.7 Hz mode (3,0,2) (+5.5 dB peak, CSD +13.3 dB, Q=11.1)",
-        "freq_hz": 191.6519359963865,
-        "kind": "bass_trap",
-        "surface": "left_wall",
-        "location_m": [
-          0.0,
-          1.524,
-          0.95
-        ],
-        "location_description": "Left wall midpoint (1.52 m from front wall, ear height) pressure antinode",
-        "expected_improvement_db": 6.040091903602066,
-        "confidence_01": 0.8136937227256411,
-        "verified": false,
-        "rationale": "Thick velocity/pressure bass trap (porous >= 20 cm with air gap or tuned membrane trap near 192 Hz) reduces lingering modal ringing that FIR cuts alone cannot fully eliminate."
-      },
-      {
-        "problem": "Right 48.6 Hz low-frequency room mode (+12.1 dB peak, CSD +7.3 dB, Q=9.5)",
-        "freq_hz": 48.60989439921913,
+        "problem": "Right 49.0 Hz low-frequency room mode (+18.4 dB peak, CSD +7.3 dB, Q=9.4)",
+        "freq_hz": 48.96214173218659,
         "kind": "bass_trap",
         "surface": "rear_right_corner",
         "location_m": [
@@ -1674,13 +1706,61 @@
           1.1557
         ],
         "location_description": "Rear-right corner bass trap (straddling corner at [4.12, 2.90] m)",
-        "expected_improvement_db": 5.581131957426425,
+        "expected_improvement_db": 7.153233215240958,
         "confidence_01": 0.85,
         "verified": false,
         "rationale": "Thick velocity/pressure bass trap (porous >= 20 cm with air gap or tuned membrane trap near 49 Hz) reduces lingering modal ringing that FIR cuts alone cannot fully eliminate."
       },
       {
-        "problem": "Right ceiling reflection (5.0 ms, -15.2 dB rel direct)",
+        "problem": "Left 188.9 Hz mode (0,2,2) (+6.1 dB peak, CSD +13.3 dB, Q=10.9)",
+        "freq_hz": 188.90426025978283,
+        "kind": "bass_trap",
+        "surface": "back_wall",
+        "location_m": [
+          2.1336,
+          3.048,
+          0.95
+        ],
+        "location_description": "Rear wall center (2.13 m from left wall, 0.95 m height) modal antinode",
+        "expected_improvement_db": 6.185261833115607,
+        "confidence_01": 0.8363472038758909,
+        "verified": false,
+        "rationale": "Thick velocity/pressure bass trap (porous >= 20 cm with air gap or tuned membrane trap near 189 Hz) reduces lingering modal ringing that FIR cuts alone cannot fully eliminate."
+      },
+      {
+        "problem": "Left floor reflection (3.2 ms, -6.6 dB rel direct)",
+        "freq_hz": 158.00005604044313,
+        "kind": "broadband_absorber",
+        "surface": "floor",
+        "location_m": [
+          1.524,
+          0.7746999999999999,
+          0.0
+        ],
+        "location_description": "Floor reflection point (thick rug): 1.52 m from left wall, 0.77 m from front wall",
+        "expected_improvement_db": 9.0,
+        "confidence_01": 0.55,
+        "verified": false,
+        "rationale": "Place a 10 cm porous broadband absorber centered on the floor first-reflection mirror point to suppress comb filtering and tighten imaging."
+      },
+      {
+        "problem": "Right floor reflection (3.2 ms, -6.9 dB rel direct)",
+        "freq_hz": 154.30514316781657,
+        "kind": "broadband_absorber",
+        "surface": "floor",
+        "location_m": [
+          2.0828,
+          0.7746999999999999,
+          0.0
+        ],
+        "location_description": "Floor reflection point (thick rug): 2.08 m from left wall, 0.77 m from front wall",
+        "expected_improvement_db": 9.0,
+        "confidence_01": 0.55,
+        "verified": false,
+        "rationale": "Place a 10 cm porous broadband absorber centered on the floor first-reflection mirror point to suppress comb filtering and tighten imaging."
+      },
+      {
+        "problem": "Right ceiling reflection (4.9 ms, -13.5 dB rel direct)",
         "freq_hz": 150.0,
         "kind": "broadband_absorber",
         "surface": "ceiling",
@@ -1690,26 +1770,42 @@
           2.3114
         ],
         "location_description": "Ceiling cloud first-reflection point: 2.08 m from left wall, 0.77 m from front wall",
-        "expected_improvement_db": 4.827019763425344,
+        "expected_improvement_db": 5.796180730416473,
         "confidence_01": 0.82,
         "verified": false,
         "rationale": "Place a 10 cm porous broadband absorber centered on the ceiling first-reflection mirror point to suppress comb filtering and tighten imaging."
       },
       {
-        "problem": "Left ceiling reflection (5.0 ms, -15.4 dB rel direct)",
+        "problem": "Left left_wall reflection (4.9 ms, -14.6 dB rel direct)",
         "freq_hz": 150.0,
         "kind": "broadband_absorber",
-        "surface": "ceiling",
+        "surface": "left_wall",
         "location_m": [
-          1.524,
-          0.7746999999999999,
-          2.3114
+          0.0,
+          0.68072,
+          0.95
         ],
-        "location_description": "Ceiling cloud first-reflection point: 1.52 m from left wall, 0.77 m from front wall",
-        "expected_improvement_db": 4.706038629887322,
+        "location_description": "Left wall first-reflection mirror point: 0.68 m from front wall, 0.95 m height",
+        "expected_improvement_db": 5.1474012294202085,
         "confidence_01": 0.82,
         "verified": false,
-        "rationale": "Place a 10 cm porous broadband absorber centered on the ceiling first-reflection mirror point to suppress comb filtering and tighten imaging."
+        "rationale": "Place a 10 cm porous broadband absorber centered on the left_wall first-reflection mirror point to suppress comb filtering and tighten imaging."
+      },
+      {
+        "problem": "Left 24.0 Hz low-frequency room mode (+11.1 dB peak, CSD +5.0 dB, Q=12.1)",
+        "freq_hz": 23.956491999547886,
+        "kind": "bass_trap",
+        "surface": "rear_left_corner",
+        "location_m": [
+          0.15,
+          2.898,
+          1.1557
+        ],
+        "location_description": "Rear-left corner bass trap (straddling corner at [0.15, 2.90] m)",
+        "expected_improvement_db": 4.504928874887602,
+        "confidence_01": 0.85,
+        "verified": false,
+        "rationale": "Thick velocity/pressure bass trap (porous >= 20 cm with air gap or tuned membrane trap near 24 Hz) reduces lingering modal ringing that FIR cuts alone cannot fully eliminate."
       },
       {
         "problem": "Left back_wall reflection (10.1 ms, -13.0 dB rel direct)",
@@ -1726,38 +1822,6 @@
         "confidence_01": 0.55,
         "verified": false,
         "rationale": "Place a 10 cm porous diffusor centered on the back_wall first-reflection mirror point to suppress comb filtering and tighten imaging."
-      },
-      {
-        "problem": "Left 49.7 Hz low-frequency room mode (+6.0 dB peak, CSD +6.9 dB, Q=5.2)",
-        "freq_hz": 49.67431248293974,
-        "kind": "bass_trap",
-        "surface": "rear_left_corner",
-        "location_m": [
-          0.15,
-          2.898,
-          1.1557
-        ],
-        "location_description": "Rear-left corner bass trap (straddling corner at [0.15, 2.90] m)",
-        "expected_improvement_db": 3.908837107526307,
-        "confidence_01": 0.7103347010338815,
-        "verified": false,
-        "rationale": "Thick velocity/pressure bass trap (porous >= 20 cm with air gap or tuned membrane trap near 50 Hz) reduces lingering modal ringing that FIR cuts alone cannot fully eliminate."
-      },
-      {
-        "problem": "Right 75.0 Hz mode (0,0,1) (+11.7 dB peak, CSD +0.0 dB, Q=10.4)",
-        "freq_hz": 74.96670536441285,
-        "kind": "bass_trap",
-        "surface": "front_right_corner",
-        "location_m": [
-          4.1171999999999995,
-          0.15,
-          1.1557
-        ],
-        "location_description": "Front-right tri-corner bass trap (floor-to-ceiling straddling corner at [4.12, 0.15] m)",
-        "expected_improvement_db": 2.9187905711937736,
-        "confidence_01": 0.7973379858999717,
-        "verified": false,
-        "rationale": "Thick velocity/pressure bass trap (porous >= 20 cm with air gap or tuned membrane trap near 75 Hz) reduces lingering modal ringing that FIR cuts alone cannot fully eliminate."
       }
     ],
     "disclaimer": "All position-move and acoustic-treatment effects below are physics-based predictions (unverified) from approximate room geometry. Confirm improvements with a follow-up sweep."
@@ -1769,6 +1833,6 @@
     "room_waterfall_svg": "charts/room_waterfall.svg",
     "crossover_phase_gd_svg": "charts/crossover_phase_gd.svg"
   },
-  "markdown_path": "\\\\?\\C:\\Users\\andro\\work\\roomfir\\filters\\room_report\\speakers_room_report.md",
-  "json_path": "\\\\?\\C:\\Users\\andro\\work\\roomfir\\filters\\room_report\\speakers_room_report.json"
+  "markdown_path": "\\\\?\\C:\\Users\\andro\\work\\roomfir\\samples\\room_report\\speakers_room_report.md",
+  "json_path": "\\\\?\\C:\\Users\\andro\\work\\roomfir\\samples\\room_report\\speakers_room_report.json"
 }
