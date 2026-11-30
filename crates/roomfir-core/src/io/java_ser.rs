@@ -195,7 +195,15 @@ impl JavaStream {
     }
 
     /// Extract a numeric `f64` from primitive numbers or boxed `java.lang.{Double,Float,Integer,Long}`.
+    /// Bounded to `MAX_DEPTH` unboxing hops so cyclic crafted object graphs return `None` cleanly (H1).
     pub fn as_f64(&self, val: &JavaValue) -> Option<f64> {
+        self.as_f64_depth(val, 0)
+    }
+
+    fn as_f64_depth(&self, val: &JavaValue, depth: usize) -> Option<f64> {
+        if depth >= MAX_DEPTH {
+            return None;
+        }
         match self.resolve(val)? {
             JavaValue::Double(v) => Some(*v),
             JavaValue::Float(v) => Some(f64::from(*v)),
@@ -214,14 +222,24 @@ impl JavaStream {
                         | "java.lang.Byte"
                 ) =>
             {
-                obj.fields.get("value").and_then(|v| self.as_f64(v))
+                obj.fields
+                    .get("value")
+                    .and_then(|v| self.as_f64_depth(v, depth + 1))
             }
             _ => None,
         }
     }
 
     /// Extract an `i64` from integer primitives or boxed `java.lang.{Integer,Long,Short,Byte}`.
+    /// Bounded to `MAX_DEPTH` unboxing hops so cyclic crafted object graphs return `None` cleanly (H1).
     pub fn as_i64(&self, val: &JavaValue) -> Option<i64> {
+        self.as_i64_depth(val, 0)
+    }
+
+    fn as_i64_depth(&self, val: &JavaValue, depth: usize) -> Option<i64> {
+        if depth >= MAX_DEPTH {
+            return None;
+        }
         match self.resolve(val)? {
             JavaValue::Long(v) => Some(*v),
             JavaValue::Int(v) => Some(i64::from(*v)),
@@ -233,19 +251,30 @@ impl JavaStream {
                     "java.lang.Integer" | "java.lang.Long" | "java.lang.Short" | "java.lang.Byte"
                 ) =>
             {
-                obj.fields.get("value").and_then(|v| self.as_i64(v))
+                obj.fields
+                    .get("value")
+                    .and_then(|v| self.as_i64_depth(v, depth + 1))
             }
             _ => None,
         }
     }
 
     /// Extract a `bool` from a primitive boolean or boxed `java.lang.Boolean`.
+    /// Bounded to `MAX_DEPTH` unboxing hops so cyclic crafted object graphs return `None` cleanly (H1).
     pub fn as_bool(&self, val: &JavaValue) -> Option<bool> {
+        self.as_bool_depth(val, 0)
+    }
+
+    fn as_bool_depth(&self, val: &JavaValue, depth: usize) -> Option<bool> {
+        if depth >= MAX_DEPTH {
+            return None;
+        }
         match self.resolve(val)? {
             JavaValue::Bool(b) => Some(*b),
-            JavaValue::Object(obj) if obj.class_name == "java.lang.Boolean" => {
-                obj.fields.get("value").and_then(|v| self.as_bool(v))
-            }
+            JavaValue::Object(obj) if obj.class_name == "java.lang.Boolean" => obj
+                .fields
+                .get("value")
+                .and_then(|v| self.as_bool_depth(v, depth + 1)),
             _ => None,
         }
     }

@@ -16,6 +16,10 @@ use crate::analysis::db_to_mag;
 use crate::io::{CalibrationState, FrequencyResponse, Measurement, parse_numeric_columns};
 
 /// Parsed microphone calibration curve (frequency in Hz, mic response error in dB, optional phase).
+///
+/// `sensitivity_db` is preserved as informational metadata (UMIK-1 `Sens Factor` / iMM-6 `*1000Hz`
+/// header); `apply_to_ir` and `apply_to_fr_raw` intentionally apply only the relative frequency
+/// response (`gain_db`) so relative SPL anchoring remains invariant across mics.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MicCalibration {
     pub source_name: String,
@@ -290,13 +294,16 @@ pub fn should_apply_external_cal(meas: &Measurement, force: bool) -> bool {
 }
 
 fn interp_sorted_log(freqs: &[f64], vals: &[f64], freq_hz: f64) -> f64 {
-    if freqs.is_empty() || !freq_hz.is_finite() || freq_hz <= 0.0 {
+    let n = freqs.len().min(vals.len());
+    if n == 0 || !freq_hz.is_finite() || freq_hz <= 0.0 {
         return 0.0;
     }
+    let freqs = &freqs[..n];
+    let vals = &vals[..n];
     if freq_hz <= freqs[0] {
         return vals[0];
     }
-    let last = freqs.len() - 1;
+    let last = n - 1;
     if freq_hz >= freqs[last] {
         return vals[last];
     }

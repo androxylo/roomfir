@@ -212,6 +212,13 @@ fn mic_calibration_parses_imm6_and_umik_formats_and_interpolates_log_freq() {
     assert_eq!(cal.gain_db_at(10.0), -2.0);
     assert_eq!(cal.gain_db_at(20_000.0), 2.0);
 
+    // IO-F2: mismatched freqs/vals lengths must never panic in gain_db_at.
+    let mut bad_cal = cal.clone();
+    bad_cal.gain_db.truncate(1);
+    assert!(bad_cal.gain_db_at(500.0).is_finite());
+    bad_cal.gain_db.clear();
+    assert_eq!(bad_cal.gain_db_at(500.0), 0.0);
+
     let mut meas = Measurement {
         label: "L".to_string(),
         channel: Some(Channel::Left),

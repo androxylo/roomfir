@@ -347,6 +347,29 @@ fn review1_l3_l4_modified_utf8_longstring_blockdatalong_classdesc_ref_and_ext_pr
 }
 
 #[test]
+fn review2_h1_cyclic_boxed_numeric_unboxing_returns_none_without_stack_overflow() {
+    // H1: Crafted cyclic java.lang.Double / Integer / Boolean whose `value` field points back to
+    // itself (or a 2-node cycle A.value -> B -> A) must return None instead of overflowing stack!
+    for class_name in ["java.lang.Double", "java.lang.Integer", "java.lang.Boolean"] {
+        let mut w = JavaWriter::new();
+        w.u8(0x73); // TC_OBJECT A (handle 0x007e0002: classdesc=0x7e0000, field_type_str=0x7e0001, A=0x7e0002)
+        w.tc_classdesc(class_name, 0x02, &[(b'L', "value", Some("Ljava/lang/Object;"))]);
+        // B: nested TC_OBJECT referencing the already-registered classdesc handle 0x007e0000!
+        w.u8(0x73); // TC_OBJECT B (handle 0x007e0003)
+        w.u8(0x71);
+        w.u32(0x007e_0000); // TC_REFERENCE to classdesc
+        w.u8(0x71);
+        w.u32(0x007e_0002); // B.value = TC_REFERENCE -> A (forms A -> B -> A cycle!)
+
+        let stream = JavaStream::parse(&w.finish()).expect("cyclic boxed object parses safely");
+        assert_eq!(stream.items.len(), 1);
+        assert_eq!(stream.as_f64(&stream.items[0]), None);
+        assert_eq!(stream.as_i64(&stream.items[0]), None);
+        assert_eq!(stream.as_bool(&stream.items[0]), None);
+    }
+}
+
+#[test]
 #[ignore = "local real-data smoke test against rs225_2.mdat"]
 fn local_rs225_2_mdat_parses_cleanly() {
     let path = r"C:\Users\andro\OneDrive\Documents\CalibratedMicophoneiMM6\Oct26rs225\rs225_2.mdat";
