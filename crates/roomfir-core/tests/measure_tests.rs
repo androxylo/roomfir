@@ -582,3 +582,114 @@ fn ses2_ses3_ses4_ses5_duration_limit_preplayback_clip_guard_and_continuous_alig
         "continuous mode must recover exact +12 sample L/R arrival offset"
     );
 }
+
+#[test]
+fn review2_h2_rejects_low_snr_silence_late_transient_and_truncated_captures() {
+    use ap_capture::CapturedAudio;
+    use roomfir_core::measure::session::AcousticTransceiver;
+
+    let sr = 48_000u32;
+    let sweep = generate_exponential_sweep(SweepConfig {
+        sample_rate_hz: sr,
+        start_hz: 20.0,
+        end_hz: 20_000.0,
+        duration_s: 1.0,
+        level_dbfs: -12.0,
+    })
+    .unwrap();
+
+    // 1. Silence / numeric dust below MIN_DECONV_PEAK_AMP (1e-9) must be rejected.
+    let dust: Vec<f64> = sweep.samples.iter().map(|&x| x * 1e-11).collect();
+    let mut dust_rec = dust;
+    dust_rec.resize(sr as usize * 2, 0.0);
+    assert!(
+        deconvolve_sweep(&dust_rec, &sweep, 0.25).is_err(),
+        "H2: 1e-11 silence/dust recording must be rejected"
+    );
+
+    // 2. Pure broadband noise (muted mic / wrong input, SNR ~ 0 dB < 8 dB) must be rejected.
+    let mut rng = 0x1234_5678_9abc_def0_u64;
+    let mut noise = vec![0.0_f64; (sr as usize) * 2];
+    for s in &mut noise {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let u = ((rng >> 11) as f64) / ((1u64 << 53) as f64);
+        *s = (u * 2.0 - 1.0) * 0.05;
+    }
+    let noise_err = deconvolve_sweep(&noise, &sweep, 0.25).unwrap_err();
+    assert!(
+        noise_err.contains("SNR"),
+        "H2: noise-only recording must fail SNR gate, got: {noise_err}"
+    );
+
+    // 3. Late noise burst in the tail (at t=2.6 s in a 3.0 s capture, past max plausible lag)
+    //    must NOT hijack `lag_samples` from the real sweep starting at lag = 400 samples!
+    let true_lag = 400usize;
+    let mut rec_late = vec![0.0_f64; (sr as usize) * 3];
+    for (i, &x) in sweep.samples.iter().enumerate() {
+        rec_late[true_lag + i] += x * 0.5;
+    }
+    // Inject a huge transient spike late in the tail (t = 2.6 s -> lag = 124800 > 1.25 s).
+    let late_idx = (2.6 * f64::from(sr)) as usize;
+    for k in 0..32 {
+        rec_late[late_idx + k] += 5.0 * if k % 2 == 0 { 1.0 } else { -1.0 };
+    }
+    let dec = deconvolve_sweep(&rec_late, &sweep, 0.25).expect("bounded search finds true sweep");
+    assert!(
+        (dec.lag_samples - true_lag as isize).abs() <= 2,
+        "H2: late tail transient must not hijack direct arrival lag (expected {true_lag}, got {})",
+        dec.lag_samples
+    );
+
+    // 4. Truncated capture (shorter than sweep + tail) must be rejected by run_verification_session.
+    struct TruncatingTransceiver(SimulatedRoomTransceiver);
+    impl AcousticTransceiver for TruncatingTransceiver {
+        fn device_names(&self) -> (String, String) {
+            ("Mock DAC".to_string(), "Mock Mic".to_string())
+        }
+        fn capture_rate_hz(&self) -> u32 { self.0.capture_rate_hz() }
+        fn play_and_capture(
+            &mut self,
+            left_render: &[f64],
+            right_render: &[f64],
+            render_rate_hz: u32,
+            record_duration_s: f64,
+            stop_flag: &AtomicBool,
+        ) -> Result<CapturedAudio, String> {
+            let mut cap = self.0.play_and_capture(
+                left_render,
+                right_render,
+                render_rate_hz,
+                record_duration_s,
+                stop_flag,
+            )?;
+            // Chop off the second half of the capture!
+            cap.samples.truncate(cap.samples.len() / 2);
+            Ok(cap)
+        }
+    }
+
+    let mut room = vec![0.0_f64; 1024];
+    room[0] = 1.0;
+    let mut trunc_tx = TruncatingTransceiver(SimulatedRoomTransceiver::new(sr, room.clone(), room));
+    let mut unity_fir = vec![0.0_f64; 1024];
+    unity_fir[0] = 1.0;
+    let mut scfg = SessionConfig::default();
+    scfg.verify.sweep_duration_s = 1.0;
+    scfg.verify.sweep_level_dbfs = -15.0;
+    scfg.tail_s = 0.5;
+    let stop = AtomicBool::new(false);
+    let trunc_err = run_verification_session(
+        &mut trunc_tx,
+        &unity_fir,
+        &unity_fir,
+        384_000,
+        &DualMicCalibration::default(),
+        &scfg,
+        &stop,
+    )
+    .unwrap_err();
+    assert!(
+        trunc_err.contains("truncated"),
+        "H2: truncated capture must be rejected, got: {trunc_err}"
+    );
+}

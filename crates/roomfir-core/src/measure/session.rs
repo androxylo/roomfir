@@ -91,6 +91,10 @@ pub struct SessionConfig {
     pub tail_s: f64,
     /// Playback rendering tier (Tier A filter isolation vs Tier B full `AudioPipeline`).
     pub playback_tier: PlaybackTier,
+    /// Post-capture clip guard (H2, default `true`): reject any pass whose recorded microphone
+    /// stream clips (`clipped_samples > 0 || peak_abs >= 0.9999`) so overloaded captures never
+    /// feed into filter design or pass verification.
+    pub reject_clipped_capture: bool,
 }
 
 impl Default for SessionConfig {
@@ -106,6 +110,7 @@ impl Default for SessionConfig {
             playback_gain_db: -3.0,
             tail_s: 0.75,
             playback_tier: PlaybackTier::TierAFilterIsolation,
+            reject_clipped_capture: true,
         }
     }
 }
@@ -900,6 +905,19 @@ pub fn run_verification_session<T: AcousticTransceiver>(
                 pass_start_s.len()
             ));
         }
+        // H2: verify continuous recording was not truncated before the last pass + decay tail.
+        let last_pass_dur_s = (rendered[5].0.len() as f64) / f64::from(render_rate_hz);
+        let expected_total_s = pass_start_s[5] + last_pass_dur_s + cfg.tail_s;
+        let min_total_samples = ((expected_total_s - 0.15).max(0.0) * cap_sr_f).round() as usize;
+        if full_cap.samples.len() < min_total_samples {
+            return Err(format!(
+                "continuous capture truncated: got {} samples ({:.2} s), expected >= {} samples ({:.2} s)",
+                full_cap.samples.len(),
+                (full_cap.samples.len() as f64) / cap_sr_f,
+                min_total_samples,
+                (min_total_samples as f64) / cap_sr_f
+            ));
+        }
         // Anchor Pass 0 arrival inside the pre-Pass-1 segment of the continuous recording.
         let p0_end_s = pass_start_s[1] + 0.15;
         let p0_end_idx = ((p0_end_s * cap_sr_f).round() as usize).min(full_cap.samples.len());
@@ -949,15 +967,26 @@ pub fn run_verification_session<T: AcousticTransceiver>(
             per_pass_captures.push((cap_k, Some((slice_start as isize) - expected_start)));
         }
     } else {
-        for (buf_l, buf_r, _, _) in &rendered {
+        for (pass_idx, (buf_l, buf_r, _, _)) in rendered.iter().enumerate() {
             let pass_dur_s = (buf_l.len() as f64) / f64::from(render_rate_hz);
+            let req_dur_s = record_duration_s.max(pass_dur_s + cfg.tail_s);
             let captured = transceiver.play_and_capture(
                 buf_l,
                 buf_r,
                 render_rate_hz,
-                record_duration_s.max(pass_dur_s + cfg.tail_s),
+                req_dur_s,
                 stop_flag,
             )?;
+            // H2: reject truncated captures shorter than the sweep + tail (allowing small driver slack).
+            let min_expected_samples = ((pass_dur_s + cfg.tail_s * 0.5) * 0.95 * cap_sr_f)
+                .round()
+                .max(sweep.samples.len() as f64) as usize;
+            if captured.samples.len() < min_expected_samples {
+                return Err(format!(
+                    "capture pass {pass_idx} truncated: got {} samples, expected >= {min_expected_samples} samples",
+                    captured.samples.len()
+                ));
+            }
             per_pass_captures.push((captured, None));
         }
     }
@@ -974,6 +1003,15 @@ pub fn run_verification_session<T: AcousticTransceiver>(
             ));
         }
         let (excitation, mode) = pass_specs[idx];
+        // H2: symmetric post-capture clip guard rejecting overloaded mic recordings before deconv.
+        if cfg.reject_clipped_capture
+            && (captured.clipped_samples > 0 || captured.peak_abs >= 0.9999)
+        {
+            return Err(format!(
+                "post-capture clip guard tripped on pass {idx} ({:?}/{:?}): peak={:.4} ({} clipped samples); lower sweep_level_dbfs or microphone gain",
+                excitation, mode, captured.peak_abs, captured.clipped_samples
+            ));
+        }
         let scaled_rec: Vec<f64> = captured.samples.iter().map(|&s| s * inv_gain).collect();
         let dec: DeconvolvedSweep = deconvolve_sweep(&scaled_rec, &sweep, cfg.tail_s)?;
         let (effective_lag_samples, effective_lag_ms) = match rel_offset {

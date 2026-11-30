@@ -44,6 +44,12 @@ pub struct DeconvolvedSweep {
     pub harmonic_spectrum: Option<HarmonicDistortion>,
 }
 
+/// Minimum acceptable broadband deconvolution SNR (dB) before rejecting a capture as noise/muted (H2).
+pub const MIN_DECONV_SNR_DB: f64 = 8.0;
+
+/// Minimum deconvolved impulse peak amplitude below which a capture is rejected as silence (H2).
+pub const MIN_DECONV_PEAK_AMP: f64 = 1e-9;
+
 /// Deconvolve a recorded mono microphone capture against the [`ExponentialSweep`] that produced it,
 /// recovering the causal room impulse response (up to `max_ir_s` post-peak), loop latency, and
 /// Farina pre-impulse harmonic distortion (`H2`–`H5`).
@@ -112,20 +118,34 @@ pub fn deconvolve_sweep(
         .map_err(|e| format!("deconv inverse FFT failed: {e}"))?;
     full_ir.truncate(conv_len);
 
-    // Search for direct arrival peak across the valid linear-IR window (near/after n_inv - 1,
-    // allowing up to ±25% of sweep length for unknown loop latency).
+    let fs = f64::from(sweep.config.sample_rate_hz);
+
+    // H2: Search for the direct-arrival peak only across physically plausible arrival latencies:
+    // - Lower bound: up to min(n_inv/8, 250 ms) before zero-lag (keeps H2 pre-impulses out).
+    // - Upper bound: when a tail buffer is present (`n_rec > n_inv`), bound to the latest start
+    //   where a complete sweep still fits (`n_rec - n_inv`), capped at `max(25% of sweep, 1.25 s)`
+    //   so late tail noise bursts or neighbouring transients cannot hijack `lag_samples`.
     let expected_zero_lag = n_inv - 1;
-    let search_lo = expected_zero_lag.saturating_sub(n_inv / 4);
-    let search_hi = conv_len;
+    let max_neg_lag = (n_inv / 8).min((0.25 * fs).round() as usize);
+    let search_lo = expected_zero_lag.saturating_sub(max_neg_lag);
+    let search_hi = if n_rec > n_inv {
+        let max_full_sweep_lag = n_rec - n_inv;
+        let max_plausible_lag = ((0.25 * n_inv as f64).round() as usize)
+            .max((1.25 * fs).round() as usize);
+        (expected_zero_lag + max_full_sweep_lag.min(max_plausible_lag) + 1).min(conv_len)
+    } else {
+        conv_len
+    };
     let rel_peak = argmax_abs(&full_ir[search_lo..search_hi])
         .ok_or_else(|| "deconvolved IR is empty".to_string())?;
     let peak_idx = search_lo + rel_peak;
     let peak_val = full_ir[peak_idx].abs();
-    if peak_val <= 1e-12 {
-        return Err("deconvolved sweep contains only silence (no signal detected)".to_string());
+    if !peak_val.is_finite() || peak_val <= MIN_DECONV_PEAK_AMP {
+        return Err(format!(
+            "deconvolved sweep contains only silence (peak={peak_val:.3e} <= {MIN_DECONV_PEAK_AMP:.1e})"
+        ));
     }
 
-    let fs = f64::from(sweep.config.sample_rate_hz);
     let lag_samples = (peak_idx as isize) - (expected_zero_lag as isize);
     let lag_ms = (lag_samples as f64) / fs * 1_000.0;
 
@@ -281,9 +301,22 @@ pub fn deconvolve_sweep(
     };
     let snr_db = if fund_energy > 0.0 && noise_energy > 1e-24 {
         10.0 * (fund_energy / noise_energy).log10()
-    } else {
+    } else if fund_energy > 1e-12 {
         120.0
+    } else {
+        0.0
     };
+    // H2: Reject muted, wrong-input, or noise-dominated captures before they can poison filter design.
+    if !fund_energy.is_finite() || fund_energy <= 1e-12 {
+        return Err(format!(
+            "deconvolved sweep fundamental energy is below silence floor ({fund_energy:.3e})"
+        ));
+    }
+    if !snr_db.is_finite() || snr_db < MIN_DECONV_SNR_DB {
+        return Err(format!(
+            "deconvolved sweep SNR ({snr_db:.1} dB) is below minimum {MIN_DECONV_SNR_DB:.1} dB floor (muted mic, wrong input device, or excessive room noise)"
+        ));
+    }
 
     let mut harmonic_orders_dbc = Vec::new();
     let mut total_harm_ratio = 0.0_f64;

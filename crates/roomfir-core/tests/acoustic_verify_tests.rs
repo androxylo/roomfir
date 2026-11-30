@@ -239,6 +239,7 @@ fn phase4_matching_room_passes_all_t1_to_t9_and_c8_c9_and_exports_atomically() {
         active_profile_hash: Some(active_hash.clone()),
         tail_s: 0.45,
         playback_tier: PlaybackTier::TierAFilterIsolation,
+        reject_clipped_capture: true,
     };
     let stop = AtomicBool::new(false);
     let session = run_verification_session(
@@ -327,6 +328,7 @@ fn phase4_negative_tests_genuinely_fail_t1_t2_t4_t6_t8_t9_and_c9() {
         active_profile_hash: Some(active_hash.clone()),
         tail_s: 0.45,
         playback_tier: PlaybackTier::TierAFilterIsolation,
+        reject_clipped_capture: true,
     };
     let stop = AtomicBool::new(false);
 
@@ -430,11 +432,12 @@ fn phase4_negative_tests_genuinely_fail_t1_t2_t4_t6_t8_t9_and_c9() {
     );
     assert!(!rep_lr_bad.c9_passed);
 
-    // 5. Negative T8 & T9: high harmonic distortion + capture clipping MUST fail T8, T9, and C9!
+    // 5. Negative T8 & T9: H2 post-capture clip guard rejects clipped capture by default, AND when
+    //    evaluating a clipped session directly (reject_clipped_capture=false), T8, T9, and C9 MUST fail!
     let mut sim_clip = SimulatedRoomTransceiver::new(sr, room_l, room_r);
     sim_clip.h2_coeff = 0.6;
     sim_clip.capture_gain = 15.0;
-    let sess_clip = run_verification_session(
+    let clip_err = run_verification_session(
         &mut sim_clip,
         &f384.left,
         &f384.right,
@@ -442,8 +445,23 @@ fn phase4_negative_tests_genuinely_fail_t1_t2_t4_t6_t8_t9_and_c9() {
         &no_cal,
         &sess_cfg,
         &stop,
+    );
+    assert!(
+        clip_err.is_err() && clip_err.unwrap_err().contains("post-capture clip guard"),
+        "H2: default SessionConfig must reject clipped microphone capture"
+    );
+    let mut allow_clip_cfg = sess_cfg.clone();
+    allow_clip_cfg.reject_clipped_capture = false;
+    let sess_clip = run_verification_session(
+        &mut sim_clip,
+        &f384.left,
+        &f384.right,
+        f384.sample_rate_hz,
+        &no_cal,
+        &allow_clip_cfg,
+        &stop,
     )
-    .expect("clip session");
+    .expect("clip session with post-capture guard disabled");
     let rep_clip = evaluate_acoustic_verification(&sess_clip, &reference, &cfg).expect("eval");
     assert!(!rep_clip.t8_passed, "T8 MUST fail on high THD / capture clipping");
     assert!(!rep_clip.t9_passed, "T9 MUST fail on capture overs");
@@ -507,6 +525,7 @@ fn phase6_tier_a_and_tier_b_full_player_pipeline_agree_and_pass_c8_c9() {
             active_profile_hash: Some(active_hash.clone()),
             tail_s: 0.45,
             playback_tier: PlaybackTier::TierAFilterIsolation,
+            reject_clipped_capture: true,
         },
         &stop,
     )
@@ -533,6 +552,7 @@ fn phase6_tier_a_and_tier_b_full_player_pipeline_agree_and_pass_c8_c9() {
             active_profile_hash: Some(active_hash),
             tail_s: 0.45,
             playback_tier: PlaybackTier::TierBFullPlayerPipeline,
+            reject_clipped_capture: true,
         },
         &stop,
     )

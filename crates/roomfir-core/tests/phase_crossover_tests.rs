@@ -420,6 +420,7 @@ fn recursive_self_improving_experiment_reduces_error_on_perturbed_room() {
         playback_gain_db: -3.0,
         tail_s: 0.25,
         playback_tier: PlaybackTier::TierAFilterIsolation,
+        reject_clipped_capture: true,
     };
     let mut sim = SimulatedRoomTransceiver::new(sr, live_room_l, live_room_r);
     let stop = AtomicBool::new(false);

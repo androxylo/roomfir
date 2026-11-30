@@ -921,6 +921,7 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
         } else {
             PlaybackTier::TierAFilterIsolation
         },
+        reject_clipped_capture: true,
     };
     let stop = AtomicBool::new(false);
 
@@ -1127,8 +1128,26 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
         .play_and_capture_continuous(&passes, render_rate_hz, gap_s, &stop)?
         .ok_or_else(|| "hardware transceiver does not support continuous capture".to_string())?;
     let mic_name = full_cap.device_name.clone();
+    if full_cap.discontinuities > 0 {
+        return Err(format!(
+            "room capture suffered {} discontinuity event(s); measurement rejected",
+            full_cap.discontinuities
+        ));
+    }
 
     let cap_sr_f = f64::from(capture_rate_hz);
+    let pass_dur_s = (sweep_render.len() as f64) / f64::from(render_rate_hz);
+    let min_total_samples =
+        ((pass_start_s[1] + pass_dur_s + tail_s - 0.15).max(0.0) * cap_sr_f).round() as usize;
+    if full_cap.samples.len() < min_total_samples {
+        return Err(format!(
+            "room capture truncated: got {} samples ({:.2} s), expected >= {} samples ({:.2} s)",
+            full_cap.samples.len(),
+            (full_cap.samples.len() as f64) / cap_sr_f,
+            min_total_samples,
+            (min_total_samples as f64) / cap_sr_f
+        ));
+    }
     let inv_gain = 1.0 / gain_lin;
     let p0_end_idx = (((pass_start_s[1] + 0.15) * cap_sr_f).round() as usize)
         .min(full_cap.samples.len());
@@ -1144,7 +1163,6 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
         let expected_start =
             anchor_lag + (((pass_start_s[k] - pass_start_s[0]) * cap_sr_f).round() as isize);
         let pre_margin = (0.20 * cap_sr_f).round() as isize;
-        let pass_dur_s = (sweep_render.len() as f64) / f64::from(render_rate_hz);
         let post_margin = ((pass_dur_s + tail_s + 0.20) * cap_sr_f).round() as isize;
         let s0 = (expected_start - pre_margin)
             .clamp(0, full_cap.samples.len().saturating_sub(1) as isize) as usize;
@@ -1161,6 +1179,13 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
             if a >= 0.9999 {
                 clipped += 1;
             }
+        }
+        // H2: reject overloaded/clipped room captures before saving or feeding filter design.
+        if clipped > 0 || peak_abs >= 0.9999 {
+            return Err(format!(
+                "post-capture clip guard tripped on {} channel: peak={peak_abs:.4} ({clipped} clipped samples); lower sweep level or mic gain",
+                if k == 0 { "Left" } else { "Right" }
+            ));
         }
         let scaled: Vec<f64> = slice.iter().map(|&v| v * inv_gain).collect();
         let dec = deconvolve_sweep(&scaled, &sweep, tail_s)?;
@@ -1457,6 +1482,7 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
         playback_gain_db: args.playback_gain_db,
         tail_s: 0.75,
         playback_tier,
+        reject_clipped_capture: true,
     };
     let stop = AtomicBool::new(false);
 
@@ -1772,6 +1798,7 @@ pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> 
             playback_gain_db: args.playback_gain_db,
             tail_s: 0.75,
             playback_tier,
+            reject_clipped_capture: true,
         };
         let stop = AtomicBool::new(false);
         let session = if args.simulate_seed {
