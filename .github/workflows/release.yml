@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 androxylo
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach assets to (defaults to Cargo.toml version as vX.Y.Z)'
+        required: false
+        default: ''
+
+# Least-privilege split: read-only build/test job with persist-credentials: false separated from
+# the privileged publish-release job; all tag/ref inputs passed via env: (zero interpolation).
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      zip_name: ${{ steps.pkg.outputs.zip_name }}
+    steps:
+      - name: Checkout roomfir
+        uses: actions/checkout@v4
+        with:
+          path: roomfir
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout sibling audiophile_player
+        uses: actions/checkout@v4
+        with:
+          repository: androxylo/audiophile_player
+          path: audiophile_player
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Determine release tag and version
+        id: meta
+        working-directory: roomfir
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          $toml = Get-Content -LiteralPath Cargo.toml -Raw
+          if ($toml -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw "Missing version in Cargo.toml" }
+          $ver = $Matches[1]
+          $tag = if ($env:REF_TYPE -eq "tag") { $env:REF_NAME }
+                 elseif ($env:INPUT_TAG) { $env:INPUT_TAG.Trim() }
+                 else { "v$ver" }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag format '$tag'"
+          }
+          if ($tag -match '^v(\d+\.\d+\.\d+)$' -and $Matches[1] -ne $ver) {
+            throw "Release tag '$tag' does not match Cargo.toml version '$ver'"
+          }
+          $existingRef = & git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $existingRef -and ($existingRef.Trim() -ne $env:HEAD_SHA)) {
+            throw "Refusing to publish '$tag': existing tag points to $($existingRef.Trim()), not HEAD $($env:HEAD_SHA)"
+          }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$ver"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "tag=$tag"
+
+      - name: Run release workspace tests (hardware-free)
+        working-directory: roomfir
+        shell: pwsh
+        run: |
+          cargo test --release --workspace --locked
+
+      - name: Build release binary & package Windows x64 zip
+        id: pkg
+        working-directory: roomfir
+        shell: pwsh
+        env:
+          REL_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          cargo build --release --bin roomfir --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed with $LASTEXITCODE" }
+
+          $ver = $env:REL_VER
+          $zipName = "roomfir-v$ver-win-x64.zip"
+          $stage = "dist\stage\roomfir-v$ver-win-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          Copy-Item -Force "target\release\roomfir.exe" "$stage\roomfir.exe"
+          Copy-Item -Force "roomfir.example.toml" "$stage\roomfir.example.toml"
+          Copy-Item -Force "README.md" "$stage\README.md"
+          if (Test-Path "LICENSE") {
+            Copy-Item -Force "LICENSE" "$stage\LICENSE"
+          }
+
+          $zipPath = "dist\$zipName"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal
+
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$zipPath.sha256" -Value "$hash  $zipName" -Encoding ASCII
+          Set-Content -LiteralPath "dist\SHA256SUMS" -Value "$hash  $zipName" -Encoding ASCII
+          Remove-Item -Recurse -Force "dist\stage"
+
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "zip_name=$zipName"
+
+      - name: Upload packaged release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: roomfir-dist
+          path: roomfir/dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-release:
+    needs: build-and-test
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download packaged release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: roomfir-dist
+          path: dist
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/${{ needs.build-and-test.outputs.zip_name }}
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ needs.build-and-test.outputs.tag }}
+          REL_VER: ${{ needs.build-and-test.outputs.version }}
+          ZIP_NAME: ${{ needs.build-and-test.outputs.zip_name }}
+        run: |
+          $tag = $env:REL_TAG
+          $ver = $env:REL_VER
+          $zipPath = Join-Path "dist" $env:ZIP_NAME
+          $assets = @(
+            $zipPath,
+            ($zipPath + ".sha256"),
+            "dist\SHA256SUMS"
+          )
+
+          $noteLines = @(
+            "## RoomFIR $tag (Windows x64)",
+            '',
+            'Measurement-driven 8fS (`352.8 / 384 kHz`) stereo FIR room-correction generator, closed-loop acoustic self-verifier, recursive optimizer, room-geometry modal/SBIR/treatment advisor, and AI-ready MCP stdio server.',
+            '',
+            '### Highlights',
+            '- **Direct 8fS Minimum-Phase + All-Pass Crossover Phase Synthesis:** paired `352,800 Hz` and `384,000 Hz` `f64`/`f32` stereo FIR WAVs verified bit-for-bit against `audiophile_player` UPOLS engine (`ap-dsp`).',
+            '- **Automatic 3-Way Open-Baffle vs. 2-Way Detection & Dipole EQ:** causal Tukey group-delay detection, dual `< 100 Hz` + sub-50 Hz resonance handling, inter-resonance valley lift, and live Farina H2/H3 distortion guard.',
+            '- **Closed-Loop Acoustic Verification & Reports (`roomfir verify-acoustic`, `roomfir room-report`):** 6-pass Tier A / Tier B (`--through-player`) measurements via WASAPI Exclusive DAC + calibrated UMIK-1 (`0°`/`90°`), generating Markdown + 5 vector SVG charts (response, dampened modes, H2/H3 distortion, CSD waterfall, crossover GD).',
+            '- **Room Geometry, Multi-Position Campaigns & Treatment Advisor (`ap.room_profile/2`):** shoebox modal & SBIR physical models, 5-method resonance attribution, coordinate-weighted spatial averaging, bounded slight-move & mirror-point/bass-trap placement advice, and greedy interactive panel experiments (`plan-measurements`, `panel-experiment-plan`, `panel-experiment-record`).',
+            '- **Built-In MCP Server (`roomfir mcp`):** 13 JSON-RPC 2.0 stdio tools, prompts, and resources for AI-assisted calibration and reporting.',
+            '',
+            '### Release Assets',
+            '| Asset | Contents |',
+            '|---|---|',
+            "| ``$($env:ZIP_NAME)`` | Standalone Windows x64 ``roomfir.exe``, ``roomfir.example.toml``, ``README.md``, and ``LICENSE`` |",
+            "| ``$($env:ZIP_NAME).sha256`` / ``SHA256SUMS`` | SHA-256 checksum (also attested via GitHub Build Provenance) |",
+            '',
+            'Verify provenance with GitHub CLI:',
+            '```powershell',
+            "gh attestation verify $($env:ZIP_NAME) -R androxylo/roomfir",
+            '```'
+          )
+          $notesFile = "dist\RELEASE_NOTES.md"
+          Set-Content -LiteralPath $notesFile -Value ($noteLines -join "`n") -Encoding UTF8
+
+          $repo = $env:GITHUB_REPOSITORY
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag --repo $repo @assets --clobber
+            gh release edit $tag --repo $repo --title "RoomFIR $tag" --notes-file $notesFile
+          } else {
+            gh release create $tag --repo $repo --target $env:GITHUB_SHA @assets --title "RoomFIR $tag" --notes-file $notesFile
+          }
