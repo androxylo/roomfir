@@ -13,14 +13,16 @@ use roomfir_core::config::TargetAnchorMode;
 use roomfir_core::measure::plan::MeasurementPlanGoal;
 
 use crate::commands::{
-    CaptureArgs, DesignArgs, GeometryOverride, OptimizeArgs, PanelExperimentPlanArgs,
-    PanelExperimentRecordArgs, PlanMeasurementsArgs, RoomReportArgs, VerifyAcousticArgs,
-    format_capture_human, format_design_human, format_devices_human, format_inspect_human,
-    format_optimize_human, format_panel_experiment_human, format_plan_measurements_human,
-    format_room_report_human, format_verify_acoustic_human, format_verify_human, parse_vec3_csv,
-    run_agent_guide, run_capture, run_config_init, run_design, run_devices, run_inspect,
-    run_optimize, run_panel_experiment_plan, run_panel_experiment_record, run_plan_measurements,
-    run_room_report, run_verify, run_verify_acoustic,
+    CaptureArgs, DEFAULT_CAPTURE_DURATION_S, DEFAULT_CAPTURE_END_HZ, DEFAULT_CAPTURE_LEVEL_DBFS,
+    DEFAULT_CAPTURE_PLAYBACK_GAIN_DB, DEFAULT_CAPTURE_START_HZ, DesignArgs, GeometryOverride,
+    OptimizeArgs, PanelExperimentPlanArgs, PanelExperimentRecordArgs, PlanMeasurementsArgs,
+    RoomReportArgs, VerifyAcousticArgs, format_capture_human, format_design_human,
+    format_devices_human, format_inspect_human, format_optimize_human,
+    format_panel_experiment_human, format_plan_measurements_human, format_room_report_human,
+    format_verify_acoustic_human, format_verify_human, parse_vec3_csv, run_agent_guide,
+    run_capture, run_config_init, run_design, run_devices, run_inspect, run_optimize,
+    run_panel_experiment_plan, run_panel_experiment_record, run_plan_measurements, run_room_report,
+    run_verify, run_verify_acoustic,
 };
 
 /// Shared CLI shoebox room-geometry override flags (precedence: CLI overrides TOML `[geometry]`).
@@ -105,7 +107,7 @@ audiophile_player's WASAPI Exclusive (ap-output-win), UMIK capture (ap-capture),
   2. Run `roomfir devices --json` to enumerate WASAPI DACs, UMIK mics & player config.\n  \
   3. Run `roomfir room-report --profile filters --mic-angle 90 --through-player --confirm-playback` \
 to generate a complete Markdown report with 5 SVG plots (response, dampened modes, H2/H3 distortion, CSD waterfall, crossover GD).\n  \
-  4. Run `roomfir mcp` to expose all 10 tools + MCP prompts & resources to any AI assistant."
+  4. Run `roomfir mcp` to expose all 13 tools + MCP prompts & resources to any AI assistant."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -149,6 +151,8 @@ enum Commands {
         /// Mark mono WAV inputs as having a shared acoustic/loopback timing reference.
         #[arg(long)]
         timing_ref: bool,
+        #[command(flatten)]
+        geometry: CliGeometryArgs,
         /// Emit machine-readable JSON to stdout.
         #[arg(long)]
         json: bool,
@@ -249,20 +253,20 @@ enum Commands {
         position: Option<String>,
         #[command(flatten)]
         geometry: CliGeometryArgs,
-        /// Sweep start frequency in Hz (default 40.0).
-        #[arg(long, default_value_t = 40.0)]
+        /// Sweep start frequency in Hz (default 20.0, shared with MCP capture_room).
+        #[arg(long, default_value_t = DEFAULT_CAPTURE_START_HZ)]
         start_hz: f64,
         /// Sweep stop frequency in Hz (default 20000.0).
-        #[arg(long, default_value_t = 20_000.0)]
+        #[arg(long, default_value_t = DEFAULT_CAPTURE_END_HZ)]
         end_hz: f64,
         /// Sweep playback level in dBFS (default -10.0, capped by verify.max_sweep_level_dbfs).
-        #[arg(long, allow_hyphen_values = true, default_value_t = -10.0)]
+        #[arg(long, allow_hyphen_values = true, default_value_t = DEFAULT_CAPTURE_LEVEL_DBFS)]
         level_dbfs: f64,
-        /// Sweep duration in seconds (default 3.0).
-        #[arg(long, default_value_t = 3.0)]
+        /// Sweep duration in seconds (default 3.5, shared with MCP capture_room).
+        #[arg(long, default_value_t = DEFAULT_CAPTURE_DURATION_S)]
         duration: f64,
         /// Headroom gain in dB <= 0.0 (default -3.0).
-        #[arg(long, allow_hyphen_values = true, default_value_t = -3.0)]
+        #[arg(long, allow_hyphen_values = true, default_value_t = DEFAULT_CAPTURE_PLAYBACK_GAIN_DB)]
         playback_gain_db: f64,
         /// Explicit safety confirmation required before seizing the DAC in WASAPI Exclusive mode.
         #[arg(long)]
@@ -622,8 +626,10 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             cal_vertical,
             force_cal,
             timing_ref,
+            geometry,
             json,
         } => {
+            let geom_ov = geometry.to_override()?;
             let out = run_inspect(
                 &inputs,
                 config.as_deref(),
@@ -632,6 +638,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 cal_vertical.as_deref(),
                 force_cal,
                 timing_ref,
+                &geom_ov,
             )?;
             if json {
                 let s = serde_json::to_string_pretty(&out)
@@ -694,7 +701,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 crossover_hz_override: crossover_hz,
                 geometry: geometry.to_override()?,
                 allow_fail,
-                guard_existing_dir: false,
+                guard_existing_dir: true,
             })?;
             if json {
                 let s = serde_json::to_string_pretty(&res)
@@ -825,7 +832,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 confirm_playback,
                 through_player,
                 timing_ref,
-                guard_existing_dir: false,
+                guard_existing_dir: true,
             })?;
             if json {
                 let s = serde_json::to_string_pretty(&res)
@@ -906,7 +913,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 timing_ref,
                 allow_fail,
                 wav_format,
-                guard_existing_dir: false,
+                guard_existing_dir: true,
             })?;
             if json {
                 let s = serde_json::to_string_pretty(&res)
@@ -983,7 +990,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 confirm_playback,
                 through_player,
                 timing_ref,
-                guard_existing_dir: false,
+                guard_existing_dir: true,
             })?;
             if json {
                 let s = serde_json::to_string_pretty(&rep)

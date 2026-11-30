@@ -228,6 +228,13 @@ pub struct DesignArgs {
     pub guard_existing_dir: bool,
 }
 
+/// Shared default sweep parameters for `roomfir capture` (CLI) and `capture_room` (MCP) (M9).
+pub const DEFAULT_CAPTURE_START_HZ: f64 = 20.0;
+pub const DEFAULT_CAPTURE_END_HZ: f64 = 20_000.0;
+pub const DEFAULT_CAPTURE_LEVEL_DBFS: f64 = -10.0;
+pub const DEFAULT_CAPTURE_DURATION_S: f64 = 3.5;
+pub const DEFAULT_CAPTURE_PLAYBACK_GAIN_DB: f64 = -3.0;
+
 /// Parameters for capturing fresh calibrated L/R room IRs from live WASAPI DAC + UMIK-1.
 #[derive(Debug, Clone)]
 pub struct CaptureArgs {
@@ -500,6 +507,7 @@ fn load_inputs_with_dual_cal(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_inspect(
     inputs: &[PathBuf],
     config_path: Option<&Path>,
@@ -508,8 +516,11 @@ pub fn run_inspect(
     cal_vertical_path: Option<&Path>,
     force_cal: bool,
     wav_used_timing_ref: bool,
+    geometry: &GeometryOverride,
 ) -> Result<InspectOutput, String> {
-    let cfg = load_or_default_config(config_path)?;
+    let mut cfg = load_or_default_config(config_path)?;
+    geometry.apply_to_config(&mut cfg)?;
+    cfg.validate()?;
     let set = load_inputs_with_dual_cal(
         inputs,
         cal_path,
@@ -1953,6 +1964,11 @@ pub fn run_agent_guide() -> AgentGuideOutput {
      - `room_waterfall.svg` (3D isometric 20–500 Hz × 0–350 ms CSD room waterfall)
      - `crossover_phase_gd.svg` (3-way / 2-way crossover excess group delay before vs after)
 
+6. **Plan multi-position spatial campaigns & verify passive acoustic panel placements:**
+   - Guided measurement positions: `roomfir plan-measurements --config roomfir.example.toml --goal spatial-average` (MCP: `plan_measurements`)
+   - Plan passive absorber / bass-trap spot trials: `roomfir panel-experiment-plan --seed <L.wav> <R.wav> --state panel_exp.json` (MCP: `panel_experiment_plan`)
+   - Record & rank measured panel placements empirically: `roomfir panel-experiment-record --state panel_exp.json --candidate <id> --baseline <L.wav> <R.wav> --candidate-inputs <L2.wav> <R2.wav>` (MCP: `panel_experiment_record`)
+
 ## 2. Customizing Reports for Any User Request
 
 Every `generate_room_report` / `roomfir room-report` invocation emits **both** a ready-to-read Markdown report (`speakers_room_report.md`) **and** a complete structured JSON file (`speakers_room_report.json`) containing:
@@ -1984,6 +2000,9 @@ An AI agent can either deliver `speakers_room_report.md` directly or read `speak
             "verify".into(),
             "verify-acoustic".into(),
             "room-report".into(),
+            "plan-measurements".into(),
+            "panel-experiment-plan".into(),
+            "panel-experiment-record".into(),
             "config-init".into(),
             "agent-guide".into(),
             "mcp".into(),
@@ -1997,6 +2016,9 @@ An AI agent can either deliver `speakers_room_report.md` directly or read `speak
             "verify_filter".into(),
             "verify_acoustic".into(),
             "generate_room_report".into(),
+            "plan_measurements".into(),
+            "panel_experiment_plan".into(),
+            "panel_experiment_record".into(),
             "default_config".into(),
             "agent_guide".into(),
         ],

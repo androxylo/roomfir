@@ -365,6 +365,17 @@ fn review2_m1_l1_l5_criteria_nan_c6_summary_folded_delay_and_opt_validate() {
         ..OptimizeConfig::default()
     };
     assert!(bad_opt.validate().is_err(), "L5: negative min_score_improvement must be rejected");
+
+    // RC10: ExportOptions::default() must guard existing directories from clobbering unrelated report.md.
+    assert!(ExportOptions::default().guard_existing_dir);
+    let mut foreign = std::env::temp_dir();
+    foreign.push(format!("roomfir_rc10_guard_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&foreign);
+    fs::create_dir_all(&foreign).unwrap();
+    fs::write(foreign.join("report.md"), "# Unrelated notes\n").unwrap();
+    let res_rc10 = export_room_profile(&foreign, "test", &design, &cfg, WavOutputFormat::Float64);
+    assert!(res_rc10.is_err(), "RC10: default export_room_profile must refuse unrelated report.md");
+    let _ = fs::remove_dir_all(&foreign);
 }
 
 #[test]

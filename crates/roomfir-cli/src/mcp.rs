@@ -7,7 +7,7 @@
 //! hardware WASAPI Exclusive (`ap-output-win`), calibrated UMIK capture (`ap-capture`), and
 //! 8fS UPOLS/AudioPipeline (`ap-dsp`) crates:
 //!
-//! **Tools (10):**
+//! **Tools (13):**
 //! - `list_audio_devices`
 //! - `inspect_measurements`
 //! - `capture_room`
@@ -16,6 +16,9 @@
 //! - `verify_filter`
 //! - `verify_acoustic`
 //! - `generate_room_report`
+//! - `plan_measurements`
+//! - `panel_experiment_plan`
+//! - `panel_experiment_record`
 //! - `default_config`
 //! - `agent_guide`
 //!
@@ -37,11 +40,12 @@ use roomfir_core::measure::plan::MeasurementPlanGoal;
 use serde_json::{Value, json};
 
 use crate::commands::{
-    CaptureArgs, DesignArgs, GeometryOverride, OptimizeArgs, PanelExperimentPlanArgs,
-    PanelExperimentRecordArgs, PlanMeasurementsArgs, RoomReportArgs, VerifyAcousticArgs,
-    run_agent_guide, run_capture, run_config_init, run_design, run_devices, run_inspect,
-    run_optimize, run_panel_experiment_plan, run_panel_experiment_record, run_plan_measurements,
-    run_room_report, run_verify, run_verify_acoustic,
+    CaptureArgs, DEFAULT_CAPTURE_DURATION_S, DEFAULT_CAPTURE_END_HZ, DEFAULT_CAPTURE_LEVEL_DBFS,
+    DEFAULT_CAPTURE_PLAYBACK_GAIN_DB, DEFAULT_CAPTURE_START_HZ, DesignArgs, GeometryOverride,
+    OptimizeArgs, PanelExperimentPlanArgs, PanelExperimentRecordArgs, PlanMeasurementsArgs,
+    RoomReportArgs, VerifyAcousticArgs, run_agent_guide, run_capture, run_config_init, run_design,
+    run_devices, run_inspect, run_optimize, run_panel_experiment_plan, run_panel_experiment_record,
+    run_plan_measurements, run_room_report, run_verify, run_verify_acoustic,
 };
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -312,6 +316,7 @@ fn call_inspect(args: &Value) -> Result<String, String> {
     let cal_vertical_path = opt_path_strict(args, "cal_vertical_path")?;
     let force_cal = opt_bool_strict(args, "force_cal")?.unwrap_or(false);
     let timing_ref = opt_bool_strict(args, "timing_ref")?.unwrap_or(false);
+    let geometry = opt_geometry_override(args)?;
 
     let out = run_inspect(
         &inputs,
@@ -321,6 +326,7 @@ fn call_inspect(args: &Value) -> Result<String, String> {
         cal_vertical_path.as_deref(),
         force_cal,
         timing_ref,
+        &geometry,
     )?;
     serde_json::to_string_pretty(&out).map_err(|e| format!("JSON serialize error: {e}"))
 }
@@ -338,11 +344,12 @@ fn call_capture(args: &Value) -> Result<String, String> {
         position_label: opt_str_strict(args, "position_label")?.map(str::to_string),
         position_m: opt_vec3_strict(args, "position_m")?,
         geometry: opt_geometry_override(args)?,
-        start_hz: opt_f64_strict(args, "start_hz")?.unwrap_or(20.0),
-        end_hz: opt_f64_strict(args, "end_hz")?.unwrap_or(20_000.0),
-        level_dbfs: opt_f64_strict(args, "level_dbfs")?.unwrap_or(-10.0),
-        duration_s: opt_f64_strict(args, "duration_s")?.unwrap_or(3.5),
-        playback_gain_db: opt_f64_strict(args, "playback_gain_db")?.unwrap_or(-3.0),
+        start_hz: opt_f64_strict(args, "start_hz")?.unwrap_or(DEFAULT_CAPTURE_START_HZ),
+        end_hz: opt_f64_strict(args, "end_hz")?.unwrap_or(DEFAULT_CAPTURE_END_HZ),
+        level_dbfs: opt_f64_strict(args, "level_dbfs")?.unwrap_or(DEFAULT_CAPTURE_LEVEL_DBFS),
+        duration_s: opt_f64_strict(args, "duration_s")?.unwrap_or(DEFAULT_CAPTURE_DURATION_S),
+        playback_gain_db: opt_f64_strict(args, "playback_gain_db")?
+            .unwrap_or(DEFAULT_CAPTURE_PLAYBACK_GAIN_DB),
         confirm_playback: opt_bool_strict(args, "confirm_playback")?.unwrap_or(false),
     })?;
     serde_json::to_string_pretty(&out).map_err(|e| format!("JSON serialize error: {e}"))
@@ -845,7 +852,8 @@ fn tool_definitions() -> Value {
                     "cal_direct_path": { "type": "string" },
                     "cal_vertical_path": { "type": "string" },
                     "force_cal": { "type": "boolean" },
-                    "timing_ref": { "type": "boolean" }
+                    "timing_ref": { "type": "boolean" },
+                    "geometry": geometry_schema()
                 },
                 "required": ["inputs"]
             }
@@ -866,11 +874,11 @@ fn tool_definitions() -> Value {
                     "position_label": { "type": "string" },
                     "position_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
                     "geometry": geometry_schema(),
-                    "start_hz": { "type": "number" },
-                    "end_hz": { "type": "number" },
-                    "level_dbfs": { "type": "number" },
-                    "duration_s": { "type": "number" },
-                    "playback_gain_db": { "type": "number" },
+                    "start_hz": { "type": "number", "default": DEFAULT_CAPTURE_START_HZ },
+                    "end_hz": { "type": "number", "default": DEFAULT_CAPTURE_END_HZ },
+                    "level_dbfs": { "type": "number", "default": DEFAULT_CAPTURE_LEVEL_DBFS },
+                    "duration_s": { "type": "number", "default": DEFAULT_CAPTURE_DURATION_S },
+                    "playback_gain_db": { "type": "number", "default": DEFAULT_CAPTURE_PLAYBACK_GAIN_DB },
                     "confirm_playback": { "type": "boolean" }
                 },
                 "required": ["out_dir", "confirm_playback"]

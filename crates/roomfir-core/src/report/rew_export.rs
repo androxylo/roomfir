@@ -161,7 +161,8 @@ impl Default for ExportOptions {
         Self {
             // RPT1: match doc contract — refuse to publish failing designs unless explicitly opted in.
             allow_fail: false,
-            guard_existing_dir: false,
+            // RC10: protect unrelated directories from accidental profile.yaml / report.md clobbering by default.
+            guard_existing_dir: true,
         }
     }
 }
@@ -481,21 +482,8 @@ pub fn export_room_profile_with_options(
         .map_err(|e| format!("failed to stage report.md: {e}"))?;
 
         // Atomically replace live files on the same filesystem (RC1/RC8).
-        for fname in [
-            name_352.as_str(),
-            name_384.as_str(),
-            "curve.csv",
-            "peak_expansion.csv",
-            "profile.yaml",
-            "report.md",
-        ] {
-            fs::rename(stage_dir.join(fname), out_dir.join(fname)).map_err(|e| {
-                format!(
-                    "atomic publish rename failed for '{}': {e}",
-                    out_dir.join(fname).display()
-                )
-            })?;
-        }
+        // Publish data artifacts first, then rename `profile.yaml` LAST so it acts as the atomic
+        // bundle-completion commit marker (Export F3).
         for rname in [
             "L_target.txt",
             "R_target.txt",
@@ -508,6 +496,21 @@ pub fn export_room_profile_with_options(
                 format!(
                     "atomic publish rename failed for '{}': {e}",
                     paths.rew_dir.join(rname).display()
+                )
+            })?;
+        }
+        for fname in [
+            name_352.as_str(),
+            name_384.as_str(),
+            "curve.csv",
+            "peak_expansion.csv",
+            "report.md",
+            "profile.yaml",
+        ] {
+            fs::rename(stage_dir.join(fname), out_dir.join(fname)).map_err(|e| {
+                format!(
+                    "atomic publish rename failed for '{}': {e}",
+                    out_dir.join(fname).display()
                 )
             })?;
         }

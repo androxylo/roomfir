@@ -176,6 +176,26 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     })).unwrap());
     let ag_resp = recv();
     assert_eq!(ag_resp["result"]["isError"], false);
+    // M8: agent_guide must advertise all 13 MCP tools and 14 CLI commands (matching tools/list!).
+    let ag_json: Value =
+        serde_json::from_str(ag_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let ag_tools: Vec<&str> = ag_json["mcp_tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(ag_tools, names, "M8: agent_guide mcp_tools must match tools/list (13 tools)");
+    assert_eq!(
+        ag_json["cli_commands"].as_array().unwrap().len(),
+        14,
+        "M8: agent_guide must advertise all 14 CLI commands"
+    );
+
+    // M9: capture_room schema must document unified defaults (start_hz=20.0, duration_s=3.5).
+    let cap_tool = tools.iter().find(|t| t["name"] == "capture_room").unwrap();
+    assert_eq!(cap_tool["inputSchema"]["properties"]["start_hz"]["default"], 20.0);
+    assert_eq!(cap_tool["inputSchema"]["properties"]["duration_s"]["default"], 3.5);
 
     // 3. default_config
     send_raw(&serde_json::to_string(&json!({

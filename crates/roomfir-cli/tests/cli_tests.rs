@@ -82,9 +82,21 @@ fn cli_inspect_design_and_verify_end_to_end_json() {
     write_mono_f32_wav(&l_wav, 48_000, &synth_peaking_ir(48_000.0, 80.0, 7.0, 4.0, 16_384, 2_054));
     write_mono_f32_wav(&r_wav, 48_000, &synth_peaking_ir(48_000.0, 80.0, 5.0, 4.0, 16_384, 2_048));
 
-    // 1. `roomfir inspect --json`
+    // 1. `roomfir inspect --json` (including CLI room-geometry flags!)
     let insp = Command::new(bin_path())
-        .args(["inspect", "--timing-ref", "--json"])
+        .args([
+            "inspect",
+            "--timing-ref",
+            "--room-dims",
+            "4.0,5.0,2.5",
+            "--speaker-l",
+            "1.0,0.8,1.0",
+            "--speaker-r",
+            "3.0,0.8,1.0",
+            "--listener",
+            "2.0,3.0,1.0",
+            "--json",
+        ])
         .arg(&l_wav)
         .arg(&r_wav)
         .output()
@@ -94,6 +106,27 @@ fn cli_inspect_design_and_verify_end_to_end_json() {
     assert_eq!(insp_json["delay_source"], "timing_reference");
     assert_eq!(insp_json["left"]["sample_rate_hz"], 48_000);
     assert_eq!(insp_json["right"]["sample_rate_hz"], 48_000);
+
+    // RC10: CLI `design --out` must refuse to overwrite a directory containing an unrelated report.md!
+    let foreign_dir = tmp.join("unrelated_dir");
+    fs::create_dir_all(&foreign_dir).unwrap();
+    fs::write(foreign_dir.join("report.md"), "# User Notes\nDo not overwrite me.\n").unwrap();
+    let clobber = Command::new(bin_path())
+        .args(["design", "--timing-ref", "--taps", "32768", "--out"])
+        .arg(&foreign_dir)
+        .arg(&l_wav)
+        .arg(&r_wav)
+        .output()
+        .unwrap();
+    assert!(
+        !clobber.status.success(),
+        "RC10: CLI design must refuse to overwrite unrelated report.md"
+    );
+    assert!(
+        fs::read_to_string(foreign_dir.join("report.md"))
+            .unwrap()
+            .contains("Do not overwrite me")
+    );
 
     // 2. `roomfir design --out <dir> --taps 32768 --format f64 --json`
     let prof_dir = tmp.join("profile");
