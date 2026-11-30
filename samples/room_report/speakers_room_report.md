@@ -1,7 +1,7 @@
-# 5-Position Asymmetric Sub-100 Hz Omni Bass Report (3-Way OB Left / 2-Way Right)
+# Live Tuned Sub-100 Hz Clean Bass Report (3-Way OB Left / 2-Way Right)
 
-> **Measurement Setup:** DAC `Simulated DAC (loopback)` · Mic `Simulated UMIK-1 (loopback)` (90° listening position, cal `7211809_90deg.txt`) · Path `tier_b_full_player_pipeline` · Max Boost `G_c = 4.00 dB`
-> **Active FIR Profile Hash:** `fnv1a128:41c36bcb0d4b827afec892b217208ee6`
+> **Measurement Setup:** DAC `Speakers (3- Gungnir 2 Unison 384)` · Mic `Microphone (UMIK-1) [WASAPI Exclusive]` (90° listening position, cal `7211809_90deg.txt`) · Path `tier_b_full_player_pipeline` · Max Boost `G_c = 4.07 dB`
+> **Active FIR Profile Hash:** `fnv1a128:7c474911806105b8960a8183c38e3829`
 
 ## 1. Detected Speaker Topology & Low-Frequency Capabilities
 
@@ -18,19 +18,19 @@ Below `100 Hz`, bass radiation is strictly omnidirectional; each speaker uses it
 
 | Band (Hz) | Left Target (rel mid) | Right Target (rel mid) | L−R Target Δ | Left Omni Comp | Right Omni Comp | Left FIR | Right FIR |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 31.5 | -8.7 dB | -7.1 dB | -1.6 dB | +0.0 dB | +0.0 dB | -0.1 dB | -0.0 dB |
-| 40.0 | +4.3 dB | -6.3 dB | +10.6 dB | +1.7 dB | +0.0 dB | +3.8 dB | -0.0 dB |
-| 50.0 | +1.5 dB | +1.4 dB | +0.2 dB | +0.0 dB | +0.0 dB | -4.6 dB | -6.0 dB |
-| 63.0 | +5.6 dB | +2.7 dB | +2.9 dB | +1.2 dB | +0.0 dB | +0.2 dB | +0.0 dB |
-| 80.0 | +2.7 dB | +1.5 dB | +1.2 dB | +0.0 dB | +0.0 dB | -3.2 dB | -9.9 dB |
-| 100.0 | +3.0 dB | +2.0 dB | +1.0 dB | +0.0 dB | +0.0 dB | -5.4 dB | -2.5 dB |
+| 31.5 | -7.1 dB | -5.5 dB | -1.6 dB | +0.0 dB | +0.0 dB | -0.1 dB | -0.0 dB |
+| 40.0 | +5.8 dB | -4.7 dB | +10.5 dB | +1.4 dB | +0.0 dB | +3.7 dB | -0.0 dB |
+| 50.0 | +2.6 dB | +2.3 dB | +0.3 dB | +0.0 dB | +0.0 dB | -5.1 dB | -6.6 dB |
+| 63.0 | +6.8 dB | +4.3 dB | +2.6 dB | +0.9 dB | +0.0 dB | -0.1 dB | +0.0 dB |
+| 80.0 | +4.5 dB | +2.5 dB | +2.1 dB | +0.0 dB | +0.0 dB | -3.0 dB | -10.5 dB |
+| 100.0 | +3.1 dB | +1.9 dB | +1.2 dB | +0.0 dB | +0.0 dB | -7.0 dB | -4.2 dB |
 
 ## 2. Final Speakers Frequency Response
 
 ![Final Speakers Frequency Response](charts/speakers_response.svg)
 
-- **Acoustic L/R 1/3-Octave Balance:** `2.51 dB` · **L/R Arrival Time Alignment:** `2.9 µs`
-- **Realized FIR Transfer Fidelity (`T3`):** `0.70 dB RMS` · **Acoustic Pre-Ringing (`T4`):** `-27.3 dB`
+- **Acoustic L/R 1/3-Octave Balance:** `2.86 dB` · **L/R Arrival Time Alignment:** `46.4 µs`
+- **Realized FIR Transfer Fidelity (`T3`):** `0.75 dB RMS` · **Acoustic Pre-Ringing (`T4`):** `-24.6 dB`
 
 ## 3. Multi-Method Room Resonances & Dampened Frequencies
 
@@ -42,22 +42,22 @@ Room resonances are cross-validated across **four independent acoustic methods**
 
 | Channel | Freq (Hz) | FIR Dampening (dB) | Measured Acoustic Δ (dB) | Raw Peak (dB) | CSD Decay Excess (dB) | Detection Methods |
 |---|---:|---:|---:|---:|---:|---|
-| Right | **145.7** | `-17.0` | -15.8 | +11.0 | 3.6 | `magnitude_prominence`, `csd_slow_decay`, `theoretical_room_mode` |
-| Left | **191.7** | `-16.0` | -15.2 | +5.5 | 13.3 | `magnitude_prominence`, `csd_slow_decay`, `theoretical_room_mode` |
-| Left | **145.7** | `-14.3` | -13.5 | +5.1 | 7.3 | `magnitude_prominence`, `csd_slow_decay`, `theoretical_room_mode` |
-| Right | **226.3** | `-13.8` | -13.4 | +13.8 | 0.0 | `fir_peak_cut` |
-| Left | **257.7** | `-13.6` | -14.1 | +0.0 | 8.9 | `csd_slow_decay`, `theoretical_room_mode` |
-| Right | **75.0** | `-13.4` | -12.0 | +11.7 | 0.0 | `magnitude_prominence`, `excess_group_delay`, `theoretical_room_mode` |
-| Right | **194.4** | `-13.0` | -12.5 | +0.0 | 9.9 | `csd_slow_decay`, `theoretical_room_mode` |
-| Left | **334.2** | `-11.4` | -11.1 | +11.4 | 1.1 | `fir_peak_cut` |
-| Left | **526.6** | `-10.6` | -9.5 | +10.6 | 17.3 | `fir_peak_cut` |
-| Right | **89.8** | `-9.8` | -9.0 | +6.8 | 4.9 | `magnitude_prominence`, `csd_slow_decay`, `excess_group_delay` |
-| Right | **297.7** | `-9.3` | -10.7 | +0.0 | 8.2 | `csd_slow_decay`, `theoretical_room_mode` |
-| Left | **110.7** | `-8.9` | -8.6 | +8.9 | 0.0 | `fir_peak_cut` |
-| Left | **449.3** | `-8.6` | -8.6 | +8.6 | 0.0 | `fir_peak_cut` |
-| Right | **48.6** | `-6.5` | -5.4 | +12.1 | 7.3 | `magnitude_prominence`, `csd_slow_decay`, `excess_group_delay` |
-| Left | **718.4** | `-6.3` | -5.3 | +6.3 | 16.3 | `fir_peak_cut` |
-| Left | **924.9** | `-5.1` | -4.7 | +5.1 | 6.3 | `fir_peak_cut` |
+| Right | **145.7** | `-20.0` | -19.4 | +11.0 | 3.6 | `magnitude_prominence`, `csd_slow_decay`, `theoretical_room_mode` |
+| Left | **191.7** | `-18.7` | -17.9 | +5.5 | 13.3 | `magnitude_prominence`, `csd_slow_decay`, `theoretical_room_mode` |
+| Left | **145.7** | `-18.5` | -17.7 | +5.1 | 7.3 | `magnitude_prominence`, `csd_slow_decay`, `theoretical_room_mode` |
+| Right | **226.3** | `-15.4` | -15.1 | +15.4 | 0.0 | `fir_peak_cut` |
+| Left | **257.7** | `-15.2` | -15.8 | +0.0 | 8.9 | `csd_slow_decay`, `theoretical_room_mode` |
+| Right | **194.4** | `-14.9` | -14.6 | +0.0 | 9.9 | `csd_slow_decay`, `theoretical_room_mode` |
+| Right | **75.0** | `-14.4` | -13.1 | +11.7 | 0.0 | `magnitude_prominence`, `excess_group_delay`, `theoretical_room_mode` |
+| Left | **334.2** | `-13.0` | -12.7 | +13.0 | 1.1 | `fir_peak_cut` |
+| Left | **526.6** | `-12.2` | -11.6 | +12.2 | 17.3 | `fir_peak_cut` |
+| Right | **89.8** | `-11.0` | -9.9 | +6.8 | 4.9 | `magnitude_prominence`, `csd_slow_decay`, `excess_group_delay` |
+| Right | **297.7** | `-10.9` | -11.3 | +0.0 | 8.2 | `csd_slow_decay`, `theoretical_room_mode` |
+| Left | **449.3** | `-10.3` | -10.0 | +10.3 | 0.0 | `fir_peak_cut` |
+| Left | **718.4** | `-7.9` | -7.1 | +7.9 | 16.3 | `fir_peak_cut` |
+| Right | **48.6** | `-7.2` | -6.2 | +12.1 | 7.3 | `magnitude_prominence`, `csd_slow_decay`, `excess_group_delay`, `harmonic_excitation` |
+| Left | **924.9** | `-6.7` | -6.1 | +6.7 | 6.3 | `fir_peak_cut` |
+| Right | **436.5** | `-6.7` | -6.1 | +6.7 | 1.7 | `fir_peak_cut` |
 
 ## Suggested Position Changes (Predicted — Unverified)
 
@@ -73,14 +73,14 @@ Room resonances are cross-validated across **four independent acoustic methods**
 
 | Problem | Treatment | Placement Location | Predicted Δ (dB) | Status |
 |---|---|---|---:|:---:|
-| Right ceiling reflection (4.9 ms, -12.7 dB rel direct) | **Broadband Absorber** | Ceiling cloud first-reflection point: 2.08 m from left wall, 0.77 m from front wall (`[2.08, 0.77, 2.31] m`) | `+6.2` | Predicted (unverified) |
-| Left floor reflection (3.2 ms, -6.6 dB rel direct) | **Broadband Absorber** | Floor reflection point (thick rug): 1.52 m from left wall, 0.77 m from front wall (`[1.52, 0.77, 0.00] m`) | `+9.0` | Predicted (unverified) |
-| Right floor reflection (3.2 ms, -6.9 dB rel direct) | **Broadband Absorber** | Floor reflection point (thick rug): 2.08 m from left wall, 0.77 m from front wall (`[2.08, 0.77, 0.00] m`) | `+9.0` | Predicted (unverified) |
 | Right 111.5 Hz mode (0,2,0) (+0.0 dB peak, CSD +18.6 dB, Q=6.0) | **Bass Trap** | Rear wall center (2.13 m from left wall, 0.95 m height) modal antinode (`[2.13, 3.05, 0.95] m`) | `+6.5` | Predicted (unverified) |
 | Left 191.7 Hz mode (3,0,2) (+5.5 dB peak, CSD +13.3 dB, Q=11.1) | **Bass Trap** | Left wall midpoint (1.52 m from front wall, ear height) pressure antinode (`[0.00, 1.52, 0.95] m`) | `+6.0` | Predicted (unverified) |
 | Right 48.6 Hz low-frequency room mode (+12.1 dB peak, CSD +7.3 dB, Q=9.5) | **Bass Trap** | Rear-right corner bass trap (straddling corner at [4.12, 2.90] m) (`[4.12, 2.90, 1.16] m`) | `+5.6` | Predicted (unverified) |
-| Left ceiling reflection (5.5 ms, -16.3 dB rel direct) | **Broadband Absorber** | Ceiling cloud first-reflection point: 1.52 m from left wall, 0.77 m from front wall (`[1.52, 0.77, 2.31] m`) | `+4.2` | Predicted (unverified) |
-| Left left_wall reflection (5.5 ms, -16.3 dB rel direct) | **Broadband Absorber** | Left wall first-reflection mirror point: 0.68 m from front wall, 0.95 m height (`[0.00, 0.68, 0.95] m`) | `+4.2` | Predicted (unverified) |
+| Right ceiling reflection (5.0 ms, -15.2 dB rel direct) | **Broadband Absorber** | Ceiling cloud first-reflection point: 2.08 m from left wall, 0.77 m from front wall (`[2.08, 0.77, 2.31] m`) | `+4.8` | Predicted (unverified) |
+| Left ceiling reflection (5.0 ms, -15.4 dB rel direct) | **Broadband Absorber** | Ceiling cloud first-reflection point: 1.52 m from left wall, 0.77 m from front wall (`[1.52, 0.77, 2.31] m`) | `+4.7` | Predicted (unverified) |
+| Left back_wall reflection (10.1 ms, -13.0 dB rel direct) | **Diffusor** | Rear wall behind listener: 1.59 m from left wall, 0.95 m height (`[1.59, 3.05, 0.95] m`) | `+6.1` | Predicted (unverified) |
+| Left 49.7 Hz low-frequency room mode (+6.0 dB peak, CSD +6.9 dB, Q=5.2) | **Bass Trap** | Rear-left corner bass trap (straddling corner at [0.15, 2.90] m) (`[0.15, 2.90, 1.16] m`) | `+3.9` | Predicted (unverified) |
+| Right 75.0 Hz mode (0,0,1) (+11.7 dB peak, CSD +0.0 dB, Q=10.4) | **Bass Trap** | Front-right tri-corner bass trap (floor-to-ceiling straddling corner at [4.12, 0.15] m) (`[4.12, 0.15, 1.16] m`) | `+2.9` | Predicted (unverified) |
 
 
 ## 4. Harmonic Distortion Analysis (2nd & 3rd Harmonics)
@@ -89,15 +89,15 @@ Room resonances are cross-validated across **four independent acoustic methods**
 
 | Channel | Broadband THD | Midband H2 (100Hz–5kHz) | Midband H3 (100Hz–5kHz) | Peak H2 (Freq / Level) | Peak H3 (Freq / Level) |
 |---|---:|---:|---:|---:|---:|
-| Left | 0.00% | — | — | 41 Hz (-77.5 dBc / 0.01%) | 5869 Hz (-42.0 dBc / 0.80%) |
-| Right | 0.00% | — | — | 41 Hz (-80.9 dBc / 0.01%) | 5869 Hz (-43.3 dBc / 0.68%) |
+| Left | 0.03% | -43.6 dBc (0.66%) | -43.3 dBc (0.68%) | 92 Hz (-29.2 dBc / 3.46%) | 41 Hz (-34.7 dBc / 1.84%) |
+| Right | 0.14% | -42.6 dBc (0.74%) | -42.4 dBc (0.76%) | 41 Hz (-32.1 dBc / 2.49%) | 58 Hz (-33.6 dBc / 2.09%) |
 
 ## 5. Room Cumulative Spectral Decay (CSD) Waterfall
 
 ![Room CSD Waterfall](charts/room_waterfall.svg)
 
-- **Left Room Decay:** EDT = `278.8 ms` · T20 = `279.6 ms` · Raw decay ridges: `[522.9, 169.5, 257.7, 95.1, 53.8]` Hz · Corrected ridges: `[526.6, 20.4, 168.3, 95.1, 257.7]` Hz
-- **Right Room Decay:** EDT = `291.7 ms` · T20 = `299.7 ms` · Raw decay ridges: `[111.5, 194.4, 582.7, 297.7, 52.6]` Hz · Corrected ridges: `[111.5, 194.4, 582.7, 62.6, 295.6]` Hz
+- **Left Room Decay:** EDT = `315.3 ms` · T20 = `292.2 ms` · Raw decay ridges: `[522.9, 169.5, 257.7, 95.1, 53.8]` Hz · Corrected ridges: `[95.1, 515.4, 26.3, 257.7, 167.1]` Hz
+- **Right Room Decay:** EDT = `285.9 ms` · T20 = `300.0 ms` · Raw decay ridges: `[111.5, 194.4, 582.7, 297.7, 52.6]` Hz · Corrected ridges: `[109.9, 515.4, 291.3, 61.7, 35.1]` Hz
 
 ## 6. Crossover Phase & Excess Group Delay
 
@@ -107,14 +107,14 @@ Room resonances are cross-validated across **four independent acoustic methods**
 
 | Check | Status | Summary |
 |---|:---:|---|
-| `T1` | FAIL | bypass vs seed REW max err (40-10k Hz) = 5.94 dB (<=2.00 dB) |
-| `T2/C8` | FAIL | acoustic active vs target: above 250 Hz = 5.30 dB (<=1.00), below = 3.82 dB (<=2.00), 1/24-oct = 14.21 dB [137 guarded bins] |
-| `T3` | PASS | realized delta (active-bypass) vs predicted FIR RMS = 0.70 dB (<=1.50 dB) |
-| `T4/C5` | PASS | acoustic pre-ringing = -27.3 dB (<=-20.0 dB), median excess GD = 0.82 ms |
-| `T5` | PASS | ETC reflections (report-only): L=9 (first=1.1ms/-22.1dB), R=15 (first=1.1ms/-18.8dB), T20=280/300 ms |
-| `T6/C6` | FAIL | acoustic L/R 1/3-oct diff = 2.51 dB (<=0.50), arrival delay diff = 2.9 us (<=150.0 us) |
-| `T7` | PASS | stereo sum vs L+R power sum worst comb dip = 1.85 dB at 99 Hz |
-| `T8` | PASS | broadband THD = 0.00% (<=5.00%), H2=0.00%, H3=0.00%, capture_overs=0 |
-| `T9` | PASS | playback gain = -7.03 dB, peak = -22.42 dBFS, playback_overs = 0, capture_overs = 0 |
-| `C9` | FAIL | aggregate closed-loop verification FAIL (active_profile_hash=fnv1a128:41c36bcb0d4b827afec892b217208ee6) |
+| `T1` | FAIL | bypass vs seed REW max err (40-10k Hz) = 5.87 dB (<=2.00 dB) |
+| `T2/C8` | FAIL | acoustic active vs target: above 250 Hz = 5.57 dB (<=1.00), below = 5.92 dB (<=2.00), 1/24-oct = 14.87 dB [137 guarded bins] |
+| `T3` | PASS | realized delta (active-bypass) vs predicted FIR RMS = 0.75 dB (<=1.50 dB) |
+| `T4/C5` | PASS | acoustic pre-ringing = -24.6 dB (<=-20.0 dB), median excess GD = 0.63 ms |
+| `T5` | PASS | ETC reflections (report-only): L=15 (first=1.1ms/-23.6dB), R=7 (first=1.3ms/-22.5dB), T20=292/300 ms |
+| `T6/C6` | FAIL | acoustic L/R 1/3-oct diff = 2.86 dB (<=0.50), arrival delay diff = 46.4 us (<=150.0 us) |
+| `T7` | PASS | stereo sum vs L+R power sum worst comb dip = 10.12 dB at 3977 Hz [WARN > 6 dB] |
+| `T8` | PASS | broadband THD = 0.16% (<=5.00%), H2=0.05%, H3=0.14%, capture_overs=0 |
+| `T9` | PASS | playback gain = -7.10 dB, peak = -14.43 dBFS, playback_overs = 0, capture_overs = 0 |
+| `C9` | FAIL | aggregate closed-loop verification FAIL (active_profile_hash=fnv1a128:7c474911806105b8960a8183c38e3829) |
 
