@@ -33,6 +33,9 @@ pub struct AcousticProblem {
     pub cause: ResonanceCause,
     pub evidence: String,
     pub affected_positions: Vec<String>,
+    /// `true` when corroborated by measured IR/FR/ETC data; `false` for pure geometry predictions (P6).
+    #[serde(default)]
+    pub measured: bool,
 }
 
 /// Which physical object a bounded move suggestion applies to.
@@ -256,6 +259,7 @@ pub fn build_room_advice(
                 cause: r.cause.clone(),
                 evidence,
                 affected_positions: positions_list.clone(),
+                measured: true,
             });
         }
     }
@@ -283,6 +287,7 @@ pub fn build_room_advice(
                             s.surface, s.distance_m, s.first_null_hz
                         ),
                         affected_positions: positions_list.clone(),
+                        measured: false,
                     });
                 }
             }
@@ -297,6 +302,7 @@ pub fn build_room_advice(
             if lvl >= -18.0 && (1.0..=22.0).contains(&d_ms) {
                 let sev = ((lvl + 22.0) / 14.0).clamp(0.25, 0.95);
                 let comb_hz = (500.0 / d_ms).clamp(80.0, 2_000.0);
+                let is_measured = gm.measured_delay_ms.is_some();
                 problems.push(AcousticProblem {
                     channel: ch_label.to_string(),
                     freq_hz: comb_hz,
@@ -311,13 +317,14 @@ pub fn build_room_advice(
                         gm.surface,
                         d_ms,
                         lvl,
-                        if gm.measured_delay_ms.is_some() {
+                        if is_measured {
                             "measured ETC match"
                         } else {
                             "image-source prediction"
                         }
                     ),
                     affected_positions: positions_list.clone(),
+                    measured: is_measured,
                 });
             }
         }
@@ -700,8 +707,8 @@ fn build_treatment_suggestions(
                         ),
                         tag,
                     )
-                } else if order.0 > 0 && order.1 == 0 {
-                    // Width axial mode -> side wall midpoint pressure antinode.
+                } else if order.0 > 0 && order.1 == 0 && order.2 == 0 {
+                    // Pure width axial mode -> side wall midpoint pressure antinode (P5).
                     let x = if ch_label == "Left" { 0.0 } else { lx };
                     let y = ly * 0.5;
                     (

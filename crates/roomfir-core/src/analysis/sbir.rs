@@ -71,9 +71,10 @@ pub fn predict_sbir_for_channel(
         if first_null_hz > f_max_hz {
             continue;
         }
-        // Closer boundaries produce stronger coherent cancellation (1/r path-length attenuation).
+        // Closer boundaries produce stronger coherent cancellation (1/r path-length attenuation);
+        // keep strictly monotonic in `dist` without saturating to 1.0 across near walls (F6).
         let proximity_factor = (1.0 / (1.0 + dist / 0.85)).clamp(0.0, 1.0);
-        let severity_01 = (refl_gain * proximity_factor * 1.45).clamp(0.0, 1.0);
+        let severity_01 = (refl_gain * proximity_factor).clamp(0.0, 1.0);
         preds.push(SbirPrediction {
             speaker,
             surface: surface.to_string(),

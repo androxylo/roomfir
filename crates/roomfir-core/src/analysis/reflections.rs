@@ -346,24 +346,43 @@ fn first_order_for_speaker(
     out
 }
 
-/// Match predicted first-order shoebox reflections against detected ETC peaks within `tol_ms`.
+/// Match predicted first-order shoebox reflections against detected ETC peaks within `tol_ms`
+/// using greedy one-to-one exclusive assignment sorted by absolute delay error (M5), so a single
+/// measured reflection peak cannot be double-counted across multiple surfaces.
 pub fn compare_etc_to_geometry(
     measured: &EtcAnalysis,
     predicted: &[PredictedReflection],
     tol_ms: f64,
 ) -> Vec<GeometryReflectionMatch> {
+    let mut pairs: Vec<(usize, usize, f64)> = Vec::new();
+    for (p_idx, pred) in predicted.iter().enumerate() {
+        for (m_idx, meas) in measured.reflections.iter().enumerate() {
+            let err = (meas.delay_ms - pred.delay_ms).abs();
+            if err <= tol_ms {
+                pairs.push((p_idx, m_idx, err));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| {
+        a.2.total_cmp(&b.2)
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+
+    let mut assigned_meas: Vec<Option<usize>> = vec![None; predicted.len()];
+    let mut used_meas = vec![false; measured.reflections.len()];
+    for (p_idx, m_idx, _) in pairs {
+        if assigned_meas[p_idx].is_none() && !used_meas[m_idx] {
+            assigned_meas[p_idx] = Some(m_idx);
+            used_meas[m_idx] = true;
+        }
+    }
+
     predicted
         .iter()
-        .map(|pred| {
-            let best = measured
-                .reflections
-                .iter()
-                .filter(|r| (r.delay_ms - pred.delay_ms).abs() <= tol_ms)
-                .min_by(|a, b| {
-                    (a.delay_ms - pred.delay_ms)
-                        .abs()
-                        .total_cmp(&(b.delay_ms - pred.delay_ms).abs())
-                });
+        .enumerate()
+        .map(|(p_idx, pred)| {
+            let best = assigned_meas[p_idx].map(|m_idx| &measured.reflections[m_idx]);
             GeometryReflectionMatch {
                 surface: pred.surface.clone(),
                 predicted_delay_ms: pred.delay_ms,

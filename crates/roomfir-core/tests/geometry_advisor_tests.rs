@@ -512,3 +512,152 @@ fn interactive_panel_experiment_ranks_effective_placement_above_ineffective_spot
         .iter()
         .all(|c| c.surface != c_good.surface || c.location_m != c_good.location_m));
 }
+
+#[test]
+fn review2_m2_m4_m5_p6_f6_panel_modes_etc_advisor_and_sbir() {
+    use roomfir_core::analysis::modes::shoebox_eigenfreq_hz;
+    use roomfir_core::analysis::reflections::{EtcAnalysis, PredictedReflection, ReflectionPeak};
+    use roomfir_core::report::panel_experiment::PanelCandidate;
+    use std::time::Instant;
+
+    let geom = textbook_room();
+    let pred_refl = predict_shoebox_reflections(&geom).unwrap();
+    let left_wall = pred_refl.left.iter().find(|r| r.surface == "left_wall").unwrap();
+    let back_wall = pred_refl.left.iter().find(|r| r.surface == "back_wall").unwrap();
+    let sr = 48_000u32;
+
+    // Helper: IR with direct impulse + two controllable wall reflections.
+    let make_two_refl_ir = |amp_left: f64, amp_back: f64| -> Vec<f64> {
+        let mut ir = vec![0.0_f64; 16_384];
+        let pk = 1_024usize;
+        ir[pk] = 1.0;
+        let off_l = ((left_wall.delay_ms * 1e-3) * f64::from(sr)).round() as usize;
+        let off_b = ((back_wall.delay_ms * 1e-3) * f64::from(sr)).round() as usize;
+        ir[pk + off_l] += amp_left;
+        ir[pk + off_b] += amp_back;
+        ir
+    };
+
+    // M2: Baseline has strong left_wall (0.40) AND strong untreated back_wall (0.35).
+    // Complete absorption of left_wall (0.0 -> vanishes from ETC!) must score strictly BETTER
+    // than partial attenuation (0.25), never falling back to the untreated back_wall (-9 dB)!
+    let base_l = make_two_refl_ir(0.40, 0.35);
+    let partial_l = make_two_refl_ir(0.25, 0.35);
+    let absorbed_l = make_two_refl_ir(0.0, 0.35);
+    let cand_lw = PanelCandidate {
+        candidate_id: "c_lw".to_string(),
+        surface: "left_wall".to_string(),
+        kind: TreatmentKind::BroadbandAbsorber,
+        location_m: [0.0, 1.5, 1.0],
+        location_description: "left wall mirror".to_string(),
+        target_freq_hz: 500.0,
+        predicted_improvement_db: 6.0,
+        rationale: "absorb left wall".to_string(),
+    };
+    let m_partial = evaluate_panel_candidate_from_irs(
+        &base_l, &base_l, &partial_l, &base_l, sr, &geom, &cand_lw, 0.0,
+    )
+    .unwrap();
+    let m_absorbed = evaluate_panel_candidate_from_irs(
+        &base_l, &base_l, &absorbed_l, &base_l, sr, &geom, &cand_lw, 0.0,
+    )
+    .unwrap();
+    assert!(
+        m_absorbed.reflection_delta_db < m_partial.reflection_delta_db - 4.0,
+        "M2: full absorption ({:+.2} dB) must beat partial attenuation ({:+.2} dB)",
+        m_absorbed.reflection_delta_db,
+        m_partial.reflection_delta_db
+    );
+    assert!(
+        m_absorbed.composite_improvement_score > m_partial.composite_improvement_score,
+        "M2: full absorption score ({:.2}) must beat partial score ({:.2})",
+        m_absorbed.composite_improvement_score,
+        m_partial.composite_improvement_score
+    );
+
+    // M4: 50 m cube @ 2000 Hz must reject fast without hanging; zero dimension returns NaN.
+    assert!(shoebox_eigenfreq_hz([0.0, 4.0, 3.0], (1, 0, 0)).is_nan());
+    let huge_geom = RoomGeometryConfig {
+        dims_m: [50.0, 50.0, 50.0],
+        speaker_l_m: [10.0, 10.0, 2.0],
+        speaker_r_m: [20.0, 10.0, 2.0],
+        listener_m: [15.0, 20.0, 2.0],
+        surface_absorption: 0.15,
+    };
+    let t0 = Instant::now();
+    let res_huge = predict_modes(&huge_geom, 2_000.0);
+    assert!(
+        res_huge.is_err() && t0.elapsed().as_millis() < 200,
+        "M4: huge room @ 2000 Hz must fail fast (<200ms), got {:?} in {:?}",
+        res_huge.is_ok(),
+        t0.elapsed()
+    );
+
+    // M5: One measured ETC peak near two predicted surfaces must match AT MOST ONE surface!
+    let etc_one = EtcAnalysis {
+        sample_rate_hz: 48_000,
+        direct_peak_index: 1000,
+        direct_arrival_ms: 20.83,
+        direct_peak_db: 0.0,
+        reflections: vec![ReflectionPeak {
+            sample_index: 1242,
+            delay_ms: 5.05,
+            level_db: -10.0,
+            path_diff_m: 1.73,
+        }],
+        first_reflection_ms: Some(5.05),
+        first_reflection_level_db: Some(-10.0),
+        edt_ms: 200.0,
+        t20_ms: 250.0,
+        decay_slope_db_per_s: -240.0,
+    };
+    let two_preds = vec![
+        PredictedReflection {
+            surface: "floor".to_string(),
+            path_diff_m: 1.72,
+            delay_ms: 5.00,
+            predicted_level_db: -10.0,
+        },
+        PredictedReflection {
+            surface: "front_wall".to_string(),
+            path_diff_m: 1.76,
+            delay_ms: 5.15,
+            predicted_level_db: -11.0,
+        },
+    ];
+    let matches_1to1 = compare_etc_to_geometry(&etc_one, &two_preds, 1.5);
+    let matched_count = matches_1to1
+        .iter()
+        .filter(|m| m.measured_delay_ms.is_some())
+        .count();
+    assert_eq!(
+        matched_count, 1,
+        "M5: single measured peak must match at most 1 surface, got {matches_1to1:?}"
+    );
+    assert!(matches_1to1[0].measured_delay_ms.is_some()); // floor (err 0.05) beats front_wall (err 0.10)
+    assert!(matches_1to1[1].measured_delay_ms.is_none());
+
+    // P6: AcousticProblem.measured separates measured ETC matches from pure SBIR/image predictions.
+    let advice = build_room_advice(&geom, &[], &[], &matches_1to1, &[], &[], &MoveBoundsConfig::default()).unwrap();
+    assert!(
+        advice.problems.iter().any(|p| p.measured && matches!(p.cause, ResonanceCause::Reflection { .. })),
+        "P6: matched ETC reflection must have measured=true"
+    );
+    assert!(
+        advice.problems.iter().any(|p| !p.measured && matches!(p.cause, ResonanceCause::Sbir { .. })),
+        "P6: pure SBIR prediction must have measured=false"
+    );
+
+    // F6: Closer SBIR wall must strictly outrank farther near wall (no saturation at 1.0).
+    let mut near_geom = textbook_room();
+    near_geom.speaker_l_m = [0.20, 0.50, 1.0];
+    let sbir = predict_sbir_for_channel(&near_geom, Channel::Left, 600.0).unwrap();
+    let lw = sbir.iter().find(|s| s.surface == "left_wall").unwrap();
+    let fw = sbir.iter().find(|s| s.surface == "front_wall").unwrap();
+    assert!(
+        lw.severity_01 > fw.severity_01 && lw.severity_01 < 1.0,
+        "F6: 0.20 m wall ({:.3}) must strictly outrank 0.50 m wall ({:.3}) without saturating",
+        lw.severity_01,
+        fw.severity_01
+    );
+}

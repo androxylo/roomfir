@@ -12,7 +12,9 @@ pub const DEFAULT_SPATIAL_NULL_SPREAD_DB: f64 = 6.0;
 #[derive(Debug, Clone)]
 pub struct SpatialAverage {
     pub freqs_hz: Vec<f64>,
-    /// Power-averaged magnitude response in dB: `10 * log10(mean_m |H_m(f)|^2)`.
+    /// Power-averaged magnitude response in dB: uniform `10 * log10(mean_m |H_m(f)|^2)` when
+    /// coordinates are absent, or Gaussian distance-weighted around `listener_m` when 3D position
+    /// coordinates are provided (while `spread_db` and `std_db` remain unweighted across all positions).
     pub power_avg_db: Vec<f64>,
     /// Peak-to-trough spread across positions in dB (`max_m - min_m`, `0.0` for single position).
     pub spread_db: Vec<f64>,
@@ -85,7 +87,7 @@ pub fn spatial_power_average_weighted(
                     let d2 = dx * dx + dy * dy + dz * dz;
                     (-d2 / two_sig2).exp().max(0.15)
                 }
-                None => 0.5,
+                None => 0.15,
             };
             raw_w.push(w);
         }

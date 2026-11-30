@@ -104,19 +104,32 @@ pub fn modal_pressure_01(dims_m: [f64; 3], order: (u32, u32, u32), point_m: [f64
     prod.clamp(0.0, 1.0)
 }
 
+/// Maximum number of shoebox eigenmodes enumerated in a single `predict_modes` call (M4 DoS guard).
+pub const MAX_ENUMERATED_MODES: usize = 20_000;
+
 /// Compute exact shoebox room eigenfrequency `f(nx,ny,nz)` in Hz.
+/// Returns `f64::NAN` if any room dimension with a non-zero modal index is non-positive or non-finite.
 #[inline]
 pub fn shoebox_eigenfreq_hz(dims_m: [f64; 3], order: (u32, u32, u32)) -> f64 {
-    let term_x = f64::from(order.0) / dims_m[0];
-    let term_y = f64::from(order.1) / dims_m[1];
-    let term_z = f64::from(order.2) / dims_m[2];
-    0.5 * SPEED_OF_SOUND_M_S * (term_x * term_x + term_y * term_y + term_z * term_z).sqrt()
+    let mut sum_sq = 0.0_f64;
+    for (n, d) in [(order.0, dims_m[0]), (order.1, dims_m[1]), (order.2, dims_m[2])] {
+        if n > 0 {
+            if !d.is_finite() || d <= 0.0 {
+                return f64::NAN;
+            }
+            let term = f64::from(n) / d;
+            sum_sq += term * term;
+        }
+    }
+    0.5 * SPEED_OF_SOUND_M_S * sum_sq.sqrt()
 }
 
 /// Enumerate all rectangular shoebox eigenmodes up to `f_max_hz` (typically `300.0 Hz`), sorted by
 /// ascending frequency, with speaker excitation and listener modal-pressure levels.
 ///
-/// Pure deterministic function of [`RoomGeometryConfig`]; validates geometry first.
+/// Pure deterministic function of [`RoomGeometryConfig`]; validates geometry first and enforces an
+/// upper bound (`MAX_ENUMERATED_MODES`) so extreme room volumes + high `f_max_hz` return an error
+/// cleanly instead of hanging (M4).
 pub fn predict_modes(
     geom: &RoomGeometryConfig,
     f_max_hz: f64,
@@ -127,20 +140,51 @@ pub fn predict_modes(
     }
 
     let [lx, ly, lz] = geom.dims_m;
-    let max_nx = ((2.0 * f_max_hz * lx) / SPEED_OF_SOUND_M_S).floor() as u32;
-    let max_ny = ((2.0 * f_max_hz * ly) / SPEED_OF_SOUND_M_S).floor() as u32;
-    let max_nz = ((2.0 * f_max_hz * lz) / SPEED_OF_SOUND_M_S).floor() as u32;
+    let k_max = (2.0 * f_max_hz) / SPEED_OF_SOUND_M_S;
+    let k_max_sq = k_max * k_max;
+    let max_nx = (k_max * lx).floor() as u32;
+    let max_ny = (k_max * ly).floor() as u32;
+    let max_nz = (k_max * lz).floor() as u32;
+
+    // M4: O(1) Weyl octant volume check before iterating so e.g. 50 m cube @ 2000 Hz fails fast.
+    let weyl_est = (PI / 6.0) * f64::from(max_nx) * f64::from(max_ny) * f64::from(max_nz);
+    if weyl_est > (MAX_ENUMERATED_MODES as f64) * 1.25 {
+        return Err(format!(
+            "modal enumeration for {:.1}x{:.1}x{:.1} m up to {:.0} Hz exceeds safety limit of {MAX_ENUMERATED_MODES} modes (est ~{:.0}); reduce f_max_hz",
+            lx, ly, lz, f_max_hz, weyl_est
+        ));
+    }
+
+    let inv_lx = 1.0 / lx;
+    let inv_ly = 1.0 / ly;
 
     let mut out = Vec::new();
     for nx in 0..=max_nx {
+        let tx = f64::from(nx) * inv_lx;
+        let tx2 = tx * tx;
+        if tx2 > k_max_sq + 1e-12 {
+            break;
+        }
         for ny in 0..=max_ny {
-            for nz in 0..=max_nz {
+            let ty = f64::from(ny) * inv_ly;
+            let txy2 = tx2 + ty * ty;
+            if txy2 > k_max_sq + 1e-12 {
+                break;
+            }
+            let rem_z = (k_max_sq - txy2).max(0.0).sqrt();
+            let nz_lim = ((rem_z * lz).floor() as u32).min(max_nz);
+            for nz in 0..=nz_lim {
                 if nx == 0 && ny == 0 && nz == 0 {
                     continue;
                 }
                 let f = shoebox_eigenfreq_hz(geom.dims_m, (nx, ny, nz));
-                if f > f_max_hz + 1e-9 {
-                    continue;
+                if !f.is_finite() || f > f_max_hz + 1e-9 {
+                    break;
+                }
+                if out.len() >= MAX_ENUMERATED_MODES {
+                    return Err(format!(
+                        "modal enumeration exceeded safety limit of {MAX_ENUMERATED_MODES} modes; reduce f_max_hz"
+                    ));
                 }
                 let nonzero = usize::from(nx > 0) + usize::from(ny > 0) + usize::from(nz > 0);
                 let kind = match nonzero {

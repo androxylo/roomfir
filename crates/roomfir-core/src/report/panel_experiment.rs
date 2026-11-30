@@ -190,13 +190,16 @@ pub fn evaluate_panel_candidate_from_irs(
         let arr = find_direct_arrival(ir, None)?;
         let etc = analyze_reflections(ir, sample_rate_hz)?;
         let matches = compare_etc_to_geometry(&etc, preds, 2.0);
-        // Surface reflection level (or strongest early reflection if corner/bass-trap placement).
-        let refl_db = matches
-            .iter()
-            .find(|m| m.surface == candidate.surface)
-            .and_then(|m| m.measured_level_db)
-            .or(etc.first_reflection_level_db)
-            .unwrap_or(-35.0);
+        // M2: Use the matched target surface level when present; when a wall/floor/ceiling panel
+        // successfully absorbs its target reflection below ETC detection, fall back symmetrically
+        // to a fixed detection floor (-45 dB) instead of jumping to a different untreated wall's
+        // `etc.first_reflection_level_db`! Only fall back to `first_reflection_level_db` for
+        // non-surface corner placements (e.g. `front_left_corner` bass traps) not in `matches`.
+        const ETC_ABSORBED_FLOOR_DB: f64 = -45.0;
+        let refl_db = match matches.iter().find(|m| m.surface == candidate.surface) {
+            Some(m) => m.measured_level_db.unwrap_or(ETC_ABSORBED_FLOOR_DB),
+            None => etc.first_reflection_level_db.unwrap_or(ETC_ABSORBED_FLOOR_DB),
+        };
 
         let decay = analyze_decay(ir, sample_rate_hz, arr.peak_index, &grid, &DecayConfig::default())?;
         let f_tgt = candidate.target_freq_hz.clamp(25.0, 10_000.0);
