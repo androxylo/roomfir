@@ -178,6 +178,48 @@ fn review1_d4_d8_short_ir_decay_returns_err_and_mismatched_decay_grid_rejected()
     let small_grid = LogFreqGrid::new(20.0, 20_000.0, 12.0).unwrap();
     let flat = vec![75.0; small_grid.len()];
     assert!(analyze_bass(&small_grid.freqs_hz, &flat, Some(&decay), &ResonanceConfig::default()).is_err());
+
+    // Review 2 (Decay): slice_window_s < 0.004 must never panic in f64::clamp!
+    let mut short_win_cfg = DecayConfig::default();
+    short_win_cfg.slice_window_s = 0.002;
+    let short_dec = analyze_decay(&medium_ir, 48_000, 80, &grid, &short_win_cfg).unwrap();
+    assert!(short_dec.residual_db.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn review2_m6_missing_or_short_noise_floor_skips_annoyance_without_fabricating_thd() {
+    let grid = LogFreqGrid::standard_audio();
+    let freqs = grid.freqs_hz.clone();
+    let n = freqs.len();
+
+    // Strong "harmonic" level (50 dB SPL vs 80 dB fund = -30 dBc), but noise floor is MISSING!
+    let dist_missing = HarmonicDistortion {
+        freqs_hz: freqs.clone(),
+        fundamental_spl_db: vec![80.0; n],
+        harmonics_spl_db: vec![vec![50.0; n], vec![50.0; n]],
+        noise_floor_spl_db: vec![],
+    };
+    let a_missing = analyze_harmonics(&dist_missing, &grid, &HarmonicConfig::default()).unwrap();
+    assert!(
+        a_missing.annoyance_score_01.iter().all(|&s| s == 0.0) && a_missing.peaks.is_empty(),
+        "M6: missing noise floor must skip annoyance scoring (peaks={:?})",
+        a_missing.peaks
+    );
+
+    // Short noise-floor vector covering only the first half of bins: upper bins must be untrusted (0.0).
+    let half = n / 2;
+    let dist_short = HarmonicDistortion {
+        freqs_hz: freqs.clone(),
+        fundamental_spl_db: vec![80.0; n],
+        harmonics_spl_db: vec![vec![20.0; n], vec![50.0; n]],
+        noise_floor_spl_db: vec![20.0; half],
+    };
+    let a_short = analyze_harmonics(&dist_short, &grid, &HarmonicConfig::default()).unwrap();
+    let i_hi = (n * 3) / 4;
+    assert_eq!(
+        a_short.annoyance_score_01[i_hi], 0.0,
+        "M6: bins past end of short noise_floor_spl_db must be untrusted (0.0)"
+    );
 }
 
 #[test]

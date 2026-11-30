@@ -384,19 +384,33 @@ fn detect_low_mid_crossover(
     // baseline so an LR4 shelf isn't hidden by its own median!
     let hi_baseline = median_in_band(freqs_hz, low_mid_gd_ms, 1_200.0, 3_500.0).max(0.0);
 
+    // M7(a): Score on dimensionless excess cycles `(gd - hi_baseline) * (f / 1000.0)` matching
+    // `detect_crossover_from_curves` (analytical LR4 maximum at exact `f = f_xo`, not `0.6436*f_xo`),
+    // and require an interior local extremum so band edges (180 Hz / 1000 Hz) cannot false-trigger.
+    let cycles: Vec<f64> = freqs_hz
+        .iter()
+        .zip(low_mid_gd_ms.iter())
+        .map(|(&f, &gd)| (gd - hi_baseline).max(0.0) * (f / 1_000.0))
+        .collect();
+
     let mut best: Option<(usize, f64)> = None;
     for i in 1..(freqs_hz.len().saturating_sub(1)) {
         let f = freqs_hz[i];
         if !(180.0..=1_000.0).contains(&f) {
             continue;
         }
+        // Strictly interior to the search band so boundary slopes don't latch on 180/1000 Hz.
+        if freqs_hz[i - 1] < 180.0 || freqs_hz[i + 1] > 1_000.0 {
+            continue;
+        }
         let gd = low_mid_gd_ms[i];
         let prominence = gd - hi_baseline;
-        // Mathematical identity: for an LR4 all-pass crossover, `f * excess_gd(f)` (dimensionless
-        // excess cycles!) has its exact analytical maximum at `f = f_xo`, whereas raw `excess_gd`
-        // peaks down at `0.6436 * f_xo`! Reject extreme >10 ms spikes (room reflection nulls).
-        if (0.65..=10.0).contains(&gd) && prominence >= 0.45 {
-            let score = prominence * (f / 500.0);
+        let is_local_max = cycles[i] >= cycles[i - 1]
+            && cycles[i] >= cycles[i + 1]
+            && (cycles[i] > cycles[i - 1] || cycles[i] > cycles[i + 1]);
+        // Reject extreme >10 ms spikes (room reflection nulls).
+        if is_local_max && (0.65..=10.0).contains(&gd) && prominence >= 0.45 {
+            let score = cycles[i];
             if best.is_none_or(|(_, bs)| score > bs) {
                 best = Some((i, score));
             }
@@ -524,10 +538,14 @@ fn detect_crossover_from_curves(
 
     let search_band = |f_lo: f64, f_hi: f64| -> Option<(usize, f64)> {
         let mut best_local: Option<(usize, f64)> = None;
-        let mut best_any: Option<(usize, f64)> = None;
         for i in 1..(freqs_hz.len().saturating_sub(1)) {
             let f = freqs_hz[i];
             if !(f_lo..=f_hi).contains(&f) {
+                continue;
+            }
+            // M7(b): Require a true interior local maximum of `cycles` inside `(f_lo, f_hi)` so
+            // monotonic slopes never trigger false crossovers on the search boundary (e.g. 6 kHz).
+            if freqs_hz[i - 1] < f_lo || freqs_hz[i + 1] > f_hi {
                 continue;
             }
             let gd = excess_gd_ms[i];
@@ -535,17 +553,14 @@ fn detect_crossover_from_curves(
                 continue;
             }
             let score = cycles[i];
-            if cycles[i] >= cycles[i - 1]
+            let is_local_max = cycles[i] >= cycles[i - 1]
                 && cycles[i] >= cycles[i + 1]
-                && best_local.is_none_or(|(_, bs)| score > bs)
-            {
+                && (cycles[i] > cycles[i - 1] || cycles[i] > cycles[i + 1]);
+            if is_local_max && best_local.is_none_or(|(_, bs)| score > bs) {
                 best_local = Some((i, score));
             }
-            if best_any.is_none_or(|(_, bs)| score > bs) {
-                best_any = Some((i, score));
-            }
         }
-        best_local.or(best_any)
+        best_local
     };
 
     let best = search_band(1_000.0, 6_000.0).or_else(|| search_band(400.0, 1_000.0));

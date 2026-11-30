@@ -612,6 +612,47 @@ fn open_baffle_three_way_left_detected_and_40hz_dipole_boost_unlocked_while_righ
 }
 
 #[test]
+fn review2_m7_monotonic_excess_gd_returns_no_spurious_band_edge_crossover() {
+    use roomfir_core::analysis::phase::{PhaseAnalysis, detect_shared_crossover_hz};
+
+    // Pure minimum-phase / flat unit impulse has no crossover -> must return None (never a band edge).
+    let sr = 48_000u32;
+    let mut delta = vec![0.0_f64; 16_384];
+    delta[512] = 1.0;
+    let grid = LogFreqGrid::standard_audio();
+    let arr = find_direct_arrival(&delta, None).expect("arrival");
+    let ph = analyze_direct_phase(&delta, sr, arr, &grid).expect("phase");
+    assert!(
+        ph.detected_crossover_hz.is_none(),
+        "M7: flat unit impulse must not report a spurious crossover, got {:?}",
+        ph.detected_crossover_hz
+    );
+    assert!(
+        ph.detected_low_mid_crossover_hz.is_none(),
+        "M7: flat unit impulse must not report a spurious low-mid crossover, got {:?}",
+        ph.detected_low_mid_crossover_hz
+    );
+
+    // Strictly monotonic increasing excess GD across [400..6000 Hz] (e.g. fractional delay slope
+    // with no crossover peak!) must NOT trigger a band-edge false positive at 6000 Hz!
+    let mono_gd: Vec<f64> = grid
+        .freqs_hz
+        .iter()
+        .map(|&f| 0.05 + 0.15 * (f / 6_000.0).clamp(0.0, 2.0))
+        .collect();
+    let mono_ph = PhaseAnalysis {
+        excess_gd_ms: mono_gd,
+        excess_phase_rad: vec![0.0; grid.len()],
+        ..ph.clone()
+    };
+    let shared = detect_shared_crossover_hz(Some(&mono_ph), Some(&mono_ph));
+    assert!(
+        shared.is_none(),
+        "M7: monotonic GD slope must return None instead of band-edge false positive, got {shared:?}"
+    );
+}
+
+#[test]
 #[ignore = "local real-data diagnostic on captures/baseline_18hz"]
 fn local_baseline_18hz_topology_diagnostic() {
     use std::path::PathBuf;

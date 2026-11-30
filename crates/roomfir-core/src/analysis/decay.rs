@@ -146,7 +146,9 @@ pub fn analyze_decay(
     let mut ratio_specs: Vec<Vec<f64>> = Vec::with_capacity(delays_s.len());
     for &delay_s in &delays_s {
         let start_off = ((delay_s * fs).round() as usize).min(post_avail.saturating_sub(1));
-        let win_s = (delay_s * 2.5).clamp(0.004, cfg.slice_window_s);
+        let win_hi = cfg.slice_window_s.max(0.001);
+        let win_lo = 0.004_f64.min(win_hi);
+        let win_s = (delay_s * 2.5).clamp(win_lo, win_hi);
         let win_samples = ((win_s * fs).round() as usize)
             .clamp(64, max_win_samples)
             .min(post_avail.saturating_sub(start_off).max(64));
@@ -355,12 +357,14 @@ fn compute_windowed_slice_db(
             time_buf[i] = ir[start + i] * w;
             win_sum += w;
         }
-        // Include tiny pre-peak causal lead-in wrapped circularly if present.
+        // Include tiny pre-peak causal lead-in wrapped circularly if present, and include its
+        // window weight in `win_sum` so `residual_db` is not biased negative.
         let pre = peak_index.min(16);
         let n = time_buf.len();
         for k in 1..=pre {
             let w = 0.5 * (1.0 + (PI * (k as f64) / (pre as f64)).cos());
             time_buf[n - k] = ir[peak_index - k] * w;
+            win_sum += w;
         }
     } else {
         // Full symmetric Hann window on late slice (zero step discontinuity at both ends).

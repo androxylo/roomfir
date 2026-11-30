@@ -7,7 +7,7 @@
 //! weighted gently by human presence-band sensitivity (1–5 kHz) and guarded against room noise.
 
 use crate::analysis::decay::local_log_median;
-use crate::analysis::{LogFreqGrid, db_to_power, interp_log_freq, power_to_db};
+use crate::analysis::{LogFreqGrid, db_to_power, power_to_db};
 use crate::io::HarmonicDistortion;
 
 /// Parameters controlling perceptually weighted harmonic distortion analysis.
@@ -98,14 +98,20 @@ pub fn analyze_harmonics(
     let mut raw_h2 = vec![-120.0_f64; m];
     let mut raw_h3 = vec![-120.0_f64; m];
     let mut raw_weighted = vec![-120.0_f64; m];
+    let mut trusted_src = vec![false; m];
 
     for i in 0..m {
         let f_hz = dist.freqs_hz[i];
         let fund = *dist.fundamental_spl_db.get(i).unwrap_or(&f64::NAN);
-        let nf = *dist.noise_floor_spl_db.get(i).unwrap_or(&-200.0);
-        if !fund.is_finite() {
+        // M6: Never default missing/short noise-floor bins to -200 dB (which disables the SNR
+        // gate and fabricates distortion from ambient room noise). Require finite noise floor.
+        let Some(&nf) = dist.noise_floor_spl_db.get(i) else {
+            continue;
+        };
+        if !fund.is_finite() || !nf.is_finite() {
             continue;
         }
+        trusted_src[i] = true;
 
         let mut thd_pow = 0.0_f64;
         let mut weighted_pow = 0.0_f64;
@@ -148,10 +154,13 @@ pub fn analyze_harmonics(
         }
     }
 
-    let thd_dbc = interp_log_freq(&dist.freqs_hz, &raw_thd, &grid.freqs_hz);
-    let h2_dbc = interp_log_freq(&dist.freqs_hz, &raw_h2, &grid.freqs_hz);
-    let h3_dbc = interp_log_freq(&dist.freqs_hz, &raw_h3, &grid.freqs_hz);
-    let weighted_dbc = interp_log_freq(&dist.freqs_hz, &raw_weighted, &grid.freqs_hz);
+    // Power-domain log-freq interpolation masks -120 dB sentinels cleanly (0.0 power) instead of
+    // smearing artificial -80 dB dB-domain ramps across sparse REW gaps.
+    let thd_dbc = interp_harmonic_db_power(&dist.freqs_hz, &raw_thd, &grid.freqs_hz);
+    let h2_dbc = interp_harmonic_db_power(&dist.freqs_hz, &raw_h2, &grid.freqs_hz);
+    let h3_dbc = interp_harmonic_db_power(&dist.freqs_hz, &raw_h3, &grid.freqs_hz);
+    let weighted_dbc = interp_harmonic_db_power(&dist.freqs_hz, &raw_weighted, &grid.freqs_hz);
+    let grid_trusted = interp_trusted_mask(&dist.freqs_hz, &trusted_src, &grid.freqs_hz);
 
     // Floor empty/sub-noise bins at (threshold - 15 dB) when computing local baseline so silent
     // neighborhoods never inflate a modest distortion bump into an artificial +70 dB spike.
@@ -171,7 +180,11 @@ pub fn analyze_harmonics(
         let loc_ex = (weighted_dbc[i] - baseline[i]).max(0.0);
         local_excess_db.push(loc_ex);
 
-        if f < cfg.min_freq_hz || f > cfg.max_freq_hz || weighted_dbc[i] <= -110.0 {
+        if !grid_trusted[i]
+            || f < cfg.min_freq_hz
+            || f > cfg.max_freq_hz
+            || weighted_dbc[i] <= -110.0
+        {
             annoyance_score_01.push(0.0);
             continue;
         }
@@ -249,4 +262,69 @@ fn extract_harmonic_peaks(
         }
     }
     merged
+}
+
+/// Interpolate harmonic dBc curves onto `target_freqs` in linear power domain so `-120 dB`
+/// sentinel bins map cleanly to `0.0` power instead of pulling adjacent valid bins down by
+/// artificial log-domain ramps.
+fn interp_harmonic_db_power(src_freqs: &[f64], src_db: &[f64], target_freqs: &[f64]) -> Vec<f64> {
+    const SENTINEL_DB: f64 = -120.0;
+    let m = src_freqs.len().min(src_db.len());
+    if m == 0 {
+        return vec![SENTINEL_DB; target_freqs.len()];
+    }
+    let to_pow = |v: f64| -> f64 {
+        if !v.is_finite() || v <= -119.5 {
+            0.0
+        } else {
+            db_to_power(v)
+        }
+    };
+    target_freqs
+        .iter()
+        .map(|&f| {
+            if f <= src_freqs[0] {
+                return src_db[0];
+            }
+            if f >= src_freqs[m - 1] {
+                return src_db[m - 1];
+            }
+            let hi = src_freqs[..m].partition_point(|&sf| sf < f).clamp(1, m - 1);
+            let lo = hi - 1;
+            let f0 = src_freqs[lo].max(1e-9);
+            let f1 = src_freqs[hi].max(f0 + 1e-9);
+            let t = ((f / f0).ln() / (f1 / f0).ln()).clamp(0.0, 1.0);
+            let p0 = to_pow(src_db[lo]);
+            let p1 = to_pow(src_db[hi]);
+            let p = p0 + t * (p1 - p0);
+            if p <= 1e-12 {
+                SENTINEL_DB
+            } else {
+                power_to_db(p).max(SENTINEL_DB)
+            }
+        })
+        .collect()
+}
+
+/// Map source-bin noise-floor trust flags onto `target_freqs`: a target bin is trusted only when
+/// both bracketing source bins (or the clamped endpoint) had finite fundamental & noise-floor data.
+fn interp_trusted_mask(src_freqs: &[f64], trusted_src: &[bool], target_freqs: &[f64]) -> Vec<bool> {
+    let m = src_freqs.len().min(trusted_src.len());
+    if m == 0 {
+        return vec![false; target_freqs.len()];
+    }
+    target_freqs
+        .iter()
+        .map(|&f| {
+            if f <= src_freqs[0] {
+                return trusted_src[0];
+            }
+            if f >= src_freqs[m - 1] {
+                return trusted_src[m - 1];
+            }
+            let hi = src_freqs[..m].partition_point(|&sf| sf < f).clamp(1, m - 1);
+            let lo = hi - 1;
+            trusted_src[lo] && trusted_src[hi]
+        })
+        .collect()
 }
