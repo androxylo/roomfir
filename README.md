@@ -87,6 +87,13 @@ Build the release binary (`cargo build --release`) and add it to your MCP client
 }
 ```
 
+## Community & Discussion
+
+Join the ongoing audiophile forum threads covering both **roomfir** and **[Audiophile Player](https://github.com/androxylo/audiophile_player)** (room measurements, FIR filters, listening impressions, and Q&A):
+
+- **Super Best Audio Friends (SBAF):** [Opensource Audiophile Player](https://www.superbestaudiofriends.org/index.php?threads/opensource-audiophile-player.15837/)
+- **Head-Fi:** [Free Audiophile Player — Headless Windows WDM-KS Player, Pure f64 8fS, Up to 4M Taps, UPnP](https://www.head-fi.org/threads/free-audiophile-player-%E2%80%94-headless-windows-wdm-ks-player-pure-f64-8fs-up-to-4m-taps-upnp.982084/)
+
 ## License
 
 GPL-3.0-or-later (see [LICENSE](LICENSE)).
