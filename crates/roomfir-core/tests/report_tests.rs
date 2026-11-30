@@ -290,6 +290,84 @@ fn review3_rpt1_rpt2_rpt8_opt2_default_export_refuses_fail_md_escaped_and_waterf
 }
 
 #[test]
+fn review2_m1_l1_l5_criteria_nan_c6_summary_folded_delay_and_opt_validate() {
+    use roomfir_core::design::optimize::OptimizeConfig;
+    use roomfir_core::design::synthesize::synthesize_stereo_filter_with_phase;
+    use roomfir_core::report::criteria::evaluate_criteria;
+
+    let sr = 48_000_u32;
+    let ir_l = synth_peaking_ir(f64::from(sr), 120.0, 5.0, 3.0, 16_384, 64);
+    let ir_r = synth_peaking_ir(f64::from(sr), 120.0, 5.0, 3.0, 16_384, 64);
+    let set = MeasurementSet {
+        left: vec![make_meas("L_main", Channel::Left, sr, ir_l, true)],
+        right: vec![make_meas("R_main", Channel::Right, sr, ir_r, true)],
+        unassigned: vec![],
+    };
+    let mut cfg = RoomfirConfig::default();
+    cfg.design.taps = 65_536;
+    cfg.design.crossover_phase_linearize = true;
+    let design = design_stereo_filters(&set, &cfg).unwrap();
+
+    // C6 summary string must show actual 24.0 sample tolerance when phase linearization is enabled.
+    let crit = evaluate_criteria(&design, &cfg).unwrap();
+    let c6 = crit.checks.iter().find(|c| c.id == "C6").unwrap();
+    assert!(
+        c6.summary.contains("<=24.0"),
+        "C6 summary must display 24.0 sample tol when phase-lin active, got: {}",
+        c6.summary
+    );
+
+    // M1: Injecting NaN into target_db or realized gains must never PASS (Err or FAIL).
+    let mut nan_design = design.clone();
+    let i1k = nan_design.inspection.grid.nearest_index(1_000.0);
+    nan_design.inspection.left_target.target_db[i1k] = f64::NAN;
+    match evaluate_criteria(&nan_design, &cfg) {
+        Err(_) => {}
+        Ok(nan_crit) => {
+            assert!(!nan_crit.checks.iter().find(|c| c.id == "C1").unwrap().passed, "M1: NaN must fail C1");
+            assert!(!nan_crit.all_passed, "M1: NaN must fail all_passed");
+        }
+    }
+    let mut nan_gain_design = design.clone();
+    nan_gain_design.filter_384000.realized_gains.max_boost_db = f64::NAN;
+    let nan_c3 = evaluate_criteria(&nan_gain_design, &cfg).unwrap();
+    assert!(!nan_c3.checks.iter().find(|c| c.id == "C3").unwrap().passed, "M1: NaN G_c must fail C3");
+    assert!(!nan_c3.all_passed, "M1: NaN G_c must fail all_passed");
+
+    // L1: folded_delay_samples must equal round(delay*fs) + round(bulk*fs) even when both have .4 fractions!
+    let fs = 384_000_u32;
+    let delay_s = 10.4 / f64::from(fs); // rounds to 10
+    let bulk_s = 100.4 / f64::from(fs); // rounds to 100 -> applied = 110, whereas round(110.8) = 111!
+    let zero_phase = vec![0.0_f64; design.left_correction.freqs_hz.len()];
+    let f_l1 = synthesize_stereo_filter_with_phase(
+        &design.left_correction,
+        &design.right_correction,
+        Some(&zero_phase),
+        Some(&zero_phase),
+        bulk_s,
+        48_000,
+        fs,
+        32_768,
+        delay_s,
+        0.0,
+        cfg.design.max_boost_db,
+    )
+    .unwrap();
+    assert_eq!(
+        f_l1.folded_delay_samples,
+        (110.0, 100.0),
+        "L1: folded_delay_samples must report exact applied round(d*fs)+round(bulk*fs)"
+    );
+
+    // L5: OptimizeConfig::validate must reject negative min_score_improvement.
+    let bad_opt = OptimizeConfig {
+        min_score_improvement: -0.05,
+        ..OptimizeConfig::default()
+    };
+    assert!(bad_opt.validate().is_err(), "L5: negative min_score_improvement must be rejected");
+}
+
+#[test]
 #[ignore = "local real-data full profile export and C1-C7 audit on rs225_2.mdat"]
 fn local_rs225_2_mdat_full_profile_export_and_verify() {
     let path = PathBuf::from(

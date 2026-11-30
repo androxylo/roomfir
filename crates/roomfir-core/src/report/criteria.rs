@@ -42,7 +42,7 @@ pub struct CriteriaReport {
     pub c1_below_schroeder_max_err_db: f64,
     /// Number of in-band bins limited by boost/cut caps or C4 null guards (reported explicitly, RC2).
     pub c1_limited_or_guarded_bins: usize,
-    /// Worst-case per-position / spatial-average 1/6-oct error across positions (RC5).
+    /// Worst-case over frequency of mean per-position 1/6-oct error across listening seats (RC5).
     pub c2_spatial_max_err_db: f64,
     pub c3_realized_max_boost_db: f64,
     pub c3_below_lf_max_boost_db: f64,
@@ -131,6 +131,9 @@ pub fn evaluate_criteria(
     cfg: &RoomfirConfig,
 ) -> Result<CriteriaReport, String> {
     let grid = &design.inspection.grid;
+    if grid.len() < 2 {
+        return Err("cannot evaluate acceptance criteria on empty/degenerate frequency grid".to_string());
+    }
     let f384 = &design.filter_384000;
     let f352 = &design.filter_352800;
 
@@ -158,11 +161,16 @@ pub fn evaluate_criteria(
     let mut c1_above = 0.0_f64;
     let mut c1_below = 0.0_f64;
     let mut c1_limited_or_guarded_bins = 0usize;
+    let mut c1_non_finite = false;
     let mut c2_spatial = 0.0_f64;
+    let mut c2_non_finite = false;
     let mut c3_below_lf = 0.0_f64;
+    let mut c3_non_finite = false;
     let mut c4_null_boost = 0.0_f64;
     let mut c4_null_extra_cut = 0.0_f64;
+    let mut c4_non_finite = false;
     let mut c6_lr_max_diff_db = 0.0_f64;
+    let mut c6_non_finite = false;
 
     for (rate_idx, (real_l, real_r)) in [
         (&real_corr_l_384, &real_corr_r_384),
@@ -238,19 +246,27 @@ pub fn evaluate_criteria(
                 let c_db = real_c[i];
                 let desired = tgt[i] - meas_sm[i];
 
-                if f <= lf_rolloff && c_db > c3_below_lf {
-                    c3_below_lf = c_db;
+                if f <= lf_rolloff {
+                    if !c_db.is_finite() {
+                        c3_non_finite = true;
+                    } else if c_db > c3_below_lf {
+                        c3_below_lf = c_db;
+                    }
                 }
 
                 let is_null = ng.is_non_min_phase_null[i] || ng.is_position_null[i];
                 if is_null {
-                    if c_db > c4_null_boost {
-                        c4_null_boost = c_db;
-                    }
-                    let expected_floor = desired.min(0.0);
-                    let extra_cut = (expected_floor - c_db).max(0.0);
-                    if extra_cut > c4_null_extra_cut {
-                        c4_null_extra_cut = extra_cut;
+                    if !c_db.is_finite() || !desired.is_finite() {
+                        c4_non_finite = true;
+                    } else {
+                        if c_db > c4_null_boost {
+                            c4_null_boost = c_db;
+                        }
+                        let expected_floor = desired.min(0.0);
+                        let extra_cut = (expected_floor - c_db).max(0.0);
+                        if extra_cut > c4_null_extra_cut {
+                            c4_null_extra_cut = extra_cut;
+                        }
                     }
                     if rate_idx == 0 && f >= eff_lo && f <= eff_hi {
                         c1_limited_or_guarded_bins += 1;
@@ -268,7 +284,10 @@ pub fn evaluate_criteria(
                         }
                     } else {
                         let err = (pred6[i] - tgt6[i]).abs();
-                        if f >= DEFAULT_SCHROEDER_HZ {
+                        if !err.is_finite() {
+                            c1_non_finite = true;
+                            c2_non_finite = true;
+                        } else if f >= DEFAULT_SCHROEDER_HZ {
                             c1_above = c1_above.max(err);
                         } else {
                             c1_below = c1_below.max(err);
@@ -280,8 +299,12 @@ pub fn evaluate_criteria(
                                 .map(|pp| (pp[i] - tgt6[i]).abs())
                                 .sum::<f64>()
                                 / (pos_preds.len() as f64);
-                            c2_spatial = c2_spatial.max(mean_pos_err);
-                        } else {
+                            if !mean_pos_err.is_finite() {
+                                c2_non_finite = true;
+                            } else {
+                                c2_spatial = c2_spatial.max(mean_pos_err);
+                            }
+                        } else if err.is_finite() {
                             c2_spatial = c2_spatial.max(err);
                         }
                     }
@@ -310,18 +333,28 @@ pub fn evaluate_criteria(
                 .abs();
             if !capped_l && !capped_r && !either_null && tgt_diff < 0.25 {
                 let d = (pred_l_oct3[i] - pred_r_oct3[i]).abs();
-                if d > c6_lr_max_diff_db {
+                if !d.is_finite() {
+                    c6_non_finite = true;
+                } else if d > c6_lr_max_diff_db {
                     c6_lr_max_diff_db = d;
                 }
             }
         }
     }
 
+    let max_strict = |a: f64, b: f64| -> f64 {
+        if !a.is_finite() || !b.is_finite() {
+            f64::NAN
+        } else {
+            a.max(b)
+        }
+    };
+
     // C3: exact realized G_c measured by ap-dsp on both 352.8k & 384k FIRs (no hidden shift, DS1/RC15).
-    let c3_realized_max_boost_db = f352
-        .realized_gains
-        .max_boost_db
-        .max(f384.realized_gains.max_boost_db);
+    let c3_realized_max_boost_db = max_strict(
+        f352.realized_gains.max_boost_db,
+        f384.realized_gains.max_boost_db,
+    );
 
     // C5: measure actual pre-ringing energy before folded onset on both realized FIRs (RC6).
     // When crossover all-pass phase linearization is enabled, causal pre-alignment energy sits inside
@@ -339,7 +372,7 @@ pub fn evaluate_criteria(
     } else {
         0
     };
-    let c5_pre_ringing_db = [
+    let c5_vals = [
         measure_pre_ringing_db(
             &f352.left,
             (f352.folded_delay_samples.0.round() as usize).saturating_sub(c5_guard_352),
@@ -356,13 +389,18 @@ pub fn evaluate_criteria(
             &f384.right,
             (f384.folded_delay_samples.1.round() as usize).saturating_sub(c5_guard_384),
         ),
-    ]
-    .into_iter()
-    .fold(f64::NEG_INFINITY, f64::max);
+    ];
+    let c5_pre_ringing_db = if c5_vals.iter().any(|v| !v.is_finite()) {
+        f64::NAN
+    } else {
+        c5_vals.into_iter().fold(f64::NEG_INFINITY, f64::max)
+    };
 
     // C6: measure actual realized L/R arrival delay alignment error at 8fS (RC6).
-    let c6_delay_err_samples = measure_delay_err_samples(f352)
-        .max(measure_delay_err_samples(f384));
+    let c6_delay_err_samples = max_strict(
+        measure_delay_err_samples(f352),
+        measure_delay_err_samples(f384),
+    );
 
     let c6_delay_source = match design.inspection.alignment.delay_source {
         DelaySource::TimingReference => "timing_reference".to_string(),
@@ -370,21 +408,29 @@ pub fn evaluate_criteria(
         DelaySource::UnreferencedSkipped => "unreferenced_skipped".to_string(),
     };
 
-    let truncation_error_db = f352.truncation_error_db.max(f384.truncation_error_db);
+    let truncation_error_db = max_strict(f352.truncation_error_db, f384.truncation_error_db);
 
-    let c1_pass = c1_above <= 1.0 && c1_below <= 2.0;
-    let c2_pass = c2_spatial <= 2.0;
-    let c3_pass = c3_realized_max_boost_db <= cfg.design.max_boost_db + 0.05
+    let c1_pass = !c1_non_finite && c1_above <= 1.0 && c1_below <= 2.0;
+    let c2_pass = !c2_non_finite && c2_spatial <= 2.0;
+    let c3_pass = !c3_non_finite
+        && c3_realized_max_boost_db.is_finite()
+        && c3_realized_max_boost_db <= cfg.design.max_boost_db + 0.05
         && c3_below_lf <= 0.25;
-    let c4_pass = c4_null_boost <= 0.25 && c4_null_extra_cut <= 0.5;
+    let c4_pass = !c4_non_finite && c4_null_boost <= 0.25 && c4_null_extra_cut <= 0.5;
     let c5_limit_db = if cfg.design.crossover_phase_linearize { -40.0 } else { -120.0 };
-    let c5_pass = c5_pre_ringing_db <= c5_limit_db;
+    let c5_pass = c5_pre_ringing_db.is_finite() && c5_pre_ringing_db <= c5_limit_db;
     let c6_delay_tol_samples = if cfg.design.crossover_phase_linearize { 24.0 } else { 1.0 };
-    let c6_pass = c6_lr_max_diff_db <= 0.5 && c6_delay_err_samples <= c6_delay_tol_samples;
+    let c6_pass = !c6_non_finite
+        && c6_lr_max_diff_db <= 0.5
+        && c6_delay_err_samples.is_finite()
+        && c6_delay_err_samples <= c6_delay_tol_samples;
     // OPT2 (DS3): Gate tap-tail truncation error inside C7 so a tap-starved filter with an audible
     // truncated tail cannot silently pass C1–C9.
     const MAX_TRUNCATION_ERROR_DB: f64 = -45.0;
-    let c7_pass = f352.ultrasonic_max_dev_db <= 0.05
+    let c7_pass = f352.ultrasonic_max_dev_db.is_finite()
+        && f384.ultrasonic_max_dev_db.is_finite()
+        && truncation_error_db.is_finite()
+        && f352.ultrasonic_max_dev_db <= 0.05
         && f384.ultrasonic_max_dev_db <= 0.05
         && truncation_error_db <= MAX_TRUNCATION_ERROR_DB;
 
@@ -441,8 +487,8 @@ pub fn evaluate_criteria(
             id: "C6".to_string(),
             passed: c6_pass,
             summary: format!(
-                "L/R 1/3-oct match (200-10k Hz) = {:.2} dB (<=0.5), delay_err={:.2} smp (<=1.0), delay={}",
-                c6_lr_max_diff_db, c6_delay_err_samples, c6_delay_source
+                "L/R 1/3-oct match (200-10k Hz) = {:.2} dB (<=0.5), delay_err={:.2} smp (<={:.1}), delay={}",
+                c6_lr_max_diff_db, c6_delay_err_samples, c6_delay_tol_samples, c6_delay_source
             ),
         },
         CriterionCheck {

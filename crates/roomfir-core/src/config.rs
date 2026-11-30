@@ -559,6 +559,8 @@ pub struct VerifyConfig {
     pub t3_delta_rms_tol_db: f64,
     /// T4 (acoustic C5) max pre-ringing energy relative to main impulse peak in dB (default `-20.0` dB).
     pub t4_max_prering_db: f64,
+    /// T4 (acoustic C5) max median in-band excess group delay in milliseconds (default `6.0` ms, M3).
+    pub t4_max_excess_gd_ms: f64,
     /// T6 (acoustic C6) max L/R 1/3-octave level mismatch in 200 Hz–10 kHz (default `0.5` dB).
     pub t6_lr_level_tol_db: f64,
     /// T6 (acoustic C6) max inter-channel acoustic arrival delay error in microseconds (default `150.0` us).
@@ -583,6 +585,7 @@ impl Default for VerifyConfig {
             t2_below_schroeder_tol_db: 2.0,
             t3_delta_rms_tol_db: 1.5,
             t4_max_prering_db: -20.0,
+            t4_max_excess_gd_ms: 6.0,
             t6_lr_level_tol_db: 0.5,
             t6_lr_delay_tol_us: 150.0,
             t8_max_thd_percent: 5.0,
@@ -635,6 +638,7 @@ impl VerifyConfig {
             ("verify.t2_above_schroeder_tol_db", self.t2_above_schroeder_tol_db),
             ("verify.t2_below_schroeder_tol_db", self.t2_below_schroeder_tol_db),
             ("verify.t3_delta_rms_tol_db", self.t3_delta_rms_tol_db),
+            ("verify.t4_max_excess_gd_ms", self.t4_max_excess_gd_ms),
             ("verify.t6_lr_level_tol_db", self.t6_lr_level_tol_db),
             ("verify.t6_lr_delay_tol_us", self.t6_lr_delay_tol_us),
             ("verify.t8_max_thd_percent", self.t8_max_thd_percent),

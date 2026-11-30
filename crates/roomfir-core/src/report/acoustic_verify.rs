@@ -346,14 +346,22 @@ pub fn evaluate_acoustic_verification(
             let off_r = median_diff_in_band(freqs, &rb_oct6, &seed_r6, 200.0, 4_000.0);
             let shared_off = 0.5 * (off_l + off_r);
             let mut max_err = 0.0_f64;
+            let mut t1_non_finite = !shared_off.is_finite();
             for (i, &f) in freqs.iter().enumerate() {
                 if (40.0..=10_000.0).contains(&f) {
-                    max_err = max_err
-                        .max(((lb_oct6[i] - shared_off) - seed_l6[i]).abs())
-                        .max(((rb_oct6[i] - shared_off) - seed_r6[i]).abs());
+                    let el = ((lb_oct6[i] - shared_off) - seed_l6[i]).abs();
+                    let er = ((rb_oct6[i] - shared_off) - seed_r6[i]).abs();
+                    if !el.is_finite() || !er.is_finite() {
+                        t1_non_finite = true;
+                    } else {
+                        max_err = max_err.max(el).max(er);
+                    }
                 }
             }
-            (Some(max_err), max_err <= cfg.verify.t1_bypass_tol_db)
+            (
+                Some(if t1_non_finite { f64::NAN } else { max_err }),
+                !t1_non_finite && max_err <= cfg.verify.t1_bypass_tol_db,
+            )
         }
         _ => (None, false),
     };
@@ -369,6 +377,7 @@ pub fn evaluate_acoustic_verification(
     let mut t2_oct24_max_err_db = 0.0_f64;
     let mut t2_guarded_bins = 0usize;
     let mut t2_evaluated_bins = 0usize;
+    let mut t2_non_finite = !active_shared_off.is_finite();
     let active_hi = reference
         .eff_hi_hz
         .min(0.42 * f64::from(session.capture_rate_hz));
@@ -410,16 +419,21 @@ pub fn evaluate_acoustic_verification(
             t2_evaluated_bins += 1;
             let e6 = ((oct6[i] - active_shared_off) - tgt6[i]).abs();
             let e24 = ((oct24[i] - active_shared_off) - tgt_raw[i]).abs();
-            t2_oct24_max_err_db = t2_oct24_max_err_db.max(e24);
-            if f >= DEFAULT_SCHROEDER_HZ {
-                t2_above = t2_above.max(e6);
+            if !e6.is_finite() || !e24.is_finite() {
+                t2_non_finite = true;
             } else {
-                t2_below = t2_below.max(e6);
+                t2_oct24_max_err_db = t2_oct24_max_err_db.max(e24);
+                if f >= DEFAULT_SCHROEDER_HZ {
+                    t2_above = t2_above.max(e6);
+                } else {
+                    t2_below = t2_below.max(e6);
+                }
             }
         }
     }
-    // OPT5 / RPT5: require a minimum number of evaluated bins so a degenerate band never vacuously passes!
-    let t2_passed = t2_evaluated_bins >= MIN_EVAL_BINS
+    // OPT5 / RPT5 + M1: require a minimum number of evaluated bins and finite errors (never let NaN pass!).
+    let t2_passed = !t2_non_finite
+        && t2_evaluated_bins >= MIN_EVAL_BINS
         && t2_above <= cfg.verify.t2_above_schroeder_tol_db
         && t2_below <= cfg.verify.t2_below_schroeder_tol_db;
     let c8_passed = t2_passed;
@@ -468,12 +482,22 @@ pub fn evaluate_acoustic_verification(
 
     let prering_l = measure_acoustic_prering_db(ir_la, session.capture_rate_hz)?;
     let prering_r = measure_acoustic_prering_db(ir_ra, session.capture_rate_hz)?;
-    let t4_pre_ringing_db = prering_l.max(prering_r);
+    let t4_non_finite = !prering_l.is_finite() || !prering_r.is_finite();
+    let t4_pre_ringing_db = if t4_non_finite { f64::NAN } else { prering_l.max(prering_r) };
 
     let egd_l = measure_excess_gd_median_ms(ir_la, session.capture_rate_hz)?;
     let egd_r = measure_excess_gd_median_ms(ir_ra, session.capture_rate_hz)?;
-    let t4_excess_gd_median_ms = egd_l.abs().max(egd_r.abs());
-    let t4_passed = t4_pre_ringing_db <= cfg.verify.t4_max_prering_db;
+    let egd_non_finite = !egd_l.is_finite() || !egd_r.is_finite();
+    let t4_excess_gd_median_ms = if egd_non_finite {
+        f64::NAN
+    } else {
+        egd_l.abs().max(egd_r.abs())
+    };
+    // M3 + M1: gate T4/C5 on BOTH pre-ringing AND measured median excess group delay!
+    let t4_passed = !t4_non_finite
+        && !egd_non_finite
+        && t4_pre_ringing_db <= cfg.verify.t4_max_prering_db
+        && t4_excess_gd_median_ms <= cfg.verify.t4_max_excess_gd_ms;
 
     // ── T5: Room reflections / ETC (+ optional shoebox geometry comparison) ───────────────
     let t5_etc_left = analyze_reflections(ir_la, session.capture_rate_hz)?;
@@ -495,6 +519,7 @@ pub fn evaluate_acoustic_verification(
     let ra_oct3 = smooth_fractional_octave(freqs, &fr_ra, 1.0 / 3.0)?;
     let mut t6_lr_level_max_diff_db = 0.0_f64;
     let mut t6_evaluated_bins = 0usize;
+    let mut t6_non_finite = false;
     for (i, &f) in freqs.iter().enumerate() {
         if !(200.0..=10_000.0).contains(&f) {
             continue;
@@ -502,15 +527,26 @@ pub fn evaluate_acoustic_verification(
         let guarded = reference.guarded_or_capped_left.get(i).copied().unwrap_or(false)
             || reference.guarded_or_capped_right.get(i).copied().unwrap_or(false);
         let tgt_diff = (reference.target_left_db[i] - reference.target_right_db[i]).abs();
+        if !tgt_diff.is_finite() {
+            t6_non_finite = true;
+            continue;
+        }
         if !guarded && tgt_diff < 0.25 {
             t6_evaluated_bins += 1;
-            t6_lr_level_max_diff_db = t6_lr_level_max_diff_db.max((la_oct3[i] - ra_oct3[i]).abs());
+            let d = (la_oct3[i] - ra_oct3[i]).abs();
+            if !d.is_finite() {
+                t6_non_finite = true;
+            } else {
+                t6_lr_level_max_diff_db = t6_lr_level_max_diff_db.max(d);
+            }
         }
     }
     let arr_l_s = total_arrival_seconds(&session.left_active, session.capture_rate_hz)?;
     let arr_r_s = total_arrival_seconds(&session.right_active, session.capture_rate_hz)?;
     let t6_lr_delay_diff_us = (arr_l_s - arr_r_s).abs() * 1_000_000.0;
-    let t6_passed = t6_evaluated_bins >= MIN_EVAL_BINS
+    let t6_passed = !t6_non_finite
+        && t6_lr_delay_diff_us.is_finite()
+        && t6_evaluated_bins >= MIN_EVAL_BINS
         && t6_lr_level_max_diff_db <= cfg.verify.t6_lr_level_tol_db
         && t6_lr_delay_diff_us <= cfg.verify.t6_lr_delay_tol_us;
 
@@ -562,8 +598,12 @@ pub fn evaluate_acoustic_verification(
     .iter()
     .map(|p| p.distortion.capture_clipped_samples)
     .sum();
-    let t8_passed =
-        t8_max_thd_percent <= cfg.verify.t8_max_thd_percent && t8_capture_clipped_samples == 0;
+    let t8_non_finite = active_passes
+        .iter()
+        .any(|p| !p.distortion.broadband_thd_percent.is_finite());
+    let t8_passed = !t8_non_finite
+        && t8_max_thd_percent <= cfg.verify.t8_max_thd_percent
+        && t8_capture_clipped_samples == 0;
 
     // ── T9: Headroom / playback overs ─────────────────────────────────────────────────────
     let all_passes = [
@@ -574,16 +614,22 @@ pub fn evaluate_acoustic_verification(
         &session.right_active,
         &session.both_active,
     ];
+    let t9_non_finite = all_passes.iter().any(|p| !p.playback_peak_abs.is_finite());
     let max_play_peak = all_passes
         .iter()
         .map(|p| p.playback_peak_abs)
         .fold(0.0_f64, f64::max);
-    let t9_playback_peak_dbfs = 20.0 * max_play_peak.max(1e-15).log10();
+    let t9_playback_peak_dbfs = if t9_non_finite {
+        f64::NAN
+    } else {
+        20.0 * max_play_peak.max(1e-15).log10()
+    };
     let t9_playback_clipped_samples: usize = all_passes
         .iter()
         .map(|p| p.playback_clipped_samples)
         .sum();
-    let t9_passed = t9_playback_clipped_samples == 0
+    let t9_passed = !t9_non_finite
+        && t9_playback_clipped_samples == 0
         && t8_capture_clipped_samples == 0
         && t9_playback_peak_dbfs <= 0.0;
 
@@ -641,8 +687,11 @@ pub fn evaluate_acoustic_verification(
             id: "T4/C5".to_string(),
             passed: t4_passed,
             summary: format!(
-                "acoustic pre-ringing = {:.1} dB (<={:.1} dB), median excess GD = {:.2} ms",
-                t4_pre_ringing_db, cfg.verify.t4_max_prering_db, t4_excess_gd_median_ms
+                "acoustic pre-ringing = {:.1} dB (<={:.1} dB), median excess GD = {:.2} ms (<={:.1} ms)",
+                t4_pre_ringing_db,
+                cfg.verify.t4_max_prering_db,
+                t4_excess_gd_median_ms,
+                cfg.verify.t4_max_excess_gd_ms
             ),
         },
         CriterionCheck {

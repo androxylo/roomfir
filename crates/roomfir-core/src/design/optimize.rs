@@ -97,6 +97,12 @@ impl OptimizeConfig {
                 self.max_residual_trim_db
             ));
         }
+        if !self.min_score_improvement.is_finite() || self.min_score_improvement < 0.0 {
+            return Err(format!(
+                "optimize.min_score_improvement={} must be finite and >= 0.0",
+                self.min_score_improvement
+            ));
+        }
         Ok(())
     }
 }
@@ -416,6 +422,10 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
         };
         iterations.push(iter_rep);
 
+        // L4: snapshot current-iteration live distortion before `session` may move into `best_session`.
+        let cur_dist_l = session.left_active.measurement.distortion.clone();
+        let cur_dist_r = session.right_active.measurement.distortion.clone();
+
         if is_new_best {
             best_passes_gates = iter_passes_gates;
             best_score = score;
@@ -431,12 +441,6 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
         }
 
         // Compute damped, C3/C4/C7-safe & distortion-guarded residual magnitude updates for L & R.
-        let dist_l = best_session
-            .as_ref()
-            .and_then(|s| s.left_active.measurement.distortion.as_ref());
-        let dist_r = best_session
-            .as_ref()
-            .and_then(|s| s.right_active.measurement.distortion.as_ref());
         let next_left_corr = update_correction_curve_from_residual(
             &current_design.left_correction,
             &inspection.left.smoothed_mag_db,
@@ -444,7 +448,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             &aligned_l,
             &inspection.left.null_guard,
             inspection.left_target.lf_rolloff_hz,
-            dist_l,
+            cur_dist_l.as_ref(),
             meas_sr,
             cfg,
             opt_cfg,
@@ -456,7 +460,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             &aligned_r,
             &inspection.right.null_guard,
             inspection.right_target.lf_rolloff_hz,
-            dist_r,
+            cur_dist_r.as_ref(),
             meas_sr,
             cfg,
             opt_cfg,
@@ -766,7 +770,7 @@ fn update_correction_curve_from_residual(
         // below `lf_rolloff_hz`), AND live H2/H3 excursion guard (< 80 Hz above -20 dBc = 10%).
         let guarded = null_guard.is_non_min_phase_null[i]
             || null_guard.is_position_null[i]
-            || null_guard.null_severity_01[i] > 0.15;
+            || null_guard.null_severity_01[i] > 0.1;
         let high_lf_distortion = f < 80.0
             && live_distortion.is_some_and(|d| {
                 if d.freqs_hz.is_empty() {

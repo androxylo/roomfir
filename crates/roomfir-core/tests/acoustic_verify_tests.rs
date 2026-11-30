@@ -579,3 +579,123 @@ fn phase6_tier_a_and_tier_b_full_player_pipeline_agree_and_pass_c8_c9() {
         "Tier A vs Tier B max diff (40 Hz - 15 kHz) = {max_tier_diff:.3} dB (expected < 0.25 dB)"
     );
 }
+
+#[test]
+fn review2_m1_m3_nan_and_excess_gd_fail_acoustic_gates() {
+    let sr = 48_000u32;
+    let cfg = fast_test_config();
+    let room_l = peaking_biquad_ir(sr, 120.0, 5.0, 3.0, 8_192);
+    let room_r = peaking_biquad_ir(sr, 120.0, 5.0, 3.0, 8_192);
+    let seed_meas = MeasurementSet {
+        left: vec![make_seed_measurement("L_main", Channel::Left, sr, room_l.clone())],
+        right: vec![make_seed_measurement("R_main", Channel::Right, sr, room_r.clone())],
+        unassigned: vec![],
+    };
+    let design = design_stereo_filters(&seed_meas, &cfg).expect("design");
+    let f384 = &design.filter_384000;
+    let active_hash = stereo_ir_fingerprint(f384.sample_rate_hz, &f384.left, &f384.right);
+    let reference =
+        AcousticReference::from_design(&design, &cfg, Some(active_hash.clone())).expect("ref");
+    let mut sim = SimulatedRoomTransceiver::new(sr, room_l, room_r);
+    let stop = AtomicBool::new(false);
+    let sess = run_verification_session(
+        &mut sim,
+        &f384.left,
+        &f384.right,
+        f384.sample_rate_hz,
+        &DualMicCalibration::default(),
+        &SessionConfig {
+            verify: cfg.verify.clone(),
+            mic_angle_deg: 90.0,
+            position_label: "main".to_string(),
+            position_m: None,
+            campaign_pass_offset: 0,
+            campaign_total_passes: None,
+            playback_gain_db: -3.0,
+            active_profile_hash: Some(active_hash),
+            tail_s: 0.45,
+            playback_tier: PlaybackTier::TierAFilterIsolation,
+            reject_clipped_capture: true,
+        },
+        &stop,
+    )
+    .expect("session");
+
+    // M1: Injecting NaN into target_left_db must never PASS (either Err or FAIL T2/C8/T6/C9).
+    let mut nan_ref = reference.clone();
+    let i1k = nan_ref.grid.nearest_index(1_000.0);
+    nan_ref.target_left_db[i1k] = f64::NAN;
+    match evaluate_acoustic_verification(&sess, &nan_ref, &cfg) {
+        Err(_) => {}
+        Ok(rep_nan_tgt) => {
+            assert!(!rep_nan_tgt.t2_passed && !rep_nan_tgt.c8_passed, "M1: NaN target must fail T2/C8");
+            assert!(!rep_nan_tgt.t6_passed, "M1: NaN target must fail T6");
+            assert!(!rep_nan_tgt.c9_passed, "M1: NaN target must fail C9");
+        }
+    }
+
+    // M1: Injecting NaN into playback_peak_abs / THD (bypassing smoothing!) must FAIL T8/T9 & C9.
+    let mut nan_peak_sess = sess.clone();
+    nan_peak_sess.left_active.playback_peak_abs = f64::NAN;
+    let rep_nan_t9 = evaluate_acoustic_verification(&nan_peak_sess, &reference, &cfg).expect("t9");
+    assert!(!rep_nan_t9.t9_passed && !rep_nan_t9.c9_passed, "M1: NaN playback peak must fail T9 & C9");
+
+    let mut nan_thd_sess = sess.clone();
+    nan_thd_sess.left_active.distortion.broadband_thd_percent = f64::NAN;
+    let rep_nan_t8 = evaluate_acoustic_verification(&nan_thd_sess, &reference, &cfg).expect("t8");
+    assert!(!rep_nan_t8.t8_passed && !rep_nan_t8.c9_passed, "M1: NaN THD must fail T8 & C9");
+
+    // M3: Inject purely causal excess phase (2nd-order all-pass biquad cascade at 1 kHz) into
+    // `left_active` IR so magnitude & pre-ringing stay clean while excess group delay exceeds
+    // `t4_max_excess_gd_ms` -> must FAIL T4/C5 and C9!
+    let mut egd_sess = sess.clone();
+    let fs_cap = egd_sess.capture_rate_hz as f64;
+    let w0 = 2.0 * std::f64::consts::PI * 1000.0 / fs_cap;
+    let alpha = w0.sin() / (2.0 * 0.8);
+    let a0 = 1.0 + alpha;
+    let b0 = (1.0 - alpha) / a0;
+    let b1 = (-2.0 * w0.cos()) / a0;
+    let b2 = (1.0 + alpha) / a0;
+    let a1 = (-2.0 * w0.cos()) / a0;
+    let a2 = (1.0 - alpha) / a0;
+    for _ in 0..8 {
+        let mut x1 = 0.0;
+        let mut x2 = 0.0;
+        let mut y1 = 0.0;
+        let mut y2 = 0.0;
+        for sample in egd_sess
+            .left_active
+            .measurement
+            .ir
+            .as_mut()
+            .expect("ir")
+            .iter_mut()
+        {
+            let x0 = *sample;
+            let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1;
+            x1 = x0;
+            y2 = y1;
+            y1 = y0;
+            *sample = y0;
+        }
+    }
+    let mut tight_gd_cfg = cfg.clone();
+    tight_gd_cfg.verify.t4_max_excess_gd_ms = 0.10;
+    let rep_gd = evaluate_acoustic_verification(&egd_sess, &reference, &tight_gd_cfg).expect("gd eval");
+    assert!(
+        rep_gd.t4_pre_ringing_db <= tight_gd_cfg.verify.t4_max_prering_db,
+        "M3 setup: causal all-pass must keep pre-ringing passing (got {:.2} dB)",
+        rep_gd.t4_pre_ringing_db
+    );
+    assert!(
+        rep_gd.t4_excess_gd_median_ms > tight_gd_cfg.verify.t4_max_excess_gd_ms,
+        "M3 setup: causal all-pass must raise excess GD above 0.10 ms (got {:.3} ms)",
+        rep_gd.t4_excess_gd_median_ms
+    );
+    assert!(
+        !rep_gd.t4_passed && !rep_gd.c9_passed,
+        "M3: T4/C5 must fail when excess GD ({:.3} ms) exceeds t4_max_excess_gd_ms",
+        rep_gd.t4_excess_gd_median_ms
+    );
+}

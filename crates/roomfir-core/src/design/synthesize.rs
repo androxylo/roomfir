@@ -338,6 +338,18 @@ pub fn synthesize_stereo_filter_with_phase(
 
         let realized_gains = measure_stereo_ir_gains(&left, &right)?;
         let overshoot = realized_gains.max_boost_db - max_boost_cap_db;
+        // L1: report exact applied integer tap shift `round(delay*fs) + round(bulk*fs)` matching
+        // `synthesize_channel_with_phase` so C5/C6 never see a ±1 sample rounding discrepancy.
+        let bulk_l = if left_phase_corr_rad.is_some() {
+            (eff_bulk_s * fs).round()
+        } else {
+            0.0
+        };
+        let bulk_r = if right_phase_corr_rad.is_some() {
+            (eff_bulk_s * fs).round()
+        } else {
+            0.0
+        };
         last_result = Some(SynthesizedStereoFilter {
             sample_rate_hz: target_rate_hz,
             taps,
@@ -347,8 +359,8 @@ pub fn synthesize_stereo_filter_with_phase(
             truncation_error_db: trunc_l.max(trunc_r),
             ultrasonic_max_dev_db: ultra_l.max(ultra_r),
             folded_delay_samples: (
-                ((left_delay_s + eff_bulk_s) * fs).round(),
-                ((right_delay_s + eff_bulk_s) * fs).round(),
+                (left_delay_s * fs).round() + bulk_l,
+                (right_delay_s * fs).round() + bulk_r,
             ),
             ultrasonic_ref_db: 0.0,
         });
