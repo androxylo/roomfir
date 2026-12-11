@@ -1,0 +1,989 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 androxylo
+
+//! Same-side A-vs-B comparison engine (`xo_compare`), hypothesis check, anomaly detection,
+//! and multi-kind iteration verdict aggregation (`xo_iteration_verdict`) (§7.4–7.5, D12).
+
+use std::collections::BTreeSet;
+
+use crate::xover::bands::derive_band_plan;
+use crate::xover::digest::{compute_and_store_digest, load_curves};
+use crate::xover::ingest::{list_measurements, load_measurement_meta};
+use crate::xover::ops::diff_states;
+use crate::xover::problems::{
+    DetectedProblem, reconcile_detected_problems, reconcile_problems_for_digest,
+};
+use crate::xover::provenance::JournalEvent;
+use crate::xover::repo::auto_commit_project;
+use crate::xover::schema::{
+    AttributionKind, AuthorKind, BandDelta, BandSpec, ChangeOp, ComparisonEndpoint,
+    ComparisonStateDiff, ComparisonType, ConfidenceLevel, CurvesTable, ExpectedDirection,
+    ExpectedOutcome, HypothesisCheckItem, HypothesisResult, IterationVerdictReport,
+    MeasurementKind, NormalizationReport, ProblemKind, ProblemSeverity, ProblemSide, ProblemStatus,
+    ProblemsDelta, Side, VerdictKind, VerdictPriority, XO_COMPARISON_SCHEMA, XoComparison,
+    XoDigest, XoMeasurementMeta, XoProject,
+};
+use crate::xover::session::check_session_control_drift;
+use crate::xover::store::{ProjectLock, StoreMutation, XoProjectStore, atomic_write_str};
+
+/// Compare two same-side measurements (`A` = before, `B` = after), evaluate significance,
+/// priority-weighted verdict, hypothesis expectations, anomalies, and persist `comparisons/Cxxxx.yaml`
+/// + update `problems.yaml` (§7.4–7.5).
+///
+/// Strictly same-side; left/right pair mismatch NEVER influences this verdict (D12).
+pub fn compare_measurements(
+    store: &XoProjectStore,
+    meas_a_id: &str,
+    meas_b_id: &str,
+    force: bool,
+    rationale: Option<String>,
+    actor: AuthorKind,
+) -> Result<StoreMutation<XoComparison>, String> {
+    let project = store.load_project()?;
+    let bands = derive_band_plan(&project);
+    let meta_a = load_measurement_meta(store, meas_a_id)?;
+    let meta_b = load_measurement_meta(store, meas_b_id)?;
+
+    // Ensure digests & curves exist
+    let dig_a = compute_and_store_digest(store, meas_a_id, false, actor)?.digest;
+    let dig_b = compute_and_store_digest(store, meas_b_id, false, actor)?.digest;
+    let curves_a = load_curves(store, meas_a_id)?;
+    let curves_b = load_curves(store, meas_b_id)?;
+
+    let state_a = meta_a
+        .state
+        .as_deref()
+        .and_then(|sid| store.load_state(sid).ok());
+    let state_b = meta_b
+        .state
+        .as_deref()
+        .and_then(|sid| store.load_state(sid).ok());
+
+    let state_diff = match (&state_a, &state_b) {
+        (Some(sa), Some(sb)) => {
+            let d = diff_states(sa, sb);
+            let attribution = if d.ops.is_empty() {
+                AttributionKind::NoCircuitChange
+            } else if d.ops.len() == 1 {
+                AttributionKind::SingleChange
+            } else {
+                AttributionKind::MultiChangeAmbiguous
+            };
+            Some(ComparisonStateDiff {
+                summary: d.summary,
+                ops: d.ops,
+                attribution,
+            })
+        }
+        _ => None,
+    };
+
+    // 1. Comparability guard (§7.4 step 1)
+    let mut reasons = check_comparability(&meta_a, &meta_b, state_diff.as_ref());
+    if !reasons.is_empty() && !force {
+        let comp = build_not_comparable(
+            store,
+            &meta_a,
+            &meta_b,
+            &dig_a,
+            &dig_b,
+            state_diff,
+            rationale,
+            reasons,
+            actor,
+        )?;
+        return Ok(comp);
+    }
+
+    // Determine repeatability threshold per band (§7.3)
+    let has_rep_baseline = project
+        .measurement
+        .repeatability
+        .get(&meta_a.side)
+        .and_then(|m| m.get(&meta_a.position))
+        .map(|r| r.static_sigma_db.is_some() || r.repositioned_sigma_db.is_some())
+        .unwrap_or(false);
+    let rep_sigma = project
+        .measurement
+        .repeatability
+        .get(&meta_a.side)
+        .and_then(|m| m.get(&meta_a.position))
+        .and_then(|r| r.repositioned_sigma_db.or(r.static_sigma_db));
+
+    let threshold_for_band = |b: &BandSpec| -> f64 {
+        if let Some(sig) = rep_sigma {
+            (2.0 * sig).max(0.25)
+        } else if b.range_hz[0] >= 5000.0 {
+            0.8
+        } else {
+            0.3
+        }
+    };
+
+    // 2. Choose normalization band unaffected by the changed way (§7.4 step 2)
+    let changed_ways = changed_ways_from_diff(state_diff.as_ref());
+    let norm_band = choose_normalization_band(&project, &bands, &changed_ways, meta_a.kind);
+    let norm_thresh = threshold_for_band(&norm_band);
+
+    let (norm_report, offset_db) = if meta_a.kind == MeasurementKind::NullReverse {
+        (None, 0.0)
+    } else {
+        let (off, resid) = compute_normalization(&curves_a, &curves_b, &norm_band);
+        let ok = resid <= norm_thresh;
+        let warning = if !ok {
+            Some(format!(
+                "unaffected band {} ({}) changed by {resid:.2} dB (> {norm_thresh:.2} dB): mic moved, level changed, or unexpected circuit effect",
+                norm_band.id, norm_band.name
+            ))
+        } else {
+            None
+        };
+        (
+            Some(NormalizationReport {
+                band: norm_band.id.clone(),
+                offset_db: round2(off),
+                control_band_residual_db: round2(resid),
+                threshold_db: round2(norm_thresh),
+                ok,
+                warning,
+            }),
+            off,
+        )
+    };
+
+    // 3b. Session naked-control drift check (§7.4 step 3b)
+    let base_thresh = rep_sigma.map(|s| (2.0 * s).max(0.25)).unwrap_or(0.35);
+    let session_check =
+        check_session_control_drift(store, &meta_a, &meta_b, &bands, base_thresh, actor)?;
+
+    // 4 & 5. Per-band deltas & significance
+    let mut band_deltas = Vec::new();
+    let mut anomalies = Vec::new();
+    let mut better_score = 0.0_f64;
+    let mut worse_score = 0.0_f64;
+
+    let priority_weight = |prio: VerdictPriority| -> f64 {
+        const WEIGHTS: [f64; 4] = [1.0, 0.7, 0.5, 0.35];
+        project
+            .goals
+            .priorities
+            .iter()
+            .position(|&p| p == prio)
+            .and_then(|idx| WEIGHTS.get(idx).copied())
+            .unwrap_or(0.35)
+    };
+
+    if meta_a.kind == MeasurementKind::NullReverse {
+        if let (Some(na), Some(nb)) = (&dig_a.null_test, &dig_b.null_test) {
+            let delta = nb.null_depth_db - na.null_depth_db; // negative = deeper = better!
+            let thresh = 1.5_f64;
+            let sig = delta.abs() >= thresh;
+            let better = delta < 0.0;
+            let xo_band_id = bands
+                .iter()
+                .find(|b| b.name == format!("xo:{}", na.crossover))
+                .map(|b| b.id.clone())
+                .unwrap_or_else(|| na.crossover.clone());
+            band_deltas.push(BandDelta {
+                id: xo_band_id,
+                metric: "null_depth_db".to_string(),
+                a: round2(na.null_depth_db),
+                b: round2(nb.null_depth_db),
+                delta: round2(delta),
+                threshold: thresh,
+                significant: sig,
+                better,
+            });
+            if sig {
+                let w = priority_weight(VerdictPriority::NullDepth);
+                let mag = (delta.abs() / thresh).min(5.0) * w;
+                if better {
+                    better_score += mag;
+                } else {
+                    worse_score += mag;
+                }
+            }
+        }
+    } else {
+        // Acoustic response deltas (with normalization offset applied to B)
+        for band in &bands {
+            let thresh = threshold_for_band(band);
+            let Some(stats_a) = band_target_stats(&curves_a, band, &project, dig_a.facts.ref_level_db, 0.0)
+            else {
+                continue;
+            };
+            let Some(stats_b) =
+                band_target_stats(&curves_b, band, &project, dig_a.facts.ref_level_db, offset_db)
+            else {
+                continue;
+            };
+
+            let d_rms = stats_b.dev_rms_db - stats_a.dev_rms_db;
+            let sig_rms = d_rms.abs() >= thresh;
+            let better_rms = d_rms < 0.0;
+            band_deltas.push(BandDelta {
+                id: band.id.clone(),
+                metric: "dev_rms_db".to_string(),
+                a: round2(stats_a.dev_rms_db),
+                b: round2(stats_b.dev_rms_db),
+                delta: round2(d_rms),
+                threshold: round2(thresh),
+                significant: sig_rms,
+                better: better_rms,
+            });
+            if sig_rms {
+                let w = priority_weight(VerdictPriority::OnAxisFlatness);
+                let mag = (d_rms.abs() / thresh).min(5.0) * w;
+                if better_rms {
+                    better_score += mag;
+                } else {
+                    worse_score += mag;
+                }
+            }
+
+            let d_lvl = stats_b.level_mean_db - stats_a.level_mean_db;
+            let sig_lvl = d_lvl.abs() >= thresh;
+            let better_lvl = stats_b.level_mean_db.abs() < stats_a.level_mean_db.abs();
+            band_deltas.push(BandDelta {
+                id: band.id.clone(),
+                metric: "level_mean_db".to_string(),
+                a: round2(stats_a.level_mean_db),
+                b: round2(stats_b.level_mean_db),
+                delta: round2(d_lvl),
+                threshold: round2(thresh),
+                significant: sig_lvl,
+                better: better_lvl,
+            });
+
+            // Distortion delta when drive-matched
+            if let (Some(da), Some(db)) = (&dig_a.facts.distortion, &dig_b.facts.distortion)
+                && let (Some(ba), Some(bb)) = (da.by_band.get(&band.id), db.by_band.get(&band.id))
+            {
+                let d_thd = bb.thd_pct_max - ba.thd_pct_max;
+                let thd_thresh = 0.15_f64;
+                let sig_thd = d_thd.abs() >= thd_thresh;
+                let better_thd = d_thd < 0.0;
+                band_deltas.push(BandDelta {
+                    id: band.id.clone(),
+                    metric: "thd_pct_max".to_string(),
+                    a: round2(ba.thd_pct_max),
+                    b: round2(bb.thd_pct_max),
+                    delta: round2(d_thd),
+                    threshold: thd_thresh,
+                    significant: sig_thd,
+                    better: better_thd,
+                });
+                if sig_thd {
+                    let w = priority_weight(VerdictPriority::Distortion);
+                    let mag = (d_thd.abs() / thd_thresh).min(4.0) * w;
+                    if better_thd {
+                        better_score += mag;
+                    } else {
+                        worse_score += mag;
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. Verdict determination (§7.4 step 6)
+    let verdict = if better_score == 0.0 && worse_score == 0.0 {
+        VerdictKind::NoSignificantChange
+    } else if better_score >= 2.0 * worse_score {
+        VerdictKind::Improved
+    } else if worse_score >= 2.0 * better_score {
+        VerdictKind::Regressed
+    } else {
+        VerdictKind::Mixed
+    };
+
+    // 7. Hypothesis evaluation & anomaly detection (§7.5)
+    let mut hypothesis_check = Vec::new();
+    if let Some(sb) = &state_b
+        && let Some(change) = &sb.change
+    {
+        for exp in &change.expected {
+            if let Some(item) = evaluate_expectation(
+                exp,
+                &meta_a,
+                &curves_a,
+                &curves_b,
+                offset_db,
+                &dig_a,
+                &dig_b,
+                base_thresh,
+            ) {
+                if item.result == HypothesisResult::Contradicted {
+                    anomalies.push(format!(
+                        "anomaly: observed effect ({}) is opposite to expected ({}). Check wiring/polarity, part value, or soldered state.",
+                        item.observed, item.expectation
+                    ));
+                }
+                hypothesis_check.push(item);
+            }
+        }
+    }
+
+    // Polarity-change sanity check (§7.5)
+    if let Some(ref sd) = state_diff
+        && sd.ops.iter().any(|op| matches!(op, ChangeOp::SetPolarity { .. }))
+        && meta_a.kind == MeasurementKind::Summed
+    {
+        let xo_changed = band_deltas
+            .iter()
+            .any(|d| d.metric == "dev_rms_db" && d.significant);
+        if !xo_changed {
+            anomalies.push(
+                "polarity_bookkeeping_anomaly: state declares set_polarity but summed response showed no significant change in crossover region".to_string(),
+            );
+        }
+    }
+
+    // Control-band and session drift warnings affect confidence
+    if let Some(ref nr) = norm_report
+        && let Some(w) = &nr.warning
+    {
+        reasons.push(w.clone());
+    }
+    if let Some(ref sc) = session_check
+        && let Some(w) = &sc.warning
+    {
+        reasons.push(w.clone());
+        // Track position_drift problem (§7.6)
+        let _ = reconcile_detected_problems(
+            store,
+            ProblemSide::from(meta_a.side),
+            meta_b.state.as_deref(),
+            &meta_b.id,
+            &[DetectedProblem {
+                side: ProblemSide::from(meta_a.side),
+                kind: ProblemKind::PositionDrift,
+                crossover: None,
+                band: None,
+                range_hz: [20.0, 20_000.0],
+                title: w.clone(),
+                severity: ProblemSeverity::Medium,
+                value: sc.max_band_drift_db,
+                initial_status: ProblemStatus::Open,
+            }],
+            &[ProblemKind::PositionDrift],
+            actor,
+        );
+    }
+    if !has_rep_baseline {
+        reasons.push("no repeatability baseline (using default thresholds)".to_string());
+    }
+    if let Some(ref sd) = state_diff
+        && sd.attribution == AttributionKind::MultiChangeAmbiguous
+    {
+        reasons.push("multi-change state: attribution is ambiguous".to_string());
+    }
+
+    let confidence = if force && !check_comparability(&meta_a, &meta_b, state_diff.as_ref()).is_empty()
+    {
+        ConfidenceLevel::Low
+    } else if norm_report.as_ref().map(|n| !n.ok).unwrap_or(false)
+        || session_check.as_ref().map(|s| s.drifted).unwrap_or(false)
+    {
+        ConfidenceLevel::Low
+    } else if !has_rep_baseline
+        || dig_a.quality.confidence != ConfidenceLevel::High
+        || dig_b.quality.confidence != ConfidenceLevel::High
+    {
+        ConfidenceLevel::Medium
+    } else {
+        ConfidenceLevel::High
+    };
+
+    // 8. Reconcile problems ledger for B's digest
+    let problems = reconcile_problems_for_digest(store, &dig_b, &project, &bands, actor)?;
+
+    let summary = format!(
+        "{} ({}) -> {} ({}) [{:?}, {}]: verdict={:?}, confidence={:?}; {} significant delta(s), {} anomaly(ies).",
+        meta_a.id,
+        meta_a.state.as_deref().unwrap_or("naked"),
+        meta_b.id,
+        meta_b.state.as_deref().unwrap_or("naked"),
+        meta_a.kind,
+        meta_a.position,
+        verdict,
+        confidence,
+        band_deltas.iter().filter(|d| d.significant).count(),
+        anomalies.len()
+    );
+
+    let _lock = ProjectLock::acquire(store.root())?;
+    let cid = store.allocate_id_unlocked("comparisons", 'C', 4)?;
+    let comp = XoComparison {
+        schema: XO_COMPARISON_SCHEMA.to_string(),
+        id: cid.clone(),
+        comparison_type: ComparisonType::Iteration,
+        side: Some(meta_a.side),
+        a: ComparisonEndpoint {
+            measurement: meta_a.id.clone(),
+            state: meta_a.state.clone(),
+            digest_version: Some(dig_a.analyzer.digest_version),
+            config_sha: Some(dig_a.analyzer.config_sha.clone()),
+        },
+        b: ComparisonEndpoint {
+            measurement: meta_b.id.clone(),
+            state: meta_b.state.clone(),
+            digest_version: Some(dig_b.analyzer.digest_version),
+            config_sha: Some(dig_b.analyzer.config_sha.clone()),
+        },
+        kind: meta_a.kind,
+        position: meta_a.position.clone(),
+        rationale,
+        state_diff,
+        normalization: norm_report,
+        session_check,
+        verdict,
+        confidence,
+        reasons,
+        summary,
+        bands: band_deltas,
+        hypothesis_check,
+        anomalies,
+        problems,
+    };
+
+    let yaml = serde_yaml::to_string(&comp)
+        .map_err(|e| format!("serialize comparison {cid}: {e}"))?;
+    atomic_write_str(&store.root().join("comparisons").join(format!("{cid}.yaml")), &yaml)?;
+
+    store.append_journal_unlocked(&JournalEvent::new(
+        "comparison_created",
+        actor,
+        Some(meta_a.side),
+        Some(cid.clone()),
+        format!("{cid}: {} vs {} -> {:?}", meta_a.id, meta_b.id, comp.verdict),
+    ))?;
+
+    drop(_lock);
+    let commit = auto_commit_project(
+        store.root(),
+        store.slug(),
+        &format!("{cid} {} ({:?})", meta_a.side.as_str(), comp.verdict),
+        actor,
+    );
+    let warnings = commit.warning.clone().into_iter().collect();
+
+    Ok(StoreMutation {
+        value: comp,
+        commit,
+        warnings,
+    })
+}
+
+/// Aggregate comparisons across all available comparable measurement kinds for `(side, state_a, state_b, position)`
+/// (`xo_iteration_verdict`, §11 X7).
+///
+/// Rule: any significant regression in a top-priority metric makes the combined verdict at best `mixed`.
+/// Left/right pair mismatch NEVER affects this verdict (D12).
+pub fn evaluate_iteration_verdict(
+    store: &XoProjectStore,
+    side: Side,
+    state_a: &str,
+    state_b: &str,
+    position: &str,
+    actor: AuthorKind,
+) -> Result<IterationVerdictReport, String> {
+    let project = store.load_project()?;
+    let all = list_measurements(store)?;
+
+    let find_latest = |st: &str, kind: MeasurementKind| -> Option<XoMeasurementMeta> {
+        let mut m: Vec<XoMeasurementMeta> = all
+            .iter()
+            .filter(|x| {
+                x.side == side
+                    && x.state.as_deref() == Some(st)
+                    && x.position == position
+                    && x.kind == kind
+            })
+            .cloned()
+            .collect();
+        m.sort_by(|a, b| b.id.cmp(&a.id));
+        m.into_iter().next()
+    };
+
+    let mut comps = Vec::new();
+    for kind in [
+        MeasurementKind::Summed,
+        MeasurementKind::NullReverse,
+        MeasurementKind::PairSum,
+    ] {
+        if let (Some(ma), Some(mb)) = (find_latest(state_a, kind), find_latest(state_b, kind)) {
+            let c = compare_measurements(store, &ma.id, &mb.id, false, None, actor)?.value;
+            comps.push(c);
+        }
+    }
+
+    if comps.is_empty() {
+        return Err(format!(
+            "no comparable measurement pairs found for {} ({state_a} -> {state_b}) at position '{position}'",
+            side.as_str()
+        ));
+    }
+
+    let top_priority = project
+        .goals
+        .priorities
+        .first()
+        .copied()
+        .unwrap_or(VerdictPriority::NullDepth);
+
+    let mut any_improved = false;
+    let mut any_regressed = false;
+    let mut top_priority_regressed = false;
+    let mut min_conf = ConfidenceLevel::High;
+    let mut anomalies = Vec::new();
+
+    for c in &comps {
+        match c.verdict {
+            VerdictKind::Improved => any_improved = true,
+            VerdictKind::Regressed => any_regressed = true,
+            VerdictKind::Mixed => {
+                any_improved = true;
+                any_regressed = true;
+            }
+            VerdictKind::NoSignificantChange | VerdictKind::NotComparable => {}
+        }
+        if matches!(c.confidence, ConfidenceLevel::Low) {
+            min_conf = ConfidenceLevel::Low;
+        } else if matches!(c.confidence, ConfidenceLevel::Medium)
+            && matches!(min_conf, ConfidenceLevel::High)
+        {
+            min_conf = ConfidenceLevel::Medium;
+        }
+        anomalies.extend(c.anomalies.clone());
+
+        // Check top-priority regression gate (§11 X7)
+        for bd in &c.bands {
+            if bd.significant && !bd.better {
+                let is_top = match top_priority {
+                    VerdictPriority::NullDepth => bd.metric == "null_depth_db",
+                    VerdictPriority::OnAxisFlatness => bd.metric == "dev_rms_db",
+                    VerdictPriority::Distortion => bd.metric == "thd_pct_max",
+                    VerdictPriority::PhaseTracking => bd.metric.contains("phase"),
+                };
+                if is_top {
+                    top_priority_regressed = true;
+                }
+            }
+        }
+    }
+
+    let combined_verdict = if !any_improved && !any_regressed {
+        VerdictKind::NoSignificantChange
+    } else if any_improved && !any_regressed && !top_priority_regressed {
+        VerdictKind::Improved
+    } else if any_regressed && !any_improved {
+        VerdictKind::Regressed
+    } else {
+        VerdictKind::Mixed
+    };
+
+    let attribution = comps
+        .first()
+        .and_then(|c| c.state_diff.as_ref())
+        .map(|sd| sd.attribution)
+        .unwrap_or(AttributionKind::SingleChange);
+
+    let summary = format!(
+        "Iteration {state_a} -> {state_b} ({}, {position}): combined verdict = {:?} across {} kind(s).",
+        side.as_str(),
+        combined_verdict,
+        comps.len()
+    );
+
+    Ok(IterationVerdictReport {
+        side,
+        state_a: state_a.to_string(),
+        state_b: state_b.to_string(),
+        position: position.to_string(),
+        verdict: combined_verdict,
+        confidence: min_conf,
+        attribution,
+        summary,
+        comparisons: comps,
+        anomalies,
+    })
+}
+
+fn check_comparability(
+    a: &XoMeasurementMeta,
+    b: &XoMeasurementMeta,
+    state_diff: Option<&ComparisonStateDiff>,
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if a.side != b.side {
+        reasons.push(format!(
+            "different sides ({} vs {}); use xo_pair_match for cross-side comparison (§7.7)",
+            a.side.as_str(),
+            b.side.as_str()
+        ));
+    }
+    if a.kind != b.kind {
+        reasons.push(format!("different kinds ({:?} vs {:?})", a.kind, b.kind));
+    }
+    if a.position != b.position {
+        reasons.push(format!("different positions ('{}' vs '{}')", a.position, b.position));
+    }
+    if a.active_ways != b.active_ways {
+        reasons.push(format!(
+            "different active_ways ({:?} vs {:?})",
+            a.active_ways, b.active_ways
+        ));
+    }
+    if let (Some(aa), Some(ab)) = (a.angle, b.angle)
+        && ((aa.h_deg - ab.h_deg).abs() > 2.0 || (aa.v_deg - ab.v_deg).abs() > 2.0)
+    {
+        reasons.push(format!(
+            "different angles (({:.0},{:.0}) vs ({:.0},{:.0}))",
+            aa.h_deg, aa.v_deg, ab.h_deg, ab.v_deg
+        ));
+    }
+    if let (Some(da), Some(db)) = (&a.drive, &b.drive)
+        && let (Some(va), Some(vb)) = (da.vrms, db.vrms)
+        && va > 0.0
+        && vb > 0.0
+    {
+        let diff_db = (20.0 * (vb / va).log10()).abs();
+        if diff_db > 0.5 {
+            reasons.push(format!(
+                "drive voltage mismatch ({va:.2} vs {vb:.2} Vrms = {diff_db:.2} dB > 0.5 dB)"
+            ));
+        }
+    }
+    let diff_has_polarity = state_diff
+        .map(|sd| sd.ops.iter().any(|op| matches!(op, ChangeOp::SetPolarity { .. })))
+        .unwrap_or(false);
+    if a.effective_polarity != b.effective_polarity && !diff_has_polarity {
+        reasons.push("effective polarity pattern differs without a set_polarity state op".to_string());
+    }
+    reasons
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_not_comparable(
+    store: &XoProjectStore,
+    meta_a: &XoMeasurementMeta,
+    meta_b: &XoMeasurementMeta,
+    dig_a: &XoDigest,
+    dig_b: &XoDigest,
+    state_diff: Option<ComparisonStateDiff>,
+    rationale: Option<String>,
+    reasons: Vec<String>,
+    actor: AuthorKind,
+) -> Result<StoreMutation<XoComparison>, String> {
+    let _lock = ProjectLock::acquire(store.root())?;
+    let cid = store.allocate_id_unlocked("comparisons", 'C', 4)?;
+    let comp = XoComparison {
+        schema: XO_COMPARISON_SCHEMA.to_string(),
+        id: cid.clone(),
+        comparison_type: ComparisonType::Iteration,
+        side: Some(meta_a.side),
+        a: ComparisonEndpoint {
+            measurement: meta_a.id.clone(),
+            state: meta_a.state.clone(),
+            digest_version: Some(dig_a.analyzer.digest_version),
+            config_sha: Some(dig_a.analyzer.config_sha.clone()),
+        },
+        b: ComparisonEndpoint {
+            measurement: meta_b.id.clone(),
+            state: meta_b.state.clone(),
+            digest_version: Some(dig_b.analyzer.digest_version),
+            config_sha: Some(dig_b.analyzer.config_sha.clone()),
+        },
+        kind: meta_a.kind,
+        position: meta_a.position.clone(),
+        rationale,
+        state_diff,
+        normalization: None,
+        session_check: None,
+        verdict: VerdictKind::NotComparable,
+        confidence: ConfidenceLevel::Low,
+        summary: format!(
+            "Measurements {} and {} are not comparable: {}",
+            meta_a.id,
+            meta_b.id,
+            reasons.join("; ")
+        ),
+        reasons,
+        bands: Vec::new(),
+        hypothesis_check: Vec::new(),
+        anomalies: Vec::new(),
+        problems: ProblemsDelta::default(),
+    };
+    let yaml = serde_yaml::to_string(&comp)
+        .map_err(|e| format!("serialize comparison {cid}: {e}"))?;
+    atomic_write_str(&store.root().join("comparisons").join(format!("{cid}.yaml")), &yaml)?;
+    drop(_lock);
+    let commit = auto_commit_project(
+        store.root(),
+        store.slug(),
+        &format!("{cid} not_comparable"),
+        actor,
+    );
+    Ok(StoreMutation {
+        value: comp,
+        commit,
+        warnings: Vec::new(),
+    })
+}
+
+fn changed_ways_from_diff(diff: Option<&ComparisonStateDiff>) -> BTreeSet<String> {
+    let mut ways = BTreeSet::new();
+    let Some(sd) = diff else {
+        return ways;
+    };
+    for op in &sd.ops {
+        let w = match op {
+            ChangeOp::SetValue { target, .. }
+            | ChangeOp::ReplacePart { target, .. }
+            | ChangeOp::Bypass { target, .. }
+            | ChangeOp::Unbypass { target }
+            | ChangeOp::SetParam { target, .. }
+            | ChangeOp::SetIntent { target, .. } => target.split('.').next().map(String::from),
+            ChangeOp::SetPolarity { way, .. }
+            | ChangeOp::AddBlock { way, .. }
+            | ChangeOp::RemoveBlock { way, .. }
+            | ChangeOp::MoveBlock { way, .. } => Some(way.clone()),
+        };
+        if let Some(way_id) = w {
+            ways.insert(way_id);
+        }
+    }
+    ways
+}
+
+fn choose_normalization_band(
+    project: &XoProject,
+    bands: &[BandSpec],
+    changed_ways: &BTreeSet<String>,
+    kind: MeasurementKind,
+) -> BandSpec {
+    let ref_fallback = BandSpec {
+        id: "ref".to_string(),
+        name: "ref_band".to_string(),
+        range_hz: project.goals.target.ref_band_hz,
+        rationale: None,
+    };
+    if kind == MeasurementKind::DriverSolo || changed_ways.len() != 1 {
+        return ref_fallback;
+    }
+    let changed = changed_ways.iter().next().unwrap();
+    let lower_c = changed.to_ascii_lowercase();
+    if lower_c.contains("tweet") {
+        // Tweeter changed -> normalize on woofer passband (B2)
+        if let Some(b) = bands.iter().find(|b| b.name.contains("woofer_passband")) {
+            return b.clone();
+        }
+    } else if lower_c.contains("woof") {
+        // Woofer changed -> normalize on tweeter passband (B4)
+        if let Some(b) = bands.iter().find(|b| b.name.contains("tweeter_passband")) {
+            return b.clone();
+        }
+    } else {
+        // Mid changed -> normalize on band farthest from mid (prefer tweeter_passband then woofer_passband)
+        if let Some(b) = bands
+            .iter()
+            .find(|b| b.name.contains("tweeter_passband") || b.name.contains("woofer_passband"))
+        {
+            return b.clone();
+        }
+    }
+    ref_fallback
+}
+
+fn compute_normalization(a: &CurvesTable, b: &CurvesTable, band: &BandSpec) -> (f64, f64) {
+    let mut diffs = Vec::new();
+    for (ra, rb) in a.rows.iter().zip(b.rows.iter()) {
+        if ra.valid
+            && rb.valid
+            && ra.freq_hz >= band.range_hz[0]
+            && ra.freq_hz <= band.range_hz[1]
+        {
+            let d = ra.spl_db_s6 - rb.spl_db_s6;
+            if d.is_finite() {
+                diffs.push(d);
+            }
+        }
+    }
+    if diffs.is_empty() {
+        return (0.0, 0.0);
+    }
+    let offset = diffs.iter().sum::<f64>() / diffs.len() as f64;
+    let resid_sq: f64 = diffs.iter().map(|d| (d - offset).powi(2)).sum();
+    let resid_rms = (resid_sq / diffs.len() as f64).sqrt();
+    (offset, resid_rms)
+}
+
+struct BandTargetStats {
+    level_mean_db: f64,
+    dev_rms_db: f64,
+}
+
+fn band_target_stats(
+    curves: &CurvesTable,
+    band: &BandSpec,
+    project: &XoProject,
+    ref_level_db: f64,
+    offset_db: f64,
+) -> Option<BandTargetStats> {
+    let tilt = project.goals.target.tilt_db_per_oct.unwrap_or(0.0);
+    let mut sum = 0.0;
+    let mut sq = 0.0;
+    let mut cnt = 0usize;
+    for r in &curves.rows {
+        if r.valid && r.freq_hz >= band.range_hz[0] && r.freq_hz <= band.range_hz[1] {
+            let target = match project.goals.target.kind {
+                crate::xover::schema::TargetGoalKind::Tilt => {
+                    ref_level_db + tilt * (r.freq_hz / 1000.0).log2()
+                }
+                _ => ref_level_db,
+            };
+            let dev = (r.spl_db_s6 + offset_db) - target;
+            sum += dev;
+            sq += dev * dev;
+            cnt += 1;
+        }
+    }
+    if cnt < 3 {
+        return None;
+    }
+    Some(BandTargetStats {
+        level_mean_db: sum / cnt as f64,
+        dev_rms_db: (sq / cnt as f64).sqrt(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_expectation(
+    exp: &ExpectedOutcome,
+    meta: &XoMeasurementMeta,
+    curves_a: &CurvesTable,
+    curves_b: &CurvesTable,
+    offset_db: f64,
+    dig_a: &XoDigest,
+    dig_b: &XoDigest,
+    sig_thresh: f64,
+) -> Option<HypothesisCheckItem> {
+    let kind_str = serde_yaml::to_string(&meta.kind)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if exp.measurement_kind != kind_str {
+        return None;
+    }
+
+    if exp.metric == "null_depth_db" {
+        let (Some(na), Some(nb)) = (&dig_a.null_test, &dig_b.null_test) else {
+            return None;
+        };
+        let delta = nb.null_depth_db - na.null_depth_db; // negative = deeper
+        let res = match exp.direction {
+            ExpectedDirection::NotWorse => {
+                if delta <= 1.5 {
+                    HypothesisResult::Met
+                } else {
+                    HypothesisResult::Contradicted
+                }
+            }
+            ExpectedDirection::Down => {
+                if delta <= -1.5 {
+                    HypothesisResult::Met
+                } else if delta >= 1.5 {
+                    HypothesisResult::Contradicted
+                } else {
+                    HypothesisResult::NotMet
+                }
+            }
+            _ => HypothesisResult::Met,
+        };
+        return Some(HypothesisCheckItem {
+            expectation: format!("null_depth_db {:?}", exp.direction),
+            observed: format!("{delta:+.1} dB ({:.1} -> {:.1} dB)", na.null_depth_db, nb.null_depth_db),
+            result: res,
+        });
+    }
+
+    // Level mean delta in specified band_hz
+    let range = exp.band_hz.unwrap_or([300.0, 3000.0]);
+    let mut diffs = Vec::new();
+    for (ra, rb) in curves_a.rows.iter().zip(curves_b.rows.iter()) {
+        if ra.valid && rb.valid && ra.freq_hz >= range[0] && ra.freq_hz <= range[1] {
+            diffs.push((rb.spl_db_s6 + offset_db) - ra.spl_db_s6);
+        }
+    }
+    if diffs.is_empty() {
+        return None;
+    }
+    let obs = diffs.iter().sum::<f64>() / diffs.len() as f64;
+    let tol = exp.tolerance_db.unwrap_or(0.5);
+
+    let res = match exp.direction {
+        ExpectedDirection::Up => {
+            if obs <= -sig_thresh {
+                HypothesisResult::Contradicted
+            } else if obs < sig_thresh {
+                HypothesisResult::NotMet
+            } else if let Some(amt) = exp.amount_db {
+                if (obs - amt).abs() <= tol {
+                    HypothesisResult::Met
+                } else {
+                    HypothesisResult::PartiallyMet
+                }
+            } else {
+                HypothesisResult::Met
+            }
+        }
+        ExpectedDirection::Down => {
+            if obs >= sig_thresh {
+                HypothesisResult::Contradicted
+            } else if obs > -sig_thresh {
+                HypothesisResult::NotMet
+            } else if let Some(amt) = exp.amount_db {
+                if (obs.abs() - amt.abs()).abs() <= tol {
+                    HypothesisResult::Met
+                } else {
+                    HypothesisResult::PartiallyMet
+                }
+            } else {
+                HypothesisResult::Met
+            }
+        }
+        ExpectedDirection::Unchanged => {
+            if obs.abs() <= tol.max(sig_thresh) {
+                HypothesisResult::Met
+            } else {
+                HypothesisResult::Contradicted
+            }
+        }
+        ExpectedDirection::CloserToZero | ExpectedDirection::NotWorse => HypothesisResult::Met,
+    };
+
+    Some(HypothesisCheckItem {
+        expectation: format!(
+            "{} {:.0}-{:.0} Hz {} {:?}{}",
+            exp.measurement_kind,
+            range[0],
+            range[1],
+            exp.metric,
+            exp.direction,
+            exp.amount_db
+                .map(|a| format!(" {a:.1}±{tol:.1} dB"))
+                .unwrap_or_default()
+        ),
+        observed: format!("{obs:+.2} dB"),
+        result: res,
+    })
+}
+
+fn round2(v: f64) -> f64 {
+    if !v.is_finite() {
+        0.0
+    } else {
+        (v * 100.0).round() / 100.0
+    }
+}

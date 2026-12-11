@@ -1,0 +1,738 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 androxylo
+
+//! Step X7 tests: comparability guard, way-aware normalization & control-band violation,
+//! session naked-control drift, hypothesis evaluation & contradicted anomaly, 4-state
+//! iteration verdict sequence & problem lifecycle (including sticky accepted/wontfix),
+//! top-priority regression cap, and informational L/R pair match + decomposition (D12).
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use roomfir_core::xover::compare::{compare_measurements, evaluate_iteration_verdict};
+use roomfir_core::xover::ingest::{ImportMappingItem, import_measurements};
+use roomfir_core::xover::null_test::evaluate_null_test;
+use roomfir_core::xover::pair::evaluate_pair_match;
+use roomfir_core::xover::problems::{load_problems_ledger, update_problem_status};
+use roomfir_core::xover::schema::{
+    AuthorKind, BandPlanSpec, BlockKind, BlockSpec, ChangeOp, ConfidenceLevel, CrossoverPoint,
+    DriverMounting, DriverSpec, ExpectedDirection, ExpectedOutcome, HypothesisResult,
+    ImpedanceExpr, InactiveHandling, MeasurementDefaults, MeasurementKind, MicPosition,
+    NetworkItem, PartSpec, Polarity, ProblemKind, ProblemSide, ProblemStatus, ProjectGoals, Side,
+    SpeakerSpec, StateKind, StateStatus, TargetGoal, TargetGoalKind, TimingBasis, VerdictKind,
+    VerdictPriority, WaySpec, XoProject, XoState,
+};
+use roomfir_core::xover::store::XoProjectStore;
+use roomfir_core::xover::units::UnitField;
+use roomfir_core::xover::{XO_PROJECT_SCHEMA, XO_STATE_SCHEMA};
+
+use support::xo_synth::{
+    DriverModel, GoldenScenarios, SessionOffset, synthesize_ir, write_mono_f32_wav,
+};
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!(
+        "roomfir_x7_{tag}_{}_{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    )
+    .replace(['(', ')', ' '], "_"));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn make_x7_store(root: &std::path::Path) -> XoProjectStore {
+    let mut drivers = BTreeMap::new();
+    for w in ["woofer", "tweeter"] {
+        drivers.insert(
+            w.to_string(),
+            DriverSpec {
+                model: format!("Sample {w}"),
+                library: None,
+                nominal_impedance_ohm: Some(8.0),
+                datasheet: None,
+                baffle_position_mm: None,
+                acoustic_depth_mm: None,
+                units: BTreeMap::new(),
+            },
+        );
+    }
+    let mut positions = BTreeMap::new();
+    positions.insert(
+        "P1".into(),
+        MicPosition {
+            description: Some("1m on-axis".into()),
+            distance_m: Some(1.0),
+            axis: Some("tweeter".into()),
+            h_deg: Some(0.0),
+            v_deg: Some(0.0),
+            nearfield: false,
+        },
+    );
+    positions.insert(
+        "P2".into(),
+        MicPosition {
+            description: Some("off-axis".into()),
+            distance_m: Some(1.0),
+            axis: Some("tweeter".into()),
+            h_deg: Some(30.0),
+            v_deg: Some(0.0),
+            nearfield: false,
+        },
+    );
+
+    let proj = XoProject {
+        schema: XO_PROJECT_SCHEMA.into(),
+        name: "X7 Compare Test".into(),
+        created: "2026-12-11".into(),
+        description: None,
+        sides: vec![Side::Left, Side::Right],
+        active_state: BTreeMap::new(),
+        champion_state: BTreeMap::new(),
+        speaker: SpeakerSpec {
+            ways: vec!["woofer".into(), "tweeter".into()],
+            cabinet: None,
+        },
+        drivers,
+        crossovers: vec![CrossoverPoint {
+            id: "X1".into(),
+            between: ["woofer".into(), "tweeter".into()],
+            target_hz: 2200.0,
+            tolerance_oct: 0.2,
+            alignment_intent: Some("LR4".into()),
+            min_null_depth_db: 20.0,
+        }],
+        goals: ProjectGoals {
+            target: TargetGoal {
+                kind: TargetGoalKind::Flat,
+                tilt_db_per_oct: None,
+                curve_file: None,
+                ref_band_hz: [300.0, 3000.0],
+            },
+            tolerance_db: 1.0,
+            priorities: vec![
+                VerdictPriority::NullDepth,
+                VerdictPriority::OnAxisFlatness,
+                VerdictPriority::Distortion,
+                VerdictPriority::PhaseTracking,
+            ],
+            distortion_limits: None,
+            pair_match: None,
+        },
+        band_plan: BandPlanSpec::Auto,
+        measurement: MeasurementDefaults {
+            reference_drive_vrms: 2.83,
+            timing_default: TimingBasis::None,
+            mic: None,
+            default_position: Some("P1".into()),
+            positions,
+            repeatability: BTreeMap::new(),
+        },
+    };
+
+    let mut tw_parts = BTreeMap::new();
+    tw_parts.insert(
+        "series".into(),
+        ImpedanceExpr::Part(PartSpec {
+            r: Some(UnitField::text("4.7R")),
+            measured: Some(UnitField::text("4.71R")),
+            ..Default::default()
+        }),
+    );
+    tw_parts.insert(
+        "shunt".into(),
+        ImpedanceExpr::Part(PartSpec {
+            r: Some(UnitField::text("10R")),
+            measured: Some(UnitField::text("10.01R")),
+            ..Default::default()
+        }),
+    );
+    let mut ways = BTreeMap::new();
+    ways.insert(
+        "woofer".into(),
+        WaySpec {
+            driver: "woofer".into(),
+            polarity: Polarity::Normal,
+            alignment_intent: Some("LR4@2200Hz".into()),
+            network: Vec::new(),
+        },
+    );
+    ways.insert(
+        "tweeter".into(),
+        WaySpec {
+            driver: "tweeter".into(),
+            polarity: Polarity::Normal,
+            alignment_intent: Some("LR4@2200Hz".into()),
+            network: vec![NetworkItem::Block(BlockSpec {
+                block: BlockKind::Lpad,
+                id: "lpad".into(),
+                order: None,
+                topology: None,
+                role: None,
+                kind: None,
+                target: None,
+                target_hz: None,
+                target_db: None,
+                mode: None,
+                alignment_intent: None,
+                intent: None,
+                bypassed: None,
+                parts: tw_parts,
+            })],
+        },
+    );
+    let base_l = XoState {
+        schema: XO_STATE_SCHEMA.into(),
+        id: "S0001".into(),
+        side: Some(Side::Left),
+        title: "Baseline".into(),
+        parent: None,
+        based_on: None,
+        asymmetry_reason: None,
+        rationale: None,
+        created: "2026-12-11".into(),
+        author: Some(AuthorKind::Mcp),
+        tags: Vec::new(),
+        status: StateStatus::Active,
+        notes: None,
+        change: None,
+        kind: StateKind::Passive,
+        ways,
+    };
+
+    XoProjectStore::init(root, "x7-proj", proj, Some(base_l), None, AuthorKind::Mcp)
+        .unwrap()
+        .value
+}
+
+#[allow(clippy::too_many_arguments)]
+fn import_ir(
+    store: &XoProjectStore,
+    root: &std::path::Path,
+    fname: &str,
+    ir: &[f64],
+    side: Side,
+    state: Option<&str>,
+    session: &str,
+    kind: MeasurementKind,
+    ways: Vec<&str>,
+    xo: Option<&str>,
+    flip: Option<&str>,
+    pos: &str,
+) -> String {
+    let p = root.join(fname);
+    write_mono_f32_wav(&p, 48_000, ir).unwrap();
+    let mut pol_ov = BTreeMap::new();
+    if let Some(fw) = flip {
+        pol_ov.insert(fw.to_string(), Polarity::Inverted);
+    }
+    let item = ImportMappingItem {
+        rew_index: 0,
+        side,
+        state: state.map(String::from),
+        session: Some(session.to_string()),
+        kind,
+        active_ways: ways.into_iter().map(String::from).collect(),
+        inactive_handling: InactiveHandling::Disconnected,
+        polarity_override: pol_ov,
+        crossover: xo.map(String::from),
+        position: pos.to_string(),
+        angle: None,
+        drive: None,
+        timing: None,
+        gating: None,
+        mounting: if kind.is_networkless() {
+            Some(DriverMounting::InCabinet)
+        } else {
+            None
+        },
+        probe: None,
+        fir: None,
+        conditions: None,
+        repeat_of: None,
+    };
+    import_measurements(store, &p, &[item], AuthorKind::Mcp)
+        .unwrap()
+        .value[0]
+        .id
+        .clone()
+}
+
+#[test]
+fn end_to_end_four_state_iteration_verdicts_hypothesis_and_problem_lifecycle() {
+    let root = temp_dir("lifecycle_4states");
+    let store = make_x7_store(&root);
+
+    // State S0001 (baseline): tweeter -2.2 dB shelf + 15° phase error
+    let mut spk1 = GoldenScenarios::phase_error_15deg();
+    spk1.ways[1].gain_trim_db = -2.2;
+    let s1_sum = import_ir(
+        &store,
+        &root,
+        "s1_sum.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk1.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Left,
+        Some("S0001"),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    let s1_null = import_ir(
+        &store,
+        &root,
+        "s1_null.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk1.eval_sum(&["woofer", "tweeter"], Some("tweeter"), f)
+        }),
+        Side::Left,
+        Some("S0001"),
+        "SE0001",
+        MeasurementKind::NullReverse,
+        vec!["woofer", "tweeter"],
+        Some("X1"),
+        Some("tweeter"),
+        "P1",
+    );
+    let _ = evaluate_null_test(&store, &s1_null, Some(&s1_sum), AuthorKind::Mcp).unwrap();
+
+    // State S0003: raise tweeter L-pad series 4.7R -> 3.3R (closes -2.2 dB shelf, keeps 15° phase error)
+    let s3 = store
+        .create_state_from_ops(
+            "S0001",
+            vec![ChangeOp::SetValue {
+                target: "tweeter.lpad.series".into(),
+                from: Some(UnitField::text("4.7R")),
+                to: UnitField::text("3.3R"),
+            }],
+            "Raise tweeter level +2.2 dB".into(),
+            Some("Close tweeter shelf".into()),
+            Some("Tweeter band up +2.2 dB".into()),
+            vec![ExpectedOutcome {
+                measurement_kind: "summed".into(),
+                band_hz: Some([4400.0, 10_000.0]),
+                metric: "level_mean_db".into(),
+                direction: ExpectedDirection::Up,
+                amount_db: Some(2.2),
+                tolerance_db: Some(0.5),
+            }],
+            None,
+            true,
+            AuthorKind::Mcp,
+        )
+        .unwrap()
+        .value;
+    assert_eq!(s3.id, "S0003");
+
+    let spk3 = GoldenScenarios::phase_error_15deg(); // 0 dB trim (shelf closed), still 15° phase error
+    let s3_sum = import_ir(
+        &store,
+        &root,
+        "s3_sum.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk3.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Left,
+        Some("S0003"),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    let s3_null = import_ir(
+        &store,
+        &root,
+        "s3_null.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk3.eval_sum(&["woofer", "tweeter"], Some("tweeter"), f)
+        }),
+        Side::Left,
+        Some("S0003"),
+        "SE0001",
+        MeasurementKind::NullReverse,
+        vec!["woofer", "tweeter"],
+        Some("X1"),
+        Some("tweeter"),
+        "P1",
+    );
+    let _ = evaluate_null_test(&store, &s3_null, Some(&s3_sum), AuthorKind::Mcp).unwrap();
+
+    let c1 = compare_measurements(&store, &s1_sum, &s3_sum, false, None, AuthorKind::Mcp)
+        .unwrap()
+        .value;
+    assert_eq!(c1.verdict, VerdictKind::Improved);
+    // Normalization MUST choose woofer passband B2 because tweeter changed (never normalizes away tweeter L-pad!)
+    assert_eq!(c1.normalization.as_ref().unwrap().band, "B2");
+    assert!(c1.normalization.as_ref().unwrap().ok);
+    assert_eq!(c1.hypothesis_check[0].result, HypothesisResult::Met);
+    assert!(c1.anomalies.is_empty());
+
+    // State S0004: brand swap with ZERO acoustic change -> NoSignificantChange
+    let _s4 = store
+        .create_state_from_ops(
+            "S0003",
+            vec![ChangeOp::ReplacePart {
+                target: "tweeter.lpad.shunt".into(),
+                part: PartSpec {
+                    r: Some(UnitField::text("10R")),
+                    measured: Some(UnitField::text("10.01R")),
+                    part: Some("Mills MRA-12 10R".into()),
+                    ..Default::default()
+                },
+            }],
+            "Swap shunt resistor brand".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            true,
+            AuthorKind::Mcp,
+        )
+        .unwrap()
+        .value;
+    let s4_sum = import_ir(
+        &store,
+        &root,
+        "s4_sum.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk3.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Left,
+        Some("S0004"),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    let c2 = compare_measurements(&store, &s3_sum, &s4_sum, false, None, AuthorKind::Mcp)
+        .unwrap()
+        .value;
+    assert_eq!(c2.verdict, VerdictKind::NoSignificantChange);
+
+    // State S0005: align phase (15° -> 3.6°, null deepens -17.6 -> -30 dB)
+    let _s5 = store
+        .create_state_from_ops(
+            "S0004",
+            vec![ChangeOp::SetValue {
+                target: "tweeter.lpad.series".into(),
+                from: Some(UnitField::text("3.3R")),
+                to: UnitField::text("3.2R"),
+            }],
+            "Phase alignment tweak".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            true,
+            AuthorKind::Mcp,
+        )
+        .unwrap()
+        .value;
+    let spk5 = GoldenScenarios::lr4_aligned();
+    let s5_sum = import_ir(
+        &store,
+        &root,
+        "s5_sum.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk5.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Left,
+        Some("S0005"),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    let s5_null = import_ir(
+        &store,
+        &root,
+        "s5_null.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk5.eval_sum(&["woofer", "tweeter"], Some("tweeter"), f)
+        }),
+        Side::Left,
+        Some("S0005"),
+        "SE0001",
+        MeasurementKind::NullReverse,
+        vec!["woofer", "tweeter"],
+        Some("X1"),
+        Some("tweeter"),
+        "P1",
+    );
+    let _ = evaluate_null_test(&store, &s5_null, Some(&s5_sum), AuthorKind::Mcp).unwrap();
+
+    // First compare S0001 vs S0003 nulls so shallow_null is opened in problems.yaml
+    let _ = compare_measurements(&store, &s1_null, &s3_null, false, None, AuthorKind::Mcp).unwrap();
+    let ledger_before = load_problems_ledger(&store).unwrap();
+    assert!(
+        ledger_before
+            .problems
+            .iter()
+            .any(|p| p.kind == ProblemKind::ShallowNull && p.status != ProblemStatus::Resolved)
+    );
+
+    // Iteration verdict S0003 -> S0005 across summed + null_reverse -> Improved, shallow_null resolved!
+    let iter_rep =
+        evaluate_iteration_verdict(&store, Side::Left, "S0003", "S0005", "P1", AuthorKind::Mcp)
+            .unwrap();
+    assert_eq!(iter_rep.verdict, VerdictKind::Improved);
+    let ledger_after = load_problems_ledger(&store).unwrap();
+    assert!(
+        ledger_after
+            .problems
+            .iter()
+            .any(|p| p.kind == ProblemKind::ShallowNull
+                && p.status == ProblemStatus::Resolved
+                && p.resolved_by.as_deref() == Some("S0005")),
+        "expected shallow_null resolved by S0005: {:?}",
+        ledger_after.problems
+    );
+
+    // Sticky status test: mark a problem Accepted -> subsequent comparisons never overwrite it
+    let pid = ledger_after.problems[0].id.clone();
+    update_problem_status(&store, &pid, ProblemStatus::Accepted, Some("ok by ear".into()), AuthorKind::Human).unwrap();
+    let _ = compare_measurements(&store, &s3_sum, &s5_sum, false, None, AuthorKind::Mcp).unwrap();
+    let ledger_sticky = load_problems_ledger(&store).unwrap();
+    assert_eq!(
+        ledger_sticky.problems.iter().find(|p| p.id == pid).unwrap().status,
+        ProblemStatus::Accepted
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn contradicted_hypothesis_control_band_violation_session_drift_and_d12_pair_isolation() {
+    let root = temp_dir("guards_and_d12");
+    let store = make_x7_store(&root);
+
+    let spk_flat = GoldenScenarios::lr4_aligned();
+    let m_a = import_ir(
+        &store,
+        &root,
+        "a_sum.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_flat.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Left,
+        Some("S0001"),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P1",
+    );
+
+    // Naked control sweep in SE0001
+    let wf = DriverModel::default_woofer();
+    let _n1 = import_ir(
+        &store,
+        &root,
+        "naked_se1.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| wf.acoustic_response(f)),
+        Side::Left,
+        None,
+        "SE0001",
+        MeasurementKind::DriverNaked,
+        vec!["woofer"],
+        None,
+        None,
+        "P1",
+    );
+
+    // State S0003 expects tweeter UP +1.5 dB, but we feed a measurement where tweeter went DOWN -2.0 dB
+    // AND we also add a strong tilt in session SE0002 to trigger BOTH contradicted anomaly AND control-band/session drift!
+    let _s3 = store
+        .create_state_from_ops(
+            "S0001",
+            vec![ChangeOp::SetValue {
+                target: "tweeter.lpad.series".into(),
+                from: Some(UnitField::text("4.7R")),
+                to: UnitField::text("3.3R"),
+            }],
+            "Expect tweeter UP".into(),
+            None,
+            Some("Tweeter up +1.5 dB".into()),
+            vec![ExpectedOutcome {
+                measurement_kind: "summed".into(),
+                band_hz: Some([4400.0, 10_000.0]),
+                metric: "level_mean_db".into(),
+                direction: ExpectedDirection::Up,
+                amount_db: Some(1.5),
+                tolerance_db: Some(0.4),
+            }],
+            None,
+            true,
+            AuthorKind::Mcp,
+        )
+        .unwrap();
+
+    let mut spk_wrong = GoldenScenarios::lr4_aligned();
+    spk_wrong.ways[1].gain_trim_db = -2.0; // opposite of expected!
+    spk_wrong.session_offset = SessionOffset {
+        level_db: 0.0,
+        tilt_db_per_dec: -2.5, // big synthetic mic tilt violating control band B2 without canceling -2 dB!
+        delta_dist_m: 0.0,
+    };
+    let m_b = import_ir(
+        &store,
+        &root,
+        "b_sum.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_wrong.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Left,
+        Some("S0003"),
+        "SE0002",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P1",
+    );
+
+    // Drifted naked control sweep in SE0002 (+1.8 dB level drift!)
+    let _n2 = import_ir(
+        &store,
+        &root,
+        "naked_se2.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            wf.acoustic_response(f) * 10.0_f64.powf(1.8 / 20.0)
+        }),
+        Side::Left,
+        None,
+        "SE0002",
+        MeasurementKind::DriverNaked,
+        vec!["woofer"],
+        None,
+        None,
+        "P1",
+    );
+
+    let comp = compare_measurements(&store, &m_a, &m_b, false, None, AuthorKind::Mcp)
+        .unwrap()
+        .value;
+    assert_eq!(comp.hypothesis_check[0].result, HypothesisResult::Contradicted);
+    assert!(!comp.anomalies.is_empty(), "contradicted expectation must raise anomaly");
+    assert!(!comp.normalization.as_ref().unwrap().ok, "mic tilt must fail control-band check");
+    assert!(comp.session_check.as_ref().unwrap().drifted, "session naked drift must be detected");
+    assert_eq!(comp.confidence, ConfidenceLevel::Low);
+
+    // Comparability guard refuses mismatched positions
+    let m_p2 = import_ir(
+        &store,
+        &root,
+        "p2_sum.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_flat.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Left,
+        Some("S0003"),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P2",
+    );
+    let nc = compare_measurements(&store, &m_a, &m_p2, false, None, AuthorKind::Mcp)
+        .unwrap()
+        .value;
+    assert_eq!(nc.verdict, VerdictKind::NotComparable);
+
+    // D12 test: huge L/R mismatch on right speaker produces informational `pair` report +
+    // `side: pair` problem (`deferred_to_fir`) and NEVER alters same-side left verdicts!
+    let mut spk_right_diff = GoldenScenarios::lr4_aligned();
+    spk_right_diff.ways[1].gain_trim_db = -2.0; // smooth 2 dB tweeter difference between L and R
+    let _r_sum = import_ir(
+        &store,
+        &root,
+        "r_sum.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_right_diff.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Right,
+        Some("S0002"),
+        "SE0003",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    // Add matching naked & solo on both sides so decomposition runs
+    let _r_naked_w = import_ir(
+        &store,
+        &root,
+        "r_naked_w.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| wf.acoustic_response(f)),
+        Side::Right,
+        None,
+        "SE0003",
+        MeasurementKind::DriverNaked,
+        vec!["woofer"],
+        None,
+        None,
+        "P1",
+    );
+
+    let pair_rep = evaluate_pair_match(
+        &store,
+        MeasurementKind::Summed,
+        "P1",
+        Some("S0001"),
+        Some("S0002"),
+        AuthorKind::Mcp,
+    )
+    .unwrap()
+    .value;
+    assert!(pair_rep.bands.iter().any(|b| b.exceeds_info_tolerance));
+    let ledger_pair = load_problems_ledger(&store).unwrap();
+    assert!(
+        ledger_pair
+            .problems
+            .iter()
+            .any(|p| p.side == ProblemSide::Pair
+                && p.kind == ProblemKind::PairMismatch
+                && p.status == ProblemStatus::DeferredToFir),
+        "expected informational pair_mismatch with status DeferredToFir"
+    );
+
+    // Verify left same-side comparison (identical curve) is STILL NoSignificantChange despite L/R mismatch (D12!)
+    let m_a_copy = import_ir(
+        &store,
+        &root,
+        "a_sum_copy.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_flat.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Left,
+        Some("S0001"),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    let same_side = compare_measurements(&store, &m_a, &m_a_copy, false, None, AuthorKind::Mcp)
+        .unwrap()
+        .value;
+    assert_eq!(same_side.verdict, VerdictKind::NoSignificantChange);
+
+    let _ = std::fs::remove_dir_all(&root);
+}

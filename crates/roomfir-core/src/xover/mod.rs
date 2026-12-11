@@ -5,15 +5,19 @@
 
 pub mod bands;
 pub mod blocks;
+pub mod compare;
 pub mod crossover;
 pub mod describe;
 pub mod digest;
 pub mod ingest;
 pub mod null_test;
 pub mod ops;
+pub mod pair;
+pub mod problems;
 pub mod provenance;
 pub mod repo;
 pub mod schema;
+pub mod session;
 pub mod store;
 pub mod timing_fit;
 pub mod units;
