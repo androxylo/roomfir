@@ -48,10 +48,15 @@ use crate::commands::{
     run_plan_measurements, run_room_report, run_verify, run_verify_acoustic,
 };
 
+use crate::mcp_xo::{
+    dispatch_xo_tool, handle_xo_prompt_get, handle_xo_resource_read, is_xo_tool,
+    xo_prompt_definitions, xo_resource_definitions, xo_tool_definitions,
+};
+
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 
 /// Run the newline-delimited JSON-RPC 2.0 MCP server loop over stdin/stdout.
-pub fn run_stdio_server() -> Result<(), String> {
+pub fn run_stdio_server(default_xo_root: Option<PathBuf>) -> Result<(), String> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -62,7 +67,10 @@ pub fn run_stdio_server() -> Result<(), String> {
         if trimmed.is_empty() {
             continue;
         }
-        let resp_opt = match catch_unwind(AssertUnwindSafe(|| handle_json_line(trimmed))) {
+        let xo_root_ref = default_xo_root.as_deref();
+        let resp_opt = match catch_unwind(AssertUnwindSafe(|| {
+            handle_json_line_with_root(trimmed, xo_root_ref)
+        })) {
             Ok(r) => r,
             Err(_) => Some(json_rpc_error(
                 Value::Null,
@@ -82,7 +90,12 @@ pub fn run_stdio_server() -> Result<(), String> {
 }
 
 /// Process a single JSON-RPC 2.0 request/notification line and return an optional response value.
+#[allow(dead_code)]
 pub fn handle_json_line(line: &str) -> Option<Value> {
+    handle_json_line_with_root(line, None)
+}
+
+pub fn handle_json_line_with_root(line: &str, default_xo_root: Option<&Path>) -> Option<Value> {
     let msg: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => {
@@ -143,9 +156,9 @@ pub fn handle_json_line(line: &str) -> Option<Value> {
         )),
         "ping" => Some(json_rpc_ok(req_id, json!({}))),
         "tools/list" => Some(json_rpc_ok(req_id, json!({ "tools": tool_definitions() }))),
-        "tools/call" => Some(handle_tools_call(req_id, &params)),
+        "tools/call" => Some(handle_tools_call(req_id, &params, default_xo_root)),
         "prompts/list" => Some(json_rpc_ok(req_id, json!({ "prompts": prompt_definitions() }))),
-        "prompts/get" => Some(handle_prompts_get(req_id, &params)),
+        "prompts/get" => Some(handle_prompts_get(req_id, &params, default_xo_root)),
         "resources/list" => Some(json_rpc_ok(
             req_id,
             json!({ "resources": resource_definitions() }),
@@ -159,7 +172,7 @@ pub fn handle_json_line(line: &str) -> Option<Value> {
     }
 }
 
-fn handle_tools_call(req_id: Value, params: &Value) -> Value {
+fn handle_tools_call(req_id: Value, params: &Value, default_xo_root: Option<&Path>) -> Value {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return json_rpc_error(req_id, -32602, "Invalid params: missing tool 'name'");
     };
@@ -171,21 +184,25 @@ fn handle_tools_call(req_id: Value, params: &Value) -> Value {
         }
     };
 
-    let result: Result<(String, bool), String> = match name {
-        "list_audio_devices" => call_list_devices().map(|s| (s, false)),
-        "inspect_measurements" => call_inspect(&args).map(|s| (s, false)),
-        "capture_room" => call_capture(&args).map(|s| (s, false)),
-        "design_filters" => call_design(&args),
-        "optimize_room" => call_optimize(&args),
-        "verify_filter" => call_verify(&args),
-        "verify_acoustic" => call_verify_acoustic(&args),
-        "generate_room_report" => call_generate_room_report(&args).map(|s| (s, false)),
-        "plan_measurements" => call_plan_measurements(&args).map(|s| (s, false)),
-        "panel_experiment_plan" => call_panel_experiment_plan(&args).map(|s| (s, false)),
-        "panel_experiment_record" => call_panel_experiment_record(&args).map(|s| (s, false)),
-        "default_config" => call_default_config().map(|s| (s, false)),
-        "agent_guide" => call_agent_guide().map(|s| (s, false)),
-        other => Err(format!("Unknown tool: '{other}'")),
+    let result: Result<(String, bool), String> = if is_xo_tool(name) {
+        dispatch_xo_tool(name, &args, default_xo_root)
+    } else {
+        match name {
+            "list_audio_devices" => call_list_devices().map(|s| (s, false)),
+            "inspect_measurements" => call_inspect(&args).map(|s| (s, false)),
+            "capture_room" => call_capture(&args).map(|s| (s, false)),
+            "design_filters" => call_design(&args),
+            "optimize_room" => call_optimize(&args),
+            "verify_filter" => call_verify(&args),
+            "verify_acoustic" => call_verify_acoustic(&args),
+            "generate_room_report" => call_generate_room_report(&args).map(|s| (s, false)),
+            "plan_measurements" => call_plan_measurements(&args).map(|s| (s, false)),
+            "panel_experiment_plan" => call_panel_experiment_plan(&args).map(|s| (s, false)),
+            "panel_experiment_record" => call_panel_experiment_record(&args).map(|s| (s, false)),
+            "default_config" => call_default_config().map(|s| (s, false)),
+            "agent_guide" => call_agent_guide().map(|s| (s, false)),
+            other => Err(format!("Unknown tool: '{other}'")),
+        }
     };
 
     match result {
@@ -206,11 +223,17 @@ fn handle_tools_call(req_id: Value, params: &Value) -> Value {
     }
 }
 
-fn handle_prompts_get(req_id: Value, params: &Value) -> Value {
+fn handle_prompts_get(req_id: Value, params: &Value, default_xo_root: Option<&Path>) -> Value {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return json_rpc_error(req_id, -32602, "Invalid params: missing prompt 'name'");
     };
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    if let Some(res) = handle_xo_prompt_get(name, &args, default_xo_root) {
+        return match res {
+            Ok(val) => json_rpc_ok(req_id, val),
+            Err((code, msg)) => json_rpc_error(req_id, code, &msg),
+        };
+    }
     let mic_angle = args
         .get("mic_angle_deg")
         .and_then(Value::as_str)
@@ -267,6 +290,12 @@ fn handle_resources_read(req_id: Value, params: &Value) -> Value {
     let Some(uri) = params.get("uri").and_then(Value::as_str) else {
         return json_rpc_error(req_id, -32602, "Invalid params: missing resource 'uri'");
     };
+    if let Some(res) = handle_xo_resource_read(uri) {
+        return match res {
+            Ok(val) => json_rpc_ok(req_id, val),
+            Err((code, msg)) => json_rpc_error(req_id, code, &msg),
+        };
+    }
     match uri {
         "roomfir://guide/agent-playbook" => {
             let guide = run_agent_guide();
@@ -783,40 +812,44 @@ fn json_rpc_error(id: Value, code: i32, message: &str) -> Value {
 }
 
 fn prompt_definitions() -> Value {
-    json!([
-        {
+    let mut defs = vec![
+        json!({
             "name": "generate_speakers_and_room_report",
             "description": "Guided workflow for an AI agent to measure/inspect a speaker system and generate a Markdown report with 5 SVG plots (final response, dampened room modes, H2/H3 distortion, CSD room waterfall, crossover GD).",
             "arguments": [
                 { "name": "profile_dir", "description": "Path to ap.room_profile/1 directory (default 'filters').", "required": false },
                 { "name": "mic_angle_deg", "description": "Microphone angle in degrees (default '90').", "required": false }
             ]
-        },
-        {
+        }),
+        json!({
             "name": "optimize_asymmetric_speakers",
             "description": "Guided recursive self-improving workflow for asymmetric (e.g. 3-way Left / 2-way Right) DIY speakers with dual <100 Hz resonances and inter-resonance valley lift.",
             "arguments": [
                 { "name": "mic_angle_deg", "description": "Microphone angle in degrees (default '90').", "required": false }
             ]
-        }
-    ])
+        }),
+    ];
+    defs.extend(xo_prompt_definitions());
+    Value::Array(defs)
 }
 
 fn resource_definitions() -> Value {
-    json!([
-        {
+    let mut defs = vec![
+        json!({
             "uri": "roomfir://guide/agent-playbook",
             "name": "RoomFIR AI-Agent Playbook",
             "description": "Complete command catalog, MCP workflow guide, safety contract, and report customization instructions.",
             "mimeType": "text/markdown"
-        },
-        {
+        }),
+        json!({
             "uri": "roomfir://config/default",
             "name": "RoomFIR Default TOML Configuration",
             "description": "Default validated roomfir TOML configuration.",
             "mimeType": "text/plain"
-        }
-    ])
+        }),
+    ];
+    defs.extend(xo_resource_definitions());
+    Value::Array(defs)
 }
 
 fn geometry_schema() -> Value {
@@ -834,7 +867,7 @@ fn geometry_schema() -> Value {
 }
 
 fn tool_definitions() -> Value {
-    Value::Array(vec![
+    let mut tools = vec![
         json!({
             "name": "list_audio_devices",
             "description": "Enumerate live WASAPI Exclusive DAC render devices (ap-output-win), WASAPI capture microphones (ap-capture), and active audiophile_player configuration.",
@@ -1084,5 +1117,7 @@ fn tool_definitions() -> Value {
             "description": "Return the complete AI-agent workflow playbook, CLI/MCP catalog, hardware safety rules, and custom Markdown report authoring guide.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
-    ])
+    ];
+    tools.extend(xo_tool_definitions());
+    Value::Array(tools)
 }

@@ -9,19 +9,34 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand, ValueEnum};
 use roomfir_core::xover::XO_PROJECT_SCHEMA;
+use roomfir_core::xover::bands::derive_band_plan;
+use roomfir_core::xover::compare::{compare_measurements, evaluate_iteration_verdict};
 use roomfir_core::xover::crossover::evaluate_crossover;
 use roomfir_core::xover::describe::describe_state;
+use roomfir_core::xover::digest::{
+    compute_and_store_digest, format_digest_detail, load_curves, load_digest,
+};
+use roomfir_core::xover::ingest::{
+    ImportMappingItem, import_measurements, list_measurements, load_measurement_meta,
+};
 use roomfir_core::xover::null_test::evaluate_null_test;
+use roomfir_core::xover::pair::evaluate_pair_match;
+use roomfir_core::xover::plan::{build_measurement_plan, project_status, suggest_next_steps};
+use roomfir_core::xover::problems::{
+    load_problems_ledger, reconcile_problems_for_digest, update_problem_status,
+};
 use roomfir_core::xover::provenance::now_utc_iso8601;
 use roomfir_core::xover::repo::{
     LfsPolicy, RepoGitConfig, XoRepoConfig, init_projects_repo, resolve_xo_root,
     sync_projects_repo,
 };
 use roomfir_core::xover::schema::{
-    AuthorKind, BandPlanSpec, ChangeOp, CrossoverPoint, DriverSpec, MeasurementDefaults,
-    MicPosition, ProjectGoals, Side, SpeakerSpec, TargetGoal, TargetGoalKind, TimingBasis,
-    VerdictPriority, XoProject, xo_project_json_schema, xo_state_json_schema,
+    AuthorKind, BandPlanSpec, ChangeOp, CrossoverPoint, DetailLevel, DriverSpec,
+    MeasurementDefaults, MeasurementKind, MicPosition, ProblemStatus, ProjectGoals, Side,
+    SpeakerSpec, TargetGoal, TargetGoalKind, TimingBasis, VerdictPriority, XoProject,
+    xo_measurement_json_schema, xo_project_json_schema, xo_state_json_schema,
 };
+use roomfir_core::xover::session::start_session;
 use roomfir_core::xover::store::XoProjectStore;
 use roomfir_core::xover::validate::{ValidationReport, validate_yaml_file};
 
@@ -159,11 +174,202 @@ pub enum XoCommands {
         #[arg(long)]
         json: bool,
     },
-    /// Emit JSON Schema (Draft 2020-12) for `project` or `state`.
+    /// Emit JSON Schema (Draft 2020-12) for `project`, `state`, or `measurement`.
     Schema {
-        /// Which schema to emit: `state` or `project`.
+        /// Which schema to emit: `state`, `project`, or `measurement`.
         #[arg(default_value = "state")]
         kind: String,
+    },
+    /// Show project status (active/champion states, open problems, stale digests, missing measurements).
+    Status {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import measurement file(s) using a JSON mappings array and compute digests immediately.
+    Import {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        /// Source file (.mdat, .wav, .txt, .frd, or .zma).
+        file: PathBuf,
+        /// JSON array of ImportMappingItem objects.
+        #[arg(long)]
+        mappings_json: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show (or compute) a measurement digest.
+    Digest {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        measurement: String,
+        #[arg(long, default_value = "brief")]
+        detail: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show compact decimated curves (points <= 200) for a measurement.
+    Curves {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        measurement: String,
+        #[arg(long, default_value_t = 100)]
+        points: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare two measurements (`Mxxxx`) or two states (`Sxxxx`).
+    Compare {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        a: String,
+        b: String,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compute combined iteration verdict for the active state against its parent.
+    Verdict {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = CliSide::Left)]
+        side: CliSide,
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long, default_value = "P1")]
+        position: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List open/all problems or update a problem status (`accepted`/`wontfix`).
+    Problems {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long)]
+        problem_id: Option<String>,
+        #[arg(long)]
+        set_status: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the deterministic bench measurement plan for a side's active state.
+    Plan {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = CliSide::Left)]
+        side: CliSide,
+        #[arg(long)]
+        position: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print heuristic next-step suggestions for a side.
+    Suggest {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = CliSide::Left)]
+        side: CliSide,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run informational L/R pair match analysis with driver/network decomposition (D12).
+    PairMatch {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long, default_value = "P1")]
+        position: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start a bench measurement session (requests naked control sweep first, D4).
+    SessionStart {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        side: CliSide,
+        #[arg(long, default_value = "P1")]
+        position: String,
+        #[arg(long)]
+        notes: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record a note or listening impression.
+    Note {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        text: String,
+        #[arg(long, value_enum)]
+        side: Option<CliSide>,
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long)]
+        measurement: Option<String>,
+        #[arg(long)]
+        rating: Option<u8>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Attach a hashed photo/file to the project.
+    Attach {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        file: PathBuf,
+        #[arg(long)]
+        caption: String,
+        #[arg(long, value_enum)]
+        side: Option<CliSide>,
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run §6.3 relative-delay timing fit for a state/crossover/position.
+    TimingFit {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        side: CliSide,
+        #[arg(long)]
+        state: String,
+        #[arg(long, default_value = "X1")]
+        crossover: String,
+        #[arg(long, default_value = "P1")]
+        position: String,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -230,6 +436,16 @@ pub enum XoStateCommands {
         /// Target state ID.
         to: String,
         /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Get a state's YAML and circuit description.
+    Get {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        id: String,
         #[arg(long)]
         json: bool,
     },
@@ -580,15 +796,427 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             let schema = match kind.as_str() {
                 "state" => xo_state_json_schema(),
                 "project" => xo_project_json_schema(),
+                "measurement" => xo_measurement_json_schema(),
                 other => {
                     return Err(format!(
-                        "unknown schema kind '{other}'; expected 'state' or 'project'"
+                        "unknown schema kind '{other}'; expected 'state', 'project', or 'measurement'"
                     ));
                 }
             };
             let s = serde_json::to_string_pretty(&schema)
                 .map_err(|e| format!("JSON serialize failed: {e}"))?;
             println!("{s}");
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Status {
+            project,
+            xo_root,
+            json,
+        } => {
+            let resolved = resolve_xo_root(xo_root.as_deref(), None, None).ok();
+            let store = open_store(&project, xo_root.as_deref())?;
+            let rep = project_status(&store, resolved.map(|r| r.source))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{}", rep.summary);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Import {
+            project,
+            xo_root,
+            file,
+            mappings_json,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let mappings: Vec<ImportMappingItem> = serde_json::from_str(&mappings_json)
+                .map_err(|e| format!("invalid --mappings-json: {e}"))?;
+            let res = import_measurements(&store, &file, &mappings, AuthorKind::Cli)?;
+            let proj = store.load_project()?;
+            let bands = derive_band_plan(&proj);
+            for meta in &res.value {
+                if let Ok(run) = compute_and_store_digest(&store, &meta.id, false, AuthorKind::Cli) {
+                    let _ = reconcile_problems_for_digest(
+                        &store,
+                        &run.digest,
+                        &proj,
+                        &bands,
+                        AuthorKind::Cli,
+                    );
+                }
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("Imported {} measurement(s).", res.value.len());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Digest {
+            project,
+            xo_root,
+            measurement,
+            detail,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let d = match load_digest(&store, &measurement) {
+                Ok(d) => d,
+                Err(_) => compute_and_store_digest(&store, &measurement, false, AuthorKind::Cli)?.digest,
+            };
+            let lvl = match detail.as_str() {
+                "brief" => DetailLevel::Brief,
+                "normal" => DetailLevel::Normal,
+                "full" => DetailLevel::Full,
+                other => return Err(format!("invalid --detail '{other}' (brief|normal|full)")),
+            };
+            let out = format_digest_detail(&d, lvl, None);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&out)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!(
+                    "Digest {} ({:?}): ref={:.1} dB, {} evaluation band(s), {} feature(s)",
+                    out.measurement,
+                    out.kind,
+                    out.facts.ref_level_db,
+                    out.evaluation.bands.len(),
+                    out.facts.features.len()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Curves {
+            project,
+            xo_root,
+            measurement,
+            points,
+            json,
+        } => {
+            if points == 0 || points > 200 {
+                return Err(format!("--points must be in 1..=200 (got {points})"));
+            }
+            let store = open_store(&project, xo_root.as_deref())?;
+            let curves = match load_curves(&store, &measurement) {
+                Ok(c) => c,
+                Err(_) => {
+                    compute_and_store_digest(&store, &measurement, false, AuthorKind::Cli)?;
+                    load_curves(&store, &measurement)?
+                }
+            };
+            let step_rows: Vec<_> = if curves.rows.len() <= points {
+                curves.rows.iter().collect()
+            } else {
+                let last = curves.rows.len() - 1;
+                (0..points)
+                    .map(|i| &curves.rows[(i * last) / (points - 1).max(1)])
+                    .collect()
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&step_rows)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("Curves {}: {} point(s)", measurement, step_rows.len());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Compare {
+            project,
+            xo_root,
+            a,
+            b,
+            force,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let (ma, mb) = if a.starts_with('M') && b.starts_with('M') {
+                (a, b)
+            } else {
+                let all = list_measurements(&store)?;
+                let pick = |sid: &str| -> Result<String, String> {
+                    all.iter()
+                        .rev()
+                        .find(|m| m.state.as_deref() == Some(sid) && m.kind == MeasurementKind::Summed)
+                        .map(|m| m.id.clone())
+                        .ok_or_else(|| format!("no summed measurement for state '{sid}'"))
+                };
+                (pick(&a)?, pick(&b)?)
+            };
+            let _ = load_measurement_meta(&store, &ma)?;
+            let res = compare_measurements(&store, &ma, &mb, force, None, AuthorKind::Cli)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!(
+                    "Comparison {}: {:?} (confidence={:?})",
+                    res.value.id, res.value.verdict, res.value.confidence
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Verdict {
+            project,
+            xo_root,
+            side,
+            state,
+            position,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let proj = store.load_project()?;
+            let s: Side = side.into();
+            let sb = state
+                .or_else(|| proj.active_state.get(&s).cloned().flatten())
+                .ok_or_else(|| format!("no active state on side '{}'", s.as_str()))?;
+            let st_b = store.load_state(&sb)?;
+            let sa = st_b
+                .parent
+                .ok_or_else(|| format!("state '{sb}' has no parent"))?;
+            let rep = evaluate_iteration_verdict(&store, s, &sa, &sb, &position, AuthorKind::Cli)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{}", rep.summary);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Problems {
+            project,
+            xo_root,
+            problem_id,
+            set_status,
+            note,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            if let Some(pid) = problem_id {
+                let st_str = set_status
+                    .ok_or_else(|| "--set-status is required with --problem-id".to_string())?;
+                let st: ProblemStatus =
+                    serde_json::from_value(serde_json::Value::String(st_str.clone()))
+                        .map_err(|_| format!("invalid --set-status '{st_str}'"))?;
+                let updated = update_problem_status(&store, &pid, st, note, AuthorKind::Cli)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&updated)
+                            .map_err(|e| format!("JSON serialize failed: {e}"))?
+                    );
+                } else {
+                    println!("Updated {} -> {:?}", updated.id, updated.status);
+                }
+            } else {
+                let ledger = load_problems_ledger(&store)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&ledger)
+                            .map_err(|e| format!("JSON serialize failed: {e}"))?
+                    );
+                } else {
+                    println!("{} problem(s) in ledger.", ledger.problems.len());
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Plan {
+            project,
+            xo_root,
+            side,
+            position,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let plan = build_measurement_plan(&store, side.into(), None, position.as_deref())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&plan)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{}", plan.summary);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Suggest {
+            project,
+            xo_root,
+            side,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let sug = suggest_next_steps(&store, side.into())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&sug)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{}", sug.summary);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::PairMatch {
+            project,
+            xo_root,
+            position,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let res = evaluate_pair_match(
+                &store,
+                MeasurementKind::Summed,
+                &position,
+                None,
+                None,
+                AuthorKind::Cli,
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{}", res.value.summary);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::SessionStart {
+            project,
+            xo_root,
+            side,
+            position,
+            notes,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let rec = start_session(&store, side.into(), position, notes, AuthorKind::Cli)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rec)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("Started session {}", rec.id);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Note {
+            project,
+            xo_root,
+            text,
+            side,
+            state,
+            measurement,
+            rating,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let res = store.add_note(
+                text,
+                side.map(Into::into),
+                state,
+                measurement,
+                rating,
+                None,
+                None,
+                AuthorKind::Cli,
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("Added note {}", res.value.id);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Attach {
+            project,
+            xo_root,
+            file,
+            caption,
+            side,
+            state,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let res = store.add_attachment(
+                &file,
+                caption,
+                side.map(Into::into),
+                state,
+                None,
+                AuthorKind::Cli,
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("Attached {}", res.value.id);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::TimingFit {
+            project,
+            xo_root,
+            side,
+            state,
+            crossover,
+            position,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let eval = evaluate_crossover(
+                &store,
+                side.into(),
+                &state,
+                &crossover,
+                &position,
+                AuthorKind::Cli,
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&eval.timing_fit)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("Timing fit: {:?}", eval.timing_fit);
+            }
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -693,6 +1321,34 @@ fn dispatch_xo_state(cmd: XoStateCommands) -> Result<ExitCode, String> {
                 );
             } else {
                 println!("{from} -> {to}: {}", diff.summary);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoStateCommands::Get {
+            project,
+            xo_root,
+            id,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let proj = store.load_project()?;
+            let st = store.load_state(&id)?;
+            let yaml = store.load_state_yaml(&id)?;
+            let desc = describe_state(&st, Some(&proj))?;
+            if json {
+                let out = serde_json::json!({
+                    "id": st.id,
+                    "state": st,
+                    "yaml": yaml,
+                    "describe_text": desc.text,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&out)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{yaml}");
             }
             Ok(ExitCode::SUCCESS)
         }

@@ -285,7 +285,7 @@ pub struct XoDigest {
 }
 
 /// One row of `measurements/Mxxxx/curves.csv` (1/48-oct grid, 10 Hz – 24 kHz, §7.2).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CurveRow {
     pub freq_hz: f64,
     pub spl_db: f64,

@@ -3,6 +3,7 @@
 
 mod commands;
 mod mcp;
+mod mcp_xo;
 mod xo_commands;
 
 use std::path::PathBuf;
@@ -603,8 +604,12 @@ enum Commands {
         force: bool,
     },
     /// Run the JSON-RPC 2.0 MCP stdio server so an AI assistant can execute roomfir directly.
-    Mcp,
-    /// Crossover development project commands (validate, schema, ...).
+    Mcp {
+        /// Optional default root directory for crossover development projects (`--xo-root`, D8).
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+    },
+    /// Crossover development project commands (init, status, state, import, digest, null, compare, verdict, ...).
     Xo(xo_commands::XoCliArgs),
 }
 
@@ -1123,8 +1128,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Mcp => {
-            mcp::run_stdio_server()?;
+        Commands::Mcp { xo_root } => {
+            mcp::run_stdio_server(xo_root)?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::Xo(args) => xo_commands::dispatch_xo(args),

@@ -6,6 +6,7 @@
 
 use serde_json::{Value, json};
 
+use crate::xover::schema::XO_MEASUREMENT_SCHEMA;
 use crate::xover::{XO_PROJECT_SCHEMA, XO_STATE_SCHEMA};
 
 /// Emit the JSON Schema for `project.yaml` (`roomfir.xo_project/1`).
@@ -297,6 +298,68 @@ pub fn xo_state_json_schema() -> Value {
                         "alignment_intent": { "type": ["string", "null"] },
                         "network": { "type": "array" }
                     }
+                }
+            }
+        }
+    })
+}
+
+/// Emit the JSON Schema for `measurements/Mxxxx/meta.yaml` (`roomfir.xo_measurement/1`).
+pub fn xo_measurement_json_schema() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://roomfir.local/schemas/xo_measurement.v1.json",
+        "title": "roomfir Crossover Measurement Metadata (roomfir.xo_measurement/1)",
+        "type": "object",
+        "required": ["schema", "id", "side", "taken", "kind", "active_ways", "position", "source"],
+        "properties": {
+            "schema": { "const": XO_MEASUREMENT_SCHEMA },
+            "id": { "type": "string", "minLength": 1 },
+            "side": { "enum": ["left", "right"] },
+            "state": { "type": ["string", "null"] },
+            "session": { "type": ["string", "null"] },
+            "taken": { "type": "string" },
+            "kind": {
+                "enum": [
+                    "driver_solo", "pair_sum", "summed", "null_reverse",
+                    "driver_naked", "naked_probe", "impedance", "distortion",
+                    "nearfield", "port", "off_axis"
+                ]
+            },
+            "active_ways": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string" }
+            },
+            "inactive_handling": { "enum": ["disconnected", "shorted"] },
+            "polarity_override": {
+                "type": "object",
+                "additionalProperties": { "enum": ["normal", "inverted"] }
+            },
+            "effective_polarity": {
+                "type": "object",
+                "additionalProperties": { "enum": ["normal", "inverted"] }
+            },
+            "crossover": { "type": ["string", "null"] },
+            "position": { "type": "string", "minLength": 1 },
+            "mounting": { "enum": ["in_cabinet", "baffle", "bench", null] },
+            "probe": {
+                "type": ["object", "null"],
+                "required": ["R"],
+                "properties": {
+                    "R": { "type": "string" },
+                    "measured": { "type": ["string", "null"] }
+                }
+            },
+            "source": {
+                "type": "object",
+                "required": ["file", "sha256", "original_name", "format"],
+                "properties": {
+                    "file": { "type": "string" },
+                    "sha256": { "type": "string" },
+                    "rew_index": { "type": ["integer", "null"] },
+                    "original_name": { "type": "string" },
+                    "format": { "type": "string" }
                 }
             }
         }

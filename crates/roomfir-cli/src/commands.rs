@@ -1986,7 +1986,34 @@ An AI agent can either deliver `speakers_room_report.md` directly or read `speak
 - Live WASAPI Exclusive playback (`capture_room`, `verify_acoustic`, `optimize_room`, live `generate_room_report`) ALWAYS requires explicit `confirm_playback: true` (`--confirm-playback`).
 - All filter designs enforce strict C3 boost caps (`G_c <= max_boost_db`), C4 non-minimum-phase null guards, C5 pre-ringing limits, and exact `0.0000 dB` ultrasonic unity (C7).
 - Use `simulate_seed: true` or `offline: true` whenever testing without live audio hardware.
+
+## 4. Passive Crossover Development Projects (`roomfir xo` / `xo_*` MCP tools)
+
+- Read `roomfir://xo/playbook` and `roomfir://xo/language-reference` (plus `roomfir://xo/schema/{project,state,measurement}`) before starting a crossover project.
+- Use `xo_repo_init` + `xo_project_init` to create an immutable per-side state project, `xo_session_start` + `xo_measurement_plan` for bench discipline (naked control sweep first, D4; hardcoded >= 800 Hz tweeter floor, D11; mandatory sum + reverse-null for phase without timing ref, D1).
+- Import REW measurements via `xo_measurement_list_source` + `xo_measurement_import`, evaluate with `xo_null_test` / `xo_crossover_evaluate` / `xo_iteration_verdict`, and track persistent issues via `xo_problems` and `xo_suggest_next`.
+- Use the `crossover_iteration_step` prompt to inject live project status, top open problems, and the next playbook step.
 "#;
+    let mut mcp_tools: Vec<String> = vec![
+        "list_audio_devices".into(),
+        "inspect_measurements".into(),
+        "capture_room".into(),
+        "design_filters".into(),
+        "optimize_room".into(),
+        "verify_filter".into(),
+        "verify_acoustic".into(),
+        "generate_room_report".into(),
+        "plan_measurements".into(),
+        "panel_experiment_plan".into(),
+        "panel_experiment_record".into(),
+        "default_config".into(),
+        "agent_guide".into(),
+    ];
+    mcp_tools.extend(
+        crate::mcp_xo::XO_MCP_TOOL_NAMES
+            .iter()
+            .map(|s| (*s).to_string()),
+    );
     AgentGuideOutput {
         version: env!("CARGO_PKG_VERSION").to_string(),
         mcp_command: "roomfir mcp".to_string(),
@@ -2006,22 +2033,9 @@ An AI agent can either deliver `speakers_room_report.md` directly or read `speak
             "config-init".into(),
             "agent-guide".into(),
             "mcp".into(),
+            "xo".into(),
         ],
-        mcp_tools: vec![
-            "list_audio_devices".into(),
-            "inspect_measurements".into(),
-            "capture_room".into(),
-            "design_filters".into(),
-            "optimize_room".into(),
-            "verify_filter".into(),
-            "verify_acoustic".into(),
-            "generate_room_report".into(),
-            "plan_measurements".into(),
-            "panel_experiment_plan".into(),
-            "panel_experiment_record".into(),
-            "default_config".into(),
-            "agent_guide".into(),
-        ],
+        mcp_tools,
     }
 }
 

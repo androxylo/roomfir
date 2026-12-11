@@ -114,7 +114,7 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     let ping_resp = recv();
     assert_eq!(ping_resp["id"], 2);
 
-    // 2. tools/list — verify all 10 AI-agent tools are exported!
+    // 2. tools/list — verify all 13 room-correction + 32 X8 crossover tools (45 total) are exported!
     send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" })).unwrap());
     let list_resp = recv();
     let tools = list_resp["result"]["tools"].as_array().unwrap();
@@ -122,9 +122,10 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
+    assert_eq!(names.len(), 45, "expected 13 room tools + 32 X8 crossover tools");
     assert_eq!(
-        names,
-        vec![
+        &names[..13],
+        &[
             "list_audio_devices",
             "inspect_measurements",
             "capture_room",
@@ -140,11 +141,14 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
             "agent_guide"
         ]
     );
+    assert!(names.contains(&"xo_project_init"));
+    assert!(names.contains(&"xo_iteration_verdict"));
+    assert!(names.contains(&"xo_timing_fit"));
 
     // 2b. prompts/list, prompts/get, resources/list, resources/read & agent_guide
     send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 31, "method": "prompts/list" })).unwrap());
     let pr_resp = recv();
-    assert!(pr_resp["result"]["prompts"].as_array().unwrap().len() >= 2);
+    assert!(pr_resp["result"]["prompts"].as_array().unwrap().len() >= 3);
 
     send_raw(&serde_json::to_string(&json!({
         "jsonrpc": "2.0",
@@ -157,7 +161,7 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
 
     send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 33, "method": "resources/list" })).unwrap());
     let rl_resp = recv();
-    assert!(rl_resp["result"]["resources"].as_array().unwrap().len() >= 2);
+    assert!(rl_resp["result"]["resources"].as_array().unwrap().len() >= 7);
 
     send_raw(&serde_json::to_string(&json!({
         "jsonrpc": "2.0",
@@ -176,7 +180,7 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     })).unwrap());
     let ag_resp = recv();
     assert_eq!(ag_resp["result"]["isError"], false);
-    // M8: agent_guide must advertise all 13 MCP tools and 14 CLI commands (matching tools/list!).
+    // M8: agent_guide must advertise all 45 MCP tools and 15 CLI commands (matching tools/list!).
     let ag_json: Value =
         serde_json::from_str(ag_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let ag_tools: Vec<&str> = ag_json["mcp_tools"]
@@ -185,11 +189,11 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    assert_eq!(ag_tools, names, "M8: agent_guide mcp_tools must match tools/list (13 tools)");
+    assert_eq!(ag_tools, names, "M8: agent_guide mcp_tools must match tools/list (45 tools)");
     assert_eq!(
         ag_json["cli_commands"].as_array().unwrap().len(),
-        14,
-        "M8: agent_guide must advertise all 14 CLI commands"
+        15,
+        "M8: agent_guide must advertise all 15 CLI commands"
     );
 
     // M9: capture_room schema must document unified defaults (start_hz=20.0, duration_s=3.5).

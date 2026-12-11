@@ -419,13 +419,59 @@ impl XoProjectStore {
         })
     }
 
+    /// Update `project.yaml` (e.g. goals, crossovers, positions, drivers), validating first,
+    /// journaling `project_updated`, and auto-committing. Digest evaluations automatically
+    /// become stale when `goals_sha` or `band_plan_sha` changes (§9.1).
+    pub fn update_project(
+        &self,
+        project: XoProject,
+        summary: &str,
+        actor: AuthorKind,
+    ) -> Result<StoreMutation<XoProject>, String> {
+        let rep = validate_project(&project);
+        if !rep.valid {
+            return Err(format!("invalid updated project.yaml: {:?}", rep.errors));
+        }
+        let _lock = ProjectLock::acquire(&self.root)?;
+        self.write_project_unlocked(&project)?;
+        self.append_journal_unlocked(&JournalEvent::new(
+            "project_updated",
+            actor,
+            None,
+            None,
+            summary.to_string(),
+        ))?;
+        drop(_lock);
+        let commit = auto_commit_project(&self.root, &self.slug, &format!("update project — {summary}"), actor);
+        let warnings = commit.warning.clone().into_iter().collect();
+        Ok(StoreMutation {
+            value: project,
+            commit,
+            warnings,
+        })
+    }
+
     /// Load `project.yaml`.
     pub fn load_project(&self) -> Result<XoProject, String> {
         let p = self.root.join("project.yaml");
         let text = std::fs::read_to_string(&p)
             .map_err(|e| format!("failed to read '{}': {e}", p.display()))?;
-        serde_yaml::from_str(&text)
-            .map_err(|e| format!("failed to parse '{}': {e}", p.display()))
+        parse_project_yaml(&text)
+    }
+
+    /// Read raw `states/<id>.yaml` text without exposing `serde_yaml` to callers.
+    pub fn load_state_yaml(&self, id: &str) -> Result<String, String> {
+        validate_ntfs_safe_name(id)?;
+        let p = self.root.join("states").join(format!("{id}.yaml"));
+        std::fs::read_to_string(&p)
+            .map_err(|e| format!("state '{id}' not found ({}): {e}", p.display()))
+    }
+
+    /// Read raw `project.yaml` text without exposing `serde_yaml` to callers.
+    pub fn load_project_yaml(&self) -> Result<String, String> {
+        let p = self.root.join("project.yaml");
+        std::fs::read_to_string(&p)
+            .map_err(|e| format!("failed to read '{}': {e}", p.display()))
     }
 
     /// Load one state by ID (e.g. `S0001`).
@@ -1225,6 +1271,16 @@ impl XoProjectStore {
             .map_err(|e| format!("fsync journal.yaml: {e}"))?;
         Ok(())
     }
+}
+
+/// Parse a `roomfir.xo_project/1` YAML string (keeps `serde_yaml` isolated inside `roomfir-core`).
+pub fn parse_project_yaml(yaml: &str) -> Result<XoProject, String> {
+    serde_yaml::from_str(yaml).map_err(|e| format!("failed to parse project YAML: {e}"))
+}
+
+/// Parse a `roomfir.xo_state/1` YAML string (keeps `serde_yaml` isolated inside `roomfir-core`).
+pub fn parse_state_yaml(yaml: &str) -> Result<XoState, String> {
+    serde_yaml::from_str(yaml).map_err(|e| format!("failed to parse state YAML: {e}"))
 }
 
 fn parse_prefixed_id(s: &str, prefix: char) -> Option<u32> {
