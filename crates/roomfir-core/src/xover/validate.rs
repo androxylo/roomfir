@@ -9,6 +9,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::xover::ops::check_ops_consistency;
 use crate::xover::schema::{
     BlockKind, BlockSpec, ImpedanceExpr, NetlistSpec, NetworkItem, PartSpec, ResistorRole,
     StateKind, TargetGoalKind, WaySpec, XoProject, XoState,
@@ -428,6 +429,13 @@ pub fn validate_state_with_history(
                             break;
                         }
                         cursor = known_states.get(&cur).and_then(|s| s.parent.clone());
+                    }
+
+                    // §5.3 Consistency contract: apply(parent, change.ops) == state (expanded)
+                    if let Some(change) = &state.change
+                        && let Err(msg) = check_ops_consistency(parent_state, state, &change.ops)
+                    {
+                        r.error("ops_inconsistent", "change.ops", msg);
                     }
                 }
             }

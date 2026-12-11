@@ -3,6 +3,9 @@
 
 //! Crossover development project engine (`roomfir.xo_project/1` and `roomfir.xo_state/1`).
 
+pub mod blocks;
+pub mod describe;
+pub mod ops;
 pub mod schema;
 pub mod units;
 pub mod validate;
