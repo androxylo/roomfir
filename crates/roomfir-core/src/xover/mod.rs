@@ -5,6 +5,7 @@
 
 pub mod blocks;
 pub mod describe;
+pub mod ingest;
 pub mod ops;
 pub mod provenance;
 pub mod repo;

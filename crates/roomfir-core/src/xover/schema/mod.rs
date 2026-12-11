@@ -4,10 +4,16 @@
 //! YAML schema types and JSON Schema emitters for crossover projects and states.
 
 pub mod json_schema;
+pub mod measurement;
 pub mod project;
 pub mod state;
 
 pub use json_schema::{xo_project_json_schema, xo_state_json_schema};
+pub use measurement::{
+    AngleSpec, ConditionsMeta, DriveSpec, DriverMounting, GatingMeta, InactiveHandling,
+    MeasurementKind, MicMeta, ProbeSpec, SourceMeta, SweepMeta, TimingMeta, XO_CAPTURE_SCHEMA,
+    XO_MEASUREMENT_SCHEMA, XoCaptureMeta, XoMeasurementMeta,
+};
 pub use project::{
     BandPlanSpec, BandSpec, CabinetSpec, CabinetType, CrossoverPoint, DistortionLimits,
     DriverDatasheet, DriverSpec, DriverUnit, MeasurementDefaults, MicPosition, PairMatchConfig,

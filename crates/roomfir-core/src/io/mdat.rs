@@ -15,6 +15,16 @@ use crate::io::{
 
 const MEAS_DATA_CLASS: &str = "roomeqwizard.MeasData";
 
+/// One ordered measurement entry inside a REW `.mdat` file preserving its original index
+/// and label for crossover project import (§6.2).
+#[derive(Debug, Clone)]
+pub struct MdatEntry {
+    pub rew_index: usize,
+    pub name: String,
+    pub date: Option<String>,
+    pub measurement: Measurement,
+}
+
 /// Load and extract all REW measurements from an `.mdat` file on disk.
 pub fn load_mdat(path: &Path) -> Result<MeasurementSet, String> {
     let bytes = fs::read(path)
@@ -23,18 +33,47 @@ pub fn load_mdat(path: &Path) -> Result<MeasurementSet, String> {
         .map_err(|e| format!("failed to parse REW .mdat '{}': {e}", path.display()))
 }
 
-/// Extract all `roomeqwizard.MeasData` records from raw `.mdat` bytes.
-pub fn parse_mdat_bytes(bytes: &[u8]) -> Result<MeasurementSet, String> {
+/// Load ordered REW `.mdat` entries with original `rew_index`, `name`, and optional date (§6.2).
+pub fn load_mdat_entries(path: &Path) -> Result<Vec<MdatEntry>, String> {
+    let bytes = fs::read(path)
+        .map_err(|e| format!("failed to read REW .mdat '{}': {e}", path.display()))?;
+    parse_mdat_entries_bytes(&bytes)
+        .map_err(|e| format!("failed to parse REW .mdat '{}': {e}", path.display()))
+}
+
+/// Extract ordered `roomeqwizard.MeasData` entries from raw `.mdat` bytes.
+pub fn parse_mdat_entries_bytes(bytes: &[u8]) -> Result<Vec<MdatEntry>, String> {
     let stream = JavaStream::parse(bytes)?;
     let meas_objs = stream.top_level_objects(MEAS_DATA_CLASS);
     if meas_objs.is_empty() {
         return Err("no roomeqwizard.MeasData objects found in .mdat stream".to_string());
     }
 
-    let mut set = MeasurementSet::default();
+    let mut entries = Vec::with_capacity(meas_objs.len());
     for (idx, obj) in meas_objs.into_iter().enumerate() {
         let meas = extract_measurement(&stream, obj, idx)?;
-        set.push(meas);
+        let date = stream
+            .field(obj, "date")
+            .and_then(|v| stream.as_str(v))
+            .or_else(|| stream.field(obj, "timeStamp").and_then(|v| stream.as_str(v)))
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string);
+        entries.push(MdatEntry {
+            rew_index: idx,
+            name: meas.label.clone(),
+            date,
+            measurement: meas,
+        });
+    }
+    Ok(entries)
+}
+
+/// Extract all `roomeqwizard.MeasData` records from raw `.mdat` bytes.
+pub fn parse_mdat_bytes(bytes: &[u8]) -> Result<MeasurementSet, String> {
+    let entries = parse_mdat_entries_bytes(bytes)?;
+    let mut set = MeasurementSet::default();
+    for entry in entries {
+        set.push(entry.measurement);
     }
     Ok(set)
 }

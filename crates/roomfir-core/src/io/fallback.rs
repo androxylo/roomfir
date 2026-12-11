@@ -14,6 +14,84 @@ use crate::io::{
     parse_numeric_columns,
 };
 
+/// Electrical impedance curve loaded from a `.zma` file (`freq_hz mag_ohm [phase_deg]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImpedanceCurve {
+    pub freqs_hz: Vec<f64>,
+    pub mag_ohm: Vec<f64>,
+    pub phase_deg: Option<Vec<f64>>,
+}
+
+/// Parse an `.frd` frequency-response text file (`freq_hz spl_db [phase_deg]`).
+pub fn parse_frd(text: &str, source_name: &str) -> Result<FrequencyResponse, String> {
+    parse_fr_txt(text, source_name)
+}
+
+/// Load an `.frd` frequency-response file into a [`Measurement`].
+pub fn load_frd(path: &Path, channel_override: Option<Channel>) -> Result<Measurement, String> {
+    load_fr_txt(path, channel_override)
+}
+
+/// Parse a `.zma` electrical impedance text file (`freq_hz mag_ohm [phase_deg]`).
+pub fn parse_zma(text: &str, source_name: &str) -> Result<ImpedanceCurve, String> {
+    let rows = parse_numeric_columns(text, source_name)?;
+    if rows.len() < 2 {
+        return Err(format!(
+            "ZMA '{source_name}' contains fewer than 2 frequency points"
+        ));
+    }
+    let has_phase = rows.iter().all(|(_, _, p)| p.is_some());
+    let mut freqs_hz = Vec::with_capacity(rows.len());
+    let mut mag_ohm = Vec::with_capacity(rows.len());
+    let mut phase_deg = if has_phase {
+        Some(Vec::with_capacity(rows.len()))
+    } else {
+        None
+    };
+
+    let mut prev_f = 0.0_f64;
+    for (f, z, p) in rows {
+        if !f.is_finite() || f <= prev_f {
+            return Err(format!(
+                "ZMA '{source_name}' frequencies must be strictly increasing (got {f} after {prev_f})"
+            ));
+        }
+        if !z.is_finite() || z <= 0.0 {
+            return Err(format!(
+                "ZMA '{source_name}' impedance magnitude must be finite and > 0 at {f} Hz (got {z})"
+            ));
+        }
+        prev_f = f;
+        freqs_hz.push(f);
+        mag_ohm.push(z);
+        if let (Some(pv), Some(ph)) = (&mut phase_deg, p) {
+            if !ph.is_finite() {
+                return Err(format!(
+                    "ZMA '{source_name}' non-finite phase at {f} Hz"
+                ));
+            }
+            pv.push(ph);
+        }
+    }
+
+    Ok(ImpedanceCurve {
+        freqs_hz,
+        mag_ohm,
+        phase_deg,
+    })
+}
+
+/// Load a `.zma` electrical impedance file from disk.
+pub fn load_zma(path: &Path) -> Result<ImpedanceCurve, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read ZMA '{}': {e}", path.display()))?;
+    let label = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    parse_zma(&text, &label)
+}
+
 /// Load a mono REW-exported impulse-response WAV file using [`ap_dsp::convolution::load_mono_wav`].
 ///
 /// Calibration state defaults to [`CalibrationState::Unknown`] so external mic calibration is
