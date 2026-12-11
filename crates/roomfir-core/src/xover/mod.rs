@@ -6,7 +6,10 @@
 pub mod blocks;
 pub mod describe;
 pub mod ops;
+pub mod provenance;
+pub mod repo;
 pub mod schema;
+pub mod store;
 pub mod units;
 pub mod validate;
 

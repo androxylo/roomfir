@@ -109,3 +109,102 @@ ways:
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_xo_init_state_create_list_and_diff_on_real_folder() {
+    let xo_root = std::env::temp_dir().join(format!("roomfir_xo_cli_x3_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&xo_root);
+    std::fs::create_dir_all(&xo_root).unwrap();
+
+    // 1. roomfir xo init
+    let init_out = Command::new(roomfir_bin())
+        .args([
+            "xo",
+            "init",
+            "bench-2way",
+            "--xo-root",
+            xo_root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        init_out.status.success(),
+        "xo init failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    let init_json: serde_json::Value = serde_json::from_slice(&init_out.stdout).unwrap();
+    assert_eq!(init_json["slug"], "bench-2way");
+    assert_eq!(init_json["active_state"]["left"], "S0001");
+
+    // 2. roomfir xo state create
+    let create_out = Command::new(roomfir_bin())
+        .args([
+            "xo",
+            "state",
+            "create",
+            "--project",
+            "bench-2way",
+            "--xo-root",
+            xo_root.to_str().unwrap(),
+            "--parent",
+            "S0001",
+            "--title",
+            "Invert tweeter",
+            "--ops-json",
+            r#"[{"op":"set_polarity","way":"tweeter","to":"inverted"}]"#,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        create_out.status.success(),
+        "xo state create failed: {}",
+        String::from_utf8_lossy(&create_out.stderr)
+    );
+    let create_json: serde_json::Value = serde_json::from_slice(&create_out.stdout).unwrap();
+    assert_eq!(create_json["value"]["id"], "S0003");
+
+    // 3. roomfir xo state list
+    let list_out = Command::new(roomfir_bin())
+        .args([
+            "xo",
+            "state",
+            "list",
+            "--project",
+            "bench-2way",
+            "--xo-root",
+            xo_root.to_str().unwrap(),
+            "--side",
+            "left",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let list_json: serde_json::Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(list_json.as_array().unwrap().len(), 2);
+
+    // 4. roomfir xo state diff
+    let diff_out = Command::new(roomfir_bin())
+        .args([
+            "xo",
+            "state",
+            "diff",
+            "--project",
+            "bench-2way",
+            "--xo-root",
+            xo_root.to_str().unwrap(),
+            "S0001",
+            "S0003",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(diff_out.status.success());
+    let diff_json: serde_json::Value = serde_json::from_slice(&diff_out.stdout).unwrap();
+    assert_eq!(diff_json["ops"][0]["op"], "set_polarity");
+    assert_eq!(diff_json["ops"][0]["to"], "inverted");
+
+    let _ = std::fs::remove_dir_all(&xo_root);
+}

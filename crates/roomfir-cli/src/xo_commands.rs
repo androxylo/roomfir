@@ -3,12 +3,57 @@
 
 //! CLI subcommands for crossover development projects (`roomfir xo ...`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Args, Subcommand};
-use roomfir_core::xover::schema::{xo_project_json_schema, xo_state_json_schema};
+use clap::{Args, Subcommand, ValueEnum};
+use roomfir_core::xover::XO_PROJECT_SCHEMA;
+use roomfir_core::xover::describe::describe_state;
+use roomfir_core::xover::provenance::now_utc_iso8601;
+use roomfir_core::xover::repo::{
+    LfsPolicy, RepoGitConfig, XoRepoConfig, init_projects_repo, resolve_xo_root,
+    sync_projects_repo,
+};
+use roomfir_core::xover::schema::{
+    AuthorKind, BandPlanSpec, ChangeOp, CrossoverPoint, DriverSpec, MeasurementDefaults,
+    MicPosition, ProjectGoals, Side, SpeakerSpec, TargetGoal, TargetGoalKind, TimingBasis,
+    VerdictPriority, XoProject, xo_project_json_schema, xo_state_json_schema,
+};
+use roomfir_core::xover::store::XoProjectStore;
 use roomfir_core::xover::validate::{ValidationReport, validate_yaml_file};
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliSide {
+    Left,
+    Right,
+}
+
+impl From<CliSide> for Side {
+    fn from(s: CliSide) -> Self {
+        match s {
+            CliSide::Left => Side::Left,
+            CliSide::Right => Side::Right,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliLfsPolicy {
+    Required,
+    Preferred,
+    Off,
+}
+
+impl From<CliLfsPolicy> for LfsPolicy {
+    fn from(p: CliLfsPolicy) -> Self {
+        match p {
+            CliLfsPolicy::Required => LfsPolicy::Required,
+            CliLfsPolicy::Preferred => LfsPolicy::Preferred,
+            CliLfsPolicy::Off => LfsPolicy::Off,
+        }
+    }
+}
 
 #[derive(Debug, Args)]
 pub struct XoCliArgs {
@@ -18,6 +63,57 @@ pub struct XoCliArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum XoCommands {
+    /// Initialize (or adopt) a dedicated crossover projects git repository (§3.1–3.2).
+    RepoInit {
+        /// Path to the projects repository directory (never inside the roomfir code repo).
+        path: PathBuf,
+        /// Git LFS policy (`required`, `preferred`, or `off`).
+        #[arg(long, value_enum, default_value_t = CliLfsPolicy::Required)]
+        lfs: CliLfsPolicy,
+        /// Disable automatic git commits on mutating calls.
+        #[arg(long)]
+        no_auto_commit: bool,
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run public-repo hygiene scan and optionally sync (`pull --rebase` + `push`) the projects repo.
+    RepoSync {
+        /// Projects repo root (falls back to ROOMFIR_XO_ROOT / Windows default).
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        /// Scan only without running git pull/push.
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Initialize a new crossover project (`<slug>.xoproj/`) with left/right baseline states.
+    Init {
+        /// Project folder slug (NTFS-safe `[A-Za-z0-9._-]`, e.g. `bookshelf-v2`).
+        slug: String,
+        /// Human-readable project display name (defaults to slug).
+        #[arg(long)]
+        name: Option<String>,
+        /// Projects repo root directory (overrides ROOMFIR_XO_ROOT / Windows default).
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        /// Comma-separated speaker ways (1..=3, default `woofer,tweeter`).
+        #[arg(long, default_value = "woofer,tweeter")]
+        ways: String,
+        /// Default crossover target frequency in Hz (default 2200).
+        #[arg(long, default_value_t = 2200.0)]
+        xo_hz: f64,
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage immutable crossover states (`create`, `list`, `diff`, `describe`, `activate`, `promote`, `abandon`, `mirror`).
+    State {
+        #[command(subcommand)]
+        command: XoStateCommands,
+    },
     /// Validate a crossover state YAML (`roomfir.xo_state/1`) or project YAML (`roomfir.xo_project/1`).
     Validate {
         /// Path to the YAML file to validate (`state.yaml` or `project.yaml`).
@@ -37,8 +133,330 @@ pub enum XoCommands {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum XoStateCommands {
+    /// Create a new immutable child state by applying JSON-encoded ops (or full state YAML).
+    Create {
+        /// Project path or bare project name.
+        #[arg(long)]
+        project: String,
+        /// Optional projects root for resolving bare project names.
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        /// Parent state ID (e.g. `S0001`). Required when using `--ops-json`.
+        #[arg(long)]
+        parent: Option<String>,
+        /// Short human-readable title for the new state.
+        #[arg(long, default_value = "State update")]
+        title: String,
+        /// JSON array of ChangeOp objects (e.g. `[{"op":"set_polarity","way":"tweeter","to":"inverted"}]`).
+        #[arg(long)]
+        ops_json: Option<String>,
+        /// Alternative: path to a full state YAML file (diff computed automatically from parent).
+        #[arg(long)]
+        from_yaml: Option<PathBuf>,
+        /// Optional AI/human rationale recorded in the state.
+        #[arg(long)]
+        rationale: Option<String>,
+        /// Optional hypothesis recorded in `change.hypothesis`.
+        #[arg(long)]
+        hypothesis: Option<String>,
+        /// Do not update `active_state` to the new state.
+        #[arg(long)]
+        no_activate: bool,
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List states in the project (optionally filtered by side).
+    List {
+        /// Project path or bare project name.
+        #[arg(long)]
+        project: String,
+        /// Optional projects root for resolving bare project names.
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        /// Optional side filter (`left` or `right`).
+        #[arg(long, value_enum)]
+        side: Option<CliSide>,
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compute structural diff between two states (same-side or cross-side).
+    Diff {
+        /// Project path or bare project name.
+        #[arg(long)]
+        project: String,
+        /// Optional projects root for resolving bare project names.
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        /// Source state ID.
+        from: String,
+        /// Target state ID.
+        to: String,
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Describe a state's circuit in natural language and ASCII ladder form.
+    Describe {
+        /// Project path or bare project name.
+        #[arg(long)]
+        project: String,
+        /// Optional projects root for resolving bare project names.
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        /// State ID (e.g. `S0001`).
+        id: String,
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark a state as the bench `active_state` for its side.
+    Activate {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Promote a state to `champion_state` for its side.
+    Promote {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark a state as `abandoned`.
+    Abandon {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        id: String,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mirror a state from one side onto the opposite side (§5.7).
+    Mirror {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long)]
+        from: String,
+        #[arg(long, value_enum)]
+        to_side: CliSide,
+        /// Copy LCR measured values from source instead of preserving target side's measured values.
+        #[arg(long)]
+        copy_measured: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn open_store(project: &str, xo_root: Option<&Path>) -> Result<XoProjectStore, String> {
+    let resolved_root = match xo_root {
+        Some(p) => Some(p.to_path_buf()),
+        None => resolve_xo_root(None, None, None).ok().map(|r| r.path),
+    };
+    let dir = XoProjectStore::resolve_project_dir(project, resolved_root.as_deref())?;
+    XoProjectStore::open(&dir)
+}
+
 pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
     match args.command {
+        XoCommands::RepoInit {
+            path,
+            lfs,
+            no_auto_commit,
+            json,
+        } => {
+            let mut cfg = XoRepoConfig::default();
+            cfg.git = RepoGitConfig {
+                auto_commit: !no_auto_commit,
+                auto_push: false,
+                lfs: lfs.into(),
+            };
+            let res = init_projects_repo(&path, Some(cfg))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!(
+                    "Initialized projects repo at {} (git={}, lfs={})",
+                    res.root.display(),
+                    res.git_initialized,
+                    res.lfs_available
+                );
+                for w in &res.warnings {
+                    println!("  [WARN] {w}");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::RepoSync {
+            xo_root,
+            dry_run,
+            json,
+        } => {
+            let resolved = resolve_xo_root(xo_root.as_deref(), None, None)?;
+            let res = sync_projects_repo(&resolved.path, dry_run)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{}", res.summary);
+                for h in &res.hygiene_findings {
+                    println!("  [HYGIENE] {} @ {}: {}", h.rule, h.location, h.excerpt);
+                }
+            }
+            if res.hygiene_findings.is_empty() {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        XoCommands::Init {
+            slug,
+            name,
+            xo_root,
+            ways,
+            xo_hz,
+            json,
+        } => {
+            let resolved = resolve_xo_root(xo_root.as_deref(), None, None)?;
+            let way_list: Vec<String> = ways
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let mut drivers = BTreeMap::new();
+            for w in &way_list {
+                drivers.insert(
+                    w.clone(),
+                    DriverSpec {
+                        model: format!("{w} driver"),
+                        library: None,
+                        nominal_impedance_ohm: Some(8.0),
+                        datasheet: None,
+                        baffle_position_mm: None,
+                        acoustic_depth_mm: None,
+                        units: BTreeMap::new(),
+                    },
+                );
+            }
+            let mut crossovers = Vec::new();
+            for pair_idx in 0..way_list.len().saturating_sub(1) {
+                crossovers.push(CrossoverPoint {
+                    id: format!("X{}", pair_idx + 1),
+                    between: [way_list[pair_idx].clone(), way_list[pair_idx + 1].clone()],
+                    target_hz: xo_hz,
+                    tolerance_oct: 0.2,
+                    alignment_intent: Some("LR4".to_string()),
+                    min_null_depth_db: 20.0,
+                });
+            }
+            let mut positions = BTreeMap::new();
+            positions.insert(
+                "P1".to_string(),
+                MicPosition {
+                    description: Some("on-axis reference, 1.0 m".to_string()),
+                    distance_m: Some(1.0),
+                    axis: Some(way_list.last().cloned().unwrap_or_else(|| "tweeter".to_string())),
+                    h_deg: Some(0.0),
+                    v_deg: Some(0.0),
+                    nearfield: false,
+                },
+            );
+            let proj = XoProject {
+                schema: XO_PROJECT_SCHEMA.to_string(),
+                name: name.unwrap_or_else(|| slug.clone()),
+                created: now_utc_iso8601(),
+                description: None,
+                sides: vec![Side::Left, Side::Right],
+                active_state: BTreeMap::new(),
+                champion_state: BTreeMap::new(),
+                speaker: SpeakerSpec {
+                    ways: way_list,
+                    cabinet: None,
+                },
+                drivers,
+                crossovers,
+                goals: ProjectGoals {
+                    target: TargetGoal {
+                        kind: TargetGoalKind::Flat,
+                        tilt_db_per_oct: None,
+                        curve_file: None,
+                        ref_band_hz: [300.0, 3000.0],
+                    },
+                    tolerance_db: 1.5,
+                    priorities: vec![
+                        VerdictPriority::NullDepth,
+                        VerdictPriority::OnAxisFlatness,
+                        VerdictPriority::Distortion,
+                        VerdictPriority::PhaseTracking,
+                    ],
+                    distortion_limits: None,
+                    pair_match: None,
+                },
+                band_plan: BandPlanSpec::Auto,
+                measurement: MeasurementDefaults {
+                    reference_drive_vrms: 2.83,
+                    timing_default: TimingBasis::None,
+                    mic: None,
+                    default_position: Some("P1".to_string()),
+                    positions,
+                    repeatability: BTreeMap::new(),
+                },
+            };
+
+            let res = XoProjectStore::init(
+                &resolved.path,
+                &slug,
+                proj,
+                None,
+                None,
+                AuthorKind::Cli,
+            )?;
+            let out = serde_json::json!({
+                "project_dir": res.value.root().to_string_lossy(),
+                "slug": res.value.slug(),
+                "root_source": resolved.source,
+                "active_state": { "left": "S0001", "right": "S0002" },
+                "commit": res.commit,
+                "warnings": res.warnings,
+            });
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&out)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!(
+                    "Initialized project '{}' at {}",
+                    res.value.slug(),
+                    res.value.root().display()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::State { command } => dispatch_xo_state(command),
         XoCommands::Validate {
             file,
             project,
@@ -71,6 +489,219 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             let s = serde_json::to_string_pretty(&schema)
                 .map_err(|e| format!("JSON serialize failed: {e}"))?;
             println!("{s}");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn dispatch_xo_state(cmd: XoStateCommands) -> Result<ExitCode, String> {
+    match cmd {
+        XoStateCommands::Create {
+            project,
+            xo_root,
+            parent,
+            title,
+            ops_json,
+            from_yaml,
+            rationale,
+            hypothesis,
+            no_activate,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let res = if let Some(yaml_path) = from_yaml {
+                let text = std::fs::read_to_string(&yaml_path)
+                    .map_err(|e| format!("read '{}': {e}", yaml_path.display()))?;
+                store.create_state_from_yaml(&text, !no_activate, AuthorKind::Cli)?
+            } else {
+                let parent_id = parent
+                    .ok_or_else(|| "--parent is required unless --from-yaml is supplied".to_string())?;
+                let ops: Vec<ChangeOp> = match ops_json {
+                    Some(s) => serde_json::from_str(&s)
+                        .map_err(|e| format!("invalid --ops-json: {e}"))?,
+                    None => Vec::new(),
+                };
+                store.create_state_from_ops(
+                    &parent_id,
+                    ops,
+                    title,
+                    rationale,
+                    hypothesis,
+                    Vec::new(),
+                    None,
+                    !no_activate,
+                    AuthorKind::Cli,
+                )?
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("Created state {} ({})", res.value.id, res.value.title);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoStateCommands::List {
+            project,
+            xo_root,
+            side,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let rows = store.list_states(side.map(Into::into))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rows)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                for r in &rows {
+                    let marks = format!(
+                        "{}{}",
+                        if r.is_active { " [ACTIVE]" } else { "" },
+                        if r.is_champion { " [CHAMPION]" } else { "" }
+                    );
+                    println!(
+                        "{} ({}) parent={} — {}{marks}",
+                        r.id,
+                        r.side.as_str(),
+                        r.parent.as_deref().unwrap_or("-"),
+                        r.title
+                    );
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoStateCommands::Diff {
+            project,
+            xo_root,
+            from,
+            to,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let diff = store.diff_state_ids(&from, &to)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&diff)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{from} -> {to}: {}", diff.summary);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoStateCommands::Describe {
+            project,
+            xo_root,
+            id,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let proj = store.load_project()?;
+            let st = store.load_state(&id)?;
+            let desc = describe_state(&st, Some(&proj))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&desc)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{}", desc.text);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoStateCommands::Activate {
+            project,
+            xo_root,
+            id,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let res = store.activate_state(&id, AuthorKind::Cli)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("Activated state {id}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoStateCommands::Promote {
+            project,
+            xo_root,
+            id,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let res = store.promote_state(&id, AuthorKind::Cli)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("Promoted state {id} to champion");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoStateCommands::Abandon {
+            project,
+            xo_root,
+            id,
+            note,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let res = store.abandon_state(&id, note, AuthorKind::Cli)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("Abandoned state {id}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoStateCommands::Mirror {
+            project,
+            xo_root,
+            from,
+            to_side,
+            copy_measured,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let res = store.mirror_state(
+                &from,
+                to_side.into(),
+                copy_measured,
+                None,
+                None,
+                true,
+                AuthorKind::Cli,
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("Mirrored {from} -> {}", res.value.id);
+            }
             Ok(ExitCode::SUCCESS)
         }
     }

@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 androxylo
+
+//! Step X3 tests: projects repo init/git auto-commit/trailers/hygiene sync, Windows NTFS &
+//! locking rules, crash-leftover `*.tmp` cleanup, monotonic IDs after deletion, multi-doc
+//! journal read-back, raw SHA-256 dedup, notes/attachments, and per-side state lifecycle + mirror.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use roomfir_core::xover::provenance::{
+    ROOMFIR_GIT_SHA, ROOMFIR_VERSION, sanitize_device_name, scan_text_for_hygiene_leaks,
+    validate_ntfs_safe_name,
+};
+use roomfir_core::xover::repo::{
+    LfsPolicy, RepoGitConfig, RootSource, XoRepoConfig, detect_synced_folder_warning,
+    find_git_exe, guard_not_inside_roomfir_code_repo, init_projects_repo, resolve_xo_root,
+    run_git_with_timeout, sync_projects_repo,
+};
+use roomfir_core::xover::schema::{
+    AuthorKind, BandPlanSpec, BlockKind, BlockSpec, ChangeOp, CrossoverPoint, DriverSpec,
+    ImpedanceExpr, MeasurementDefaults, MicPosition, NetworkItem, PartSpec, Polarity,
+    ProjectGoals, Side, SpeakerSpec, StateStatus, TargetGoal, TargetGoalKind, TimingBasis,
+    VerdictPriority, WaySpec, XoProject, XoState,
+};
+use roomfir_core::xover::store::{ProjectLock, XoProjectStore};
+use roomfir_core::xover::units::UnitField;
+use roomfir_core::xover::{XO_PROJECT_SCHEMA, XO_STATE_SCHEMA};
+
+fn temp_test_dir(tag: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!(
+        "roomfir_x3_{tag}_{}_{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    )
+    .replace(['(', ')', ' '], "_"));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn sample_project() -> XoProject {
+    let mut drivers = BTreeMap::new();
+    for w in ["woofer", "tweeter"] {
+        drivers.insert(
+            w.to_string(),
+            DriverSpec {
+                model: format!("Sample {w}"),
+                library: None,
+                nominal_impedance_ohm: Some(8.0),
+                datasheet: None,
+                baffle_position_mm: None,
+                acoustic_depth_mm: None,
+                units: BTreeMap::new(),
+            },
+        );
+    }
+    let mut positions = BTreeMap::new();
+    positions.insert(
+        "P1".to_string(),
+        MicPosition {
+            description: Some("1m tweeter axis".into()),
+            distance_m: Some(1.0),
+            axis: Some("tweeter".into()),
+            h_deg: Some(0.0),
+            v_deg: Some(0.0),
+            nearfield: false,
+        },
+    );
+    XoProject {
+        schema: XO_PROJECT_SCHEMA.to_string(),
+        name: "Bookshelf Test".to_string(),
+        created: "2026-12-11".to_string(),
+        description: None,
+        sides: vec![Side::Left, Side::Right],
+        active_state: BTreeMap::new(),
+        champion_state: BTreeMap::new(),
+        speaker: SpeakerSpec {
+            ways: vec!["woofer".into(), "tweeter".into()],
+            cabinet: None,
+        },
+        drivers,
+        crossovers: vec![CrossoverPoint {
+            id: "X1".into(),
+            between: ["woofer".into(), "tweeter".into()],
+            target_hz: 2200.0,
+            tolerance_oct: 0.2,
+            alignment_intent: Some("LR4".into()),
+            min_null_depth_db: 20.0,
+        }],
+        goals: ProjectGoals {
+            target: TargetGoal {
+                kind: TargetGoalKind::Flat,
+                tilt_db_per_oct: None,
+                curve_file: None,
+                ref_band_hz: [300.0, 3000.0],
+            },
+            tolerance_db: 1.5,
+            priorities: vec![
+                VerdictPriority::NullDepth,
+                VerdictPriority::OnAxisFlatness,
+                VerdictPriority::Distortion,
+                VerdictPriority::PhaseTracking,
+            ],
+            distortion_limits: None,
+            pair_match: None,
+        },
+        band_plan: BandPlanSpec::Auto,
+        measurement: MeasurementDefaults {
+            reference_drive_vrms: 2.83,
+            timing_default: TimingBasis::None,
+            mic: None,
+            default_position: Some("P1".into()),
+            positions,
+            repeatability: BTreeMap::new(),
+        },
+    }
+}
+
+fn sample_baseline_state(side: Side, measured_series: &str, inv_id: &str) -> XoState {
+    let mut tw_parts = BTreeMap::new();
+    tw_parts.insert(
+        "series".into(),
+        ImpedanceExpr::Part(PartSpec {
+            r: Some(UnitField::text("3.9R")),
+            measured: Some(UnitField::text(measured_series)),
+            inventory_id: Some(inv_id.into()),
+            ..Default::default()
+        }),
+    );
+    tw_parts.insert(
+        "shunt".into(),
+        ImpedanceExpr::Part(PartSpec {
+            r: Some(UnitField::text("10R")),
+            measured: Some(UnitField::text("10.02R")),
+            ..Default::default()
+        }),
+    );
+    let mut ways = BTreeMap::new();
+    ways.insert(
+        "woofer".into(),
+        WaySpec {
+            driver: "woofer".into(),
+            polarity: Polarity::Normal,
+            alignment_intent: Some("LR4@2200Hz".into()),
+            network: Vec::new(),
+        },
+    );
+    ways.insert(
+        "tweeter".into(),
+        WaySpec {
+            driver: "tweeter".into(),
+            polarity: Polarity::Normal,
+            alignment_intent: Some("LR4@2200Hz".into()),
+            network: vec![NetworkItem::Block(BlockSpec {
+                block: BlockKind::Lpad,
+                id: "lpad".into(),
+                order: None,
+                topology: None,
+                role: None,
+                kind: None,
+                target: None,
+                target_hz: None,
+                target_db: None,
+                mode: None,
+                alignment_intent: None,
+                intent: None,
+                bypassed: None,
+                parts: tw_parts,
+            })],
+        },
+    );
+    XoState {
+        schema: XO_STATE_SCHEMA.to_string(),
+        id: "S0001".into(),
+        side: Some(side),
+        title: "Baseline".into(),
+        parent: None,
+        based_on: None,
+        asymmetry_reason: None,
+        rationale: None,
+        created: "2026-12-11T12:00:00Z".into(),
+        author: Some(AuthorKind::Cli),
+        tags: vec!["baseline".into()],
+        status: StateStatus::Active,
+        notes: None,
+        change: None,
+        kind: roomfir_core::xover::schema::StateKind::Passive,
+        ways,
+    }
+}
+
+#[test]
+fn store_lifecycle_locking_tmp_cleanup_id_monotonicity_mirror_raw_notes_and_journal() {
+    let root = temp_test_dir("lifecycle");
+    let left_base = sample_baseline_state(Side::Left, "3.88R", "INV-L1");
+    let right_base = sample_baseline_state(Side::Right, "3.94R", "INV-R1");
+
+    let init_res = XoProjectStore::init(
+        &root,
+        "bookshelf-v2",
+        sample_project(),
+        Some(left_base),
+        Some(right_base),
+        AuthorKind::Mcp,
+    )
+    .unwrap();
+    let store = init_res.value;
+
+    // Case-insensitive collision guard on NTFS (§3.5)
+    assert!(
+        XoProjectStore::init(&root, "BOOKSHELF-V2", sample_project(), None, None, AuthorKind::Cli)
+            .is_err()
+    );
+
+    // Concurrent writer lock test
+    {
+        let _held = ProjectLock::acquire(store.root()).unwrap();
+        let second = ProjectLock::acquire(store.root());
+        assert!(second.is_err(), "second concurrent lock acquisition must fail");
+    }
+
+    // Leftover *.tmp files cleaned on open (crash safety)
+    let stale_tmp = store.root().join("states").join(".S0099.yaml.1234.tmp");
+    std::fs::write(&stale_tmp, b"partial").unwrap();
+    let store = XoProjectStore::open(store.root()).unwrap();
+    assert!(!stale_tmp.exists(), "stale *.tmp must be cleaned on open");
+
+    // Create S0003 on left (invert tweeter polarity, keeping L-pad nominal unchanged)
+    let s3 = store
+        .create_state_from_ops(
+            "S0001",
+            vec![ChangeOp::SetPolarity {
+                way: "tweeter".into(),
+                to: Polarity::Inverted,
+            }],
+            "Flip tweeter polarity".into(),
+            Some("Test reverse null".into()),
+            Some("Null deepens".into()),
+            Vec::new(),
+            None,
+            true,
+            AuthorKind::Mcp,
+        )
+        .unwrap()
+        .value;
+    assert_eq!(s3.id, "S0003");
+    assert_eq!(s3.side, Some(Side::Left));
+
+    // Mirror S0003 to right with copy_measured=false -> creates S0004 (child of S0002, based_on S0003)
+    // and preserves right side's own measured value (3.94R) & inventory_id (INV-R1)!
+    let s4 = store
+        .mirror_state("S0003", Side::Right, false, None, None, true, AuthorKind::Mcp)
+        .unwrap()
+        .value;
+    assert_eq!(s4.id, "S0004");
+    assert_eq!(s4.side, Some(Side::Right));
+    assert_eq!(s4.parent.as_deref(), Some("S0002"));
+    assert_eq!(s4.based_on.as_deref(), Some("S0003"));
+    if let NetworkItem::Block(b) = &s4.ways["tweeter"].network[0]
+        && let ImpedanceExpr::Part(p) = &b.parts["series"]
+    {
+        assert_eq!(p.measured.as_ref().map(|u| u.as_str()), Some("3.94R"));
+        assert_eq!(p.inventory_id.as_deref(), Some("INV-R1"));
+    } else {
+        panic!("expected lpad series part");
+    }
+
+    // ID monotonicity after deletion of the latest state file (S0004 deleted -> next is S0005, never S0004)
+    std::fs::remove_file(store.root().join("states/S0004.yaml")).unwrap();
+    let s5 = store
+        .create_state_from_ops(
+            "S0003",
+            vec![ChangeOp::SetValue {
+                target: "tweeter.lpad.series".into(),
+                from: Some(UnitField::text("3.9R")),
+                to: UnitField::text("3.3R"),
+            }],
+            "Raise tweeter level".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            true,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+    assert_eq!(s5.id, "S0005", "IDs must remain strictly monotonic after deletion");
+
+    // Activate, promote, abandon
+    let proj_after_prom = store.promote_state("S0005", AuthorKind::Mcp).unwrap().value;
+    assert_eq!(
+        proj_after_prom.champion_state.get(&Side::Left).and_then(|o| o.as_deref()),
+        Some("S0005")
+    );
+    store.activate_state("S0003", AuthorKind::Cli).unwrap();
+    let ab = store
+        .abandon_state("S0003", Some("superseded".into()), AuthorKind::Cli)
+        .unwrap()
+        .value;
+    assert_eq!(ab.status, StateStatus::Abandoned);
+
+    // Raw file content-addressed dedup
+    let sample_bin = root.join("dummy_capture.wav");
+    std::fs::write(&sample_bin, b"RIFFfakewavpayload12345").unwrap();
+    let (sha1, rel1, orig1, _) = store.store_raw_file(&sample_bin).unwrap();
+    let (sha2, rel2, _, _) = store.store_raw_file(&sample_bin).unwrap();
+    assert_eq!(sha1, sha2);
+    assert_eq!(rel1, rel2);
+    assert_eq!(orig1, "dummy_capture.wav");
+
+    // Notes & attachments (with public-repo reminder)
+    let note = store
+        .add_note(
+            "Vocal presence cleaner".into(),
+            Some(Side::Left),
+            Some("S0005".into()),
+            None,
+            Some(4),
+            Some("Acoustic guitar test".into()),
+            Some(21.5),
+            AuthorKind::Human,
+        )
+        .unwrap()
+        .value;
+    assert_eq!(note.id, "N0001");
+
+    let att_mut = store
+        .add_attachment(
+            &sample_bin,
+            "Board photo".into(),
+            Some(Side::Left),
+            Some("S0005".into()),
+            None,
+            AuthorKind::Cli,
+        )
+        .unwrap();
+    assert_eq!(att_mut.value.id, "A0001");
+    assert!(att_mut.warnings.iter().any(|w| w.contains("public")));
+
+    // Multi-document journal read-back
+    let journal = store.read_journal().unwrap();
+    assert!(journal.len() >= 8, "expected >= 8 journal events, got {}", journal.len());
+    assert_eq!(journal[0].action, "project_initialized");
+    assert_eq!(journal[0].roomfir_version, ROOMFIR_VERSION);
+    assert_eq!(journal[0].roomfir_commit, ROOMFIR_GIT_SHA);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn git_repo_auto_commit_trailers_and_pre_push_hygiene_scan() {
+    if find_git_exe().is_none() {
+        return; // git absent in minimal CI
+    }
+    let repo = temp_test_dir("git_repo");
+    let cfg = XoRepoConfig {
+        git: RepoGitConfig {
+            auto_commit: true,
+            auto_push: false,
+            lfs: LfsPolicy::Off, // avoid requiring git-lfs in tests
+        },
+        ..Default::default()
+    };
+    let init_res = init_projects_repo(&repo, Some(cfg)).unwrap();
+    assert!(init_res.git_initialized);
+    assert!(repo.join(".gitattributes").is_file());
+    assert!(repo.join(".gitignore").is_file());
+    assert!(repo.join("roomfir-projects.yaml").is_file());
+    assert!(repo.join("library/parts/inventory.yaml").is_file());
+
+    // Configure local user identity for isolated temp git repo
+    run_git_with_timeout(&repo, &["config", "user.name", "Test Bot"], 10).unwrap();
+    run_git_with_timeout(&repo, &["config", "user.email", "test@local.invalid"], 10).unwrap();
+
+    let proj_mut = XoProjectStore::init(
+        &repo,
+        "mini-2way",
+        sample_project(),
+        None,
+        None,
+        AuthorKind::Mcp,
+    )
+    .unwrap();
+    assert!(
+        proj_mut.commit.committed,
+        "expected auto-commit to succeed; warning={:?}",
+        proj_mut.commit.warning
+    );
+
+    // Check commit message & required trailers (§3.2)
+    let (ok, log, _) = run_git_with_timeout(&repo, &["log", "-1", "--format=%B"], 10).unwrap();
+    assert!(ok);
+    assert!(log.contains("xo(mini-2way):"), "log={log}");
+    assert!(log.contains(&format!("Roomfir-Version: {ROOMFIR_VERSION}")), "log={log}");
+    assert!(log.contains(&format!("Roomfir-Commit: {ROOMFIR_GIT_SHA}")), "log={log}");
+    assert!(log.contains("Actor: mcp"), "log={log}");
+
+    // Dry-run sync passes hygiene scan cleanly
+    let clean = sync_projects_repo(&repo, true).unwrap();
+    assert!(
+        clean.hygiene_findings.is_empty(),
+        "expected clean hygiene scan, got {:?}",
+        clean.hygiene_findings
+    );
+
+    // Inject a personal absolute path leak into a tracked note -> sync refuses!
+    proj_mut
+        .value
+        .add_note(
+            r"Imported from C:\Users\alice\Desktop\secret.mdat".into(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            AuthorKind::Human,
+        )
+        .unwrap();
+    let dirty = sync_projects_repo(&repo, true).unwrap();
+    assert!(
+        !dirty.hygiene_findings.is_empty(),
+        "expected pre-push hygiene scan to flag C:\\Users\\ leak"
+    );
+    assert!(
+        dirty
+            .hygiene_findings
+            .iter()
+            .any(|f| f.rule == "absolute_user_path")
+    );
+
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn guards_windows_ntfs_names_code_repo_root_resolution_and_hygiene_helpers() {
+    // Code repo guard refuses creating inside the roomfir workspace
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    assert!(guard_not_inside_roomfir_code_repo(&manifest_dir).is_err());
+
+    // NTFS name validation (§3.5)
+    assert!(validate_ntfs_safe_name("bookshelf-v2.0_test").is_ok());
+    assert!(validate_ntfs_safe_name("CON").is_err());
+    assert!(validate_ntfs_safe_name("nul.txt").is_err());
+    assert!(validate_ntfs_safe_name("bad name").is_err());
+    assert!(validate_ntfs_safe_name("trailing.").is_err());
+    assert!(validate_ntfs_safe_name("../escape").is_err());
+
+    // Synced folder detection
+    assert!(detect_synced_folder_warning(std::path::Path::new(r"C:\Users\bob\OneDrive\speakers")).is_some());
+    assert!(detect_synced_folder_warning(std::path::Path::new(r"C:\speakers\projects")).is_none());
+
+    // Explicit root precedence
+    let explicit = PathBuf::from(r"C:\custom\xo");
+    let server = PathBuf::from(r"C:\server\xo");
+    let r = resolve_xo_root(Some(&explicit), Some(&server), None).unwrap();
+    assert_eq!(r.path, explicit);
+    assert_eq!(r.source, RootSource::ExplicitArg);
+    let r2 = resolve_xo_root(None, Some(&server), None).unwrap();
+    assert_eq!(r2.source, RootSource::ServerFlag);
+
+    // Device name sanitization strips GUIDs
+    let clean_dev = sanitize_device_name("UMIK-1 {0.0.1.00000000}.{12345678-1234-1234-1234-1234567890ab}");
+    assert!(!clean_dev.contains("12345678"), "clean_dev={clean_dev}");
+    assert!(clean_dev.contains("UMIK-1"));
+
+    // Hygiene scanner ignores LR4@2200Hz but flags real emails & tokens
+    let ok_hits = scan_text_for_hygiene_leaks("state.yaml", "alignment_intent: LR4@2200Hz\n");
+    assert!(ok_hits.is_empty(), "LR4@2200Hz must not false-positive as email: {ok_hits:?}");
+    let bad_hits = scan_text_for_hygiene_leaks(
+        "note.yaml",
+        "contact alice@example.com\ntoken: ghp_1234567890abcdef\n",
+    );
+    assert!(bad_hits.iter().any(|h| h.rule == "email_address"));
+    assert!(bad_hits.iter().any(|h| h.rule == "secret_token"));
+}
