@@ -3,10 +3,19 @@
 
 //! YAML schema types and JSON Schema emitters for crossover projects and states.
 
+pub mod digest;
 pub mod json_schema;
 pub mod measurement;
 pub mod project;
 pub mod state;
+
+pub use digest::{
+    BandDistortionSummary, BandEvaluation, BandMetrics, BandVerdict, BandwidthSummary,
+    ConfidenceLevel, CrossoverSummary, CurveRow, CurvesTable, DIGEST_VERSION, DetailLevel,
+    DigestAnalyzerMeta, DigestDistortion, DigestEvaluation, DigestFacts, DigestPhase,
+    DigestQuality, DigestResonance, FeatureType, MaxDeviation, NakedDriverFacts, NullTestSummary,
+    ReverseSumShape, SpectralFeature, XO_DIGEST_SCHEMA, XoDigest,
+};
 
 pub use json_schema::{xo_project_json_schema, xo_state_json_schema};
 pub use measurement::{

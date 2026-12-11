@@ -3,8 +3,10 @@
 
 //! Crossover development project engine (`roomfir.xo_project/1` and `roomfir.xo_state/1`).
 
+pub mod bands;
 pub mod blocks;
 pub mod describe;
+pub mod digest;
 pub mod ingest;
 pub mod ops;
 pub mod provenance;
