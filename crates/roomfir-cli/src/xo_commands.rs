@@ -9,7 +9,9 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand, ValueEnum};
 use roomfir_core::xover::XO_PROJECT_SCHEMA;
+use roomfir_core::xover::crossover::evaluate_crossover;
 use roomfir_core::xover::describe::describe_state;
+use roomfir_core::xover::null_test::evaluate_null_test;
 use roomfir_core::xover::provenance::now_utc_iso8601;
 use roomfir_core::xover::repo::{
     LfsPolicy, RepoGitConfig, XoRepoConfig, init_projects_repo, resolve_xo_root,
@@ -122,6 +124,38 @@ pub enum XoCommands {
         #[arg(long)]
         project: Option<PathBuf>,
         /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Evaluate a reverse-polarity null test measurement (`Mxxxx`) and update its digest (§6.4).
+    Null {
+        /// Project path or bare project name.
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        /// Null measurement ID (`Mxxxx`).
+        measurement: String,
+        /// Optional explicit paired summed/pair_sum measurement ID.
+        #[arg(long)]
+        sum: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Evaluate crossover acoustic frequency, slopes, timing fit, and phase tracking (§6.5).
+    XoEval {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        side: CliSide,
+        #[arg(long)]
+        state: String,
+        #[arg(long, default_value = "X1")]
+        crossover: String,
+        #[arg(long, default_value = "P1")]
+        position: String,
         #[arg(long)]
         json: bool,
     },
@@ -475,6 +509,72 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             } else {
                 Ok(ExitCode::from(2))
             }
+        }
+        XoCommands::Null {
+            project,
+            xo_root,
+            measurement,
+            sum,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let res = evaluate_null_test(&store, &measurement, sum.as_deref(), AuthorKind::Cli)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!(
+                    "Null {}: f={:.0} Hz, depth={:.1} dB, equiv_err={:.1} deg, shape={:?}",
+                    res.crossover,
+                    res.null_freq_hz,
+                    res.null_depth_db,
+                    res.equiv_phase_error_deg,
+                    res.shape
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::XoEval {
+            project,
+            xo_root,
+            side,
+            state,
+            crossover,
+            position,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let res = evaluate_crossover(
+                &store,
+                side.into(),
+                &state,
+                &crossover,
+                &position,
+                AuthorKind::Cli,
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!(
+                    "Crossover {} ({}): xo={:.0} Hz, level={:.1} dB, slopes={:.1}/{:.1} dB/oct, phase_diff={:?} deg (basis={:?})",
+                    res.summary.crossover,
+                    state,
+                    res.summary.acoustic_xo_hz,
+                    res.summary.level_at_xo_db,
+                    res.summary.slope_a_db_oct,
+                    res.summary.slope_b_db_oct,
+                    res.summary.phase_diff_at_xo_deg,
+                    res.summary.timing_basis
+                );
+            }
+            Ok(ExitCode::SUCCESS)
         }
         XoCommands::Schema { kind } => {
             let schema = match kind.as_str() {

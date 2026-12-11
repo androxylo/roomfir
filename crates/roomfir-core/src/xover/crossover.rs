@@ -1,0 +1,507 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 androxylo
+
+//! Crossover solo/sum analytics: acoustic crossover frequency, acoustic slopes & symmetry,
+//! phase difference and phase-tracking bandwidth, summation prediction, and stopband breakup
+//! (§6.5).
+
+use std::f64::consts::PI;
+
+use realfft::num_complex::Complex64;
+use serde::{Deserialize, Serialize};
+
+use crate::xover::digest::{compute_and_store_digest, load_curves, load_digest, save_digest};
+use crate::xover::ingest::list_measurements;
+use crate::xover::null_test::{driver_center_spacing_m, is_quadrature_alignment};
+use crate::xover::schema::{
+    AuthorKind, CrossoverSummary, CurvesTable, MeasurementKind, Polarity, Side, TimingBasis,
+    XoMeasurementMeta,
+};
+use crate::xover::store::XoProjectStore;
+use crate::xover::timing_fit::{
+    SPEED_OF_SOUND_M_S, StoredTimingFits, TimingFitResult, fit_relative_delay,
+    geometric_prior_delay_s, load_stored_timing_fits, reconstruct_band_min_phase_rad,
+    record_timing_fit,
+};
+
+/// Full result returned by `xo_crossover_evaluate` (§6.5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrossoverEvaluation {
+    pub summary: CrossoverSummary,
+    pub way_a: String,
+    pub way_b: String,
+    pub solo_a_id: String,
+    pub solo_b_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sum_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub null_id: Option<String>,
+    pub slope_a_label: String,
+    pub slope_b_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopband_breakup_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing_fit: Option<TimingFitResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// Evaluate a crossover point (`X1` / `X2`) for `(side, state_id, position)` from its
+/// `driver_solo` measurements plus optional `summed`/`pair_sum` and `null_reverse` (§6.5).
+pub fn evaluate_crossover(
+    store: &XoProjectStore,
+    side: Side,
+    state_id: &str,
+    crossover_id: &str,
+    position: &str,
+    actor: AuthorKind,
+) -> Result<CrossoverEvaluation, String> {
+    let project = store.load_project()?;
+    let state = store.load_state(state_id)?;
+    let xo = project
+        .crossovers
+        .iter()
+        .find(|x| x.id == crossover_id)
+        .ok_or_else(|| format!("unknown crossover '{crossover_id}'"))?;
+    let way_a = &xo.between[0];
+    let way_b = &xo.between[1];
+
+    let all = list_measurements(store)?;
+    let find_latest = |pred: &dyn Fn(&XoMeasurementMeta) -> bool| -> Option<XoMeasurementMeta> {
+        let mut m: Vec<XoMeasurementMeta> = all.iter().filter(|x| pred(x)).cloned().collect();
+        m.sort_by(|a, b| b.id.cmp(&a.id));
+        m.into_iter().next()
+    };
+
+    let solo_a = find_latest(&|m| {
+        m.side == side
+            && m.state.as_deref() == Some(state_id)
+            && m.position == position
+            && m.kind == MeasurementKind::DriverSolo
+            && m.active_ways.len() == 1
+            && &m.active_ways[0] == way_a
+    })
+    .ok_or_else(|| {
+        format!("missing driver_solo measurement for way '{way_a}' (state={state_id}, pos={position})")
+    })?;
+
+    let solo_b = find_latest(&|m| {
+        m.side == side
+            && m.state.as_deref() == Some(state_id)
+            && m.position == position
+            && m.kind == MeasurementKind::DriverSolo
+            && m.active_ways.len() == 1
+            && &m.active_ways[0] == way_b
+    })
+    .ok_or_else(|| {
+        format!("missing driver_solo measurement for way '{way_b}' (state={state_id}, pos={position})")
+    })?;
+
+    let sum_meta = find_latest(&|m| {
+        m.side == side
+            && m.state.as_deref() == Some(state_id)
+            && m.position == position
+            && ((m.kind == MeasurementKind::PairSum && m.crossover.as_deref() == Some(crossover_id))
+                || (m.kind == MeasurementKind::Summed
+                    && m.active_ways.contains(way_a)
+                    && m.active_ways.contains(way_b)))
+    });
+
+    let null_meta = find_latest(&|m| {
+        m.side == side
+            && m.state.as_deref() == Some(state_id)
+            && m.position == position
+            && m.kind == MeasurementKind::NullReverse
+            && m.crossover.as_deref() == Some(crossover_id)
+    });
+
+    // Ensure digests & curves exist
+    let _ = compute_and_store_digest(store, &solo_a.id, false, actor)?;
+    let _ = compute_and_store_digest(store, &solo_b.id, false, actor)?;
+    let curves_a = load_curves(store, &solo_a.id)?;
+    let curves_b = load_curves(store, &solo_b.id)?;
+    let sum_curves = match &sum_meta {
+        Some(sm) => {
+            let _ = compute_and_store_digest(store, &sm.id, false, actor)?;
+            Some(load_curves(store, &sm.id)?)
+        }
+        None => None,
+    };
+    let null_curves = match &null_meta {
+        Some(nm) => {
+            let _ = compute_and_store_digest(store, &nm.id, false, actor)?;
+            Some(load_curves(store, &nm.id)?)
+        }
+        None => None,
+    };
+
+    let freqs: Vec<f64> = curves_a.rows.iter().map(|r| r.freq_hz).collect();
+    let mag_a: Vec<f64> = curves_a.rows.iter().map(|r| r.spl_db_s6).collect();
+    let mag_b: Vec<f64> = curves_b.rows.iter().map(|r| r.spl_db_s6).collect();
+    let valid_both: Vec<bool> = curves_a
+        .rows
+        .iter()
+        .zip(curves_b.rows.iter())
+        .map(|(a, b)| a.valid && b.valid)
+        .collect();
+
+    // 1. Acoustic crossover frequency: intersection of solo magnitudes in [fx/3 .. 3*fx]
+    let acoustic_xo_hz = find_crossover_intersection(&freqs, &mag_a, &mag_b, &valid_both, xo.target_hz)?;
+
+    // 2. Level at crossover relative to summed reference level (or passband average)
+    let ref_level = if let Some(ref sc) = sum_curves {
+        let vals: Vec<f64> = sc
+            .rows
+            .iter()
+            .filter(|r| r.valid && (300.0..=3000.0).contains(&r.freq_hz))
+            .map(|r| r.spl_db_s6)
+            .collect();
+        if vals.is_empty() {
+            interp_at_freq(&freqs, &mag_a, acoustic_xo_hz) + 6.0
+        } else {
+            vals.iter().sum::<f64>() / vals.len() as f64
+        }
+    } else {
+        let da = load_digest(store, &solo_a.id)?;
+        da.facts.ref_level_db
+    };
+    let level_at_xo_db = interp_at_freq(&freqs, &mag_a, acoustic_xo_hz) - ref_level;
+
+    // 3. Acoustic slopes (1 to 2 octaves beyond acoustic_xo_hz in stopband direction)
+    let slope_a = measure_slope_db_oct(
+        &curves_a,
+        acoustic_xo_hz * 2.0,
+        (acoustic_xo_hz * 4.0).min(18_000.0),
+    );
+    let slope_b = measure_slope_db_oct(
+        &curves_b,
+        (acoustic_xo_hz * 0.25).max(800.0),
+        (acoustic_xo_hz * 0.5).max(850.0),
+    );
+    let slope_symmetry = slope_a.abs() - slope_b.abs();
+
+    // 4. Stopband breakup check on lower driver (max peak in [1.5*xo .. 10 kHz] vs ref_level)
+    let stopband_breakup_db = curves_a
+        .rows
+        .iter()
+        .filter(|r| r.valid && r.freq_hz >= acoustic_xo_hz * 1.5 && r.freq_hz <= 10_000.0)
+        .map(|r| r.spl_db - ref_level)
+        .fold(None, |acc: Option<f64>, v| {
+            Some(acc.map(|m| m.max(v)).unwrap_or(v))
+        });
+
+    // 5. Determine timing basis & relative delay for phase metrics (§6.3, §6.5)
+    let pol_a = state.ways.get(way_a).map(|w| w.polarity).unwrap_or(Polarity::Normal);
+    let pol_b = state.ways.get(way_b).map(|w| w.polarity).unwrap_or(Polarity::Normal);
+    let rel_pol = pol_a.xor(pol_b);
+
+    let mut warnings = Vec::new();
+    let mut timing_fit_res: Option<TimingFitResult> = None;
+
+    let (timing_basis, fitted_tau_s, level_drift_db) =
+        if solo_a.timing.reference == TimingBasis::Acoustic
+            && solo_b.timing.reference == TimingBasis::Acoustic
+        {
+            (TimingBasis::Acoustic, Some(0.0), 0.0)
+        } else if let Some(ref sc) = sum_curves {
+            let spacing_m = driver_center_spacing_m(&project, way_a, way_b).unwrap_or(0.2);
+            let search_half = spacing_m / SPEED_OF_SOUND_M_S + 0.0005;
+            let prior = geometric_prior_delay_s(&project, way_a, way_b, position);
+            match fit_relative_delay(
+                &curves_a,
+                &curves_b,
+                sc,
+                null_curves.as_ref(),
+                rel_pol,
+                xo.target_hz,
+                search_half,
+                prior,
+            ) {
+                Ok(mut fit) => {
+                    let _ = record_timing_fit(store, side, crossover_id, position, state_id, &mut fit);
+                    if fit.ambiguous {
+                        warnings.push(
+                            "timing_fit is cycle-ambiguous (add baffle_position_mm/acoustic_depth_mm prior or a null_reverse measurement)".to_string(),
+                        );
+                    }
+                    if fit.position_drift_detected {
+                        warnings.push(format!(
+                            "position_drift: fitted tau jumped from {:?} ms to {:.4} ms (> 0.02 ms)",
+                            fit.previous_tau_ms, fit.tau_ms
+                        ));
+                    }
+                    let tau_s = fit.tau_ms * 1e-3;
+                    let g_db = fit.level_drift_db;
+                    timing_fit_res = Some(fit);
+                    (TimingBasis::Estimated, Some(tau_s), g_db)
+                }
+                Err(e) => {
+                    warnings.push(format!("timing_fit unavailable: {e}"));
+                    (TimingBasis::None, None, 0.0)
+                }
+            }
+        } else {
+            // Check if a previously stored τ exists for (side, crossover, position) (§6.3 reuse)
+            let stored = load_stored_timing_fits(store).unwrap_or_default();
+            let key = StoredTimingFits::key(side, crossover_id, position);
+            if let Some(entry) = stored.entries.get(&key) {
+                (TimingBasis::Estimated, Some(entry.tau_ms * 1e-3), 0.0)
+            } else {
+                warnings.push(
+                    "timing_basis is none and no sum/stored tau exists; phase metrics unavailable (D1)".to_string(),
+                );
+                (TimingBasis::None, None, 0.0)
+            }
+        };
+
+    // 6. Phase difference, tracking bandwidth, and summation error when phase-valid
+    let intended_phase_deg = if is_quadrature_alignment(xo.alignment_intent.as_deref()) {
+        90.0
+    } else {
+        0.0
+    };
+
+    let (phase_diff_at_xo_deg, phase_tracking_bw_oct, summation_error_rms_db) =
+        if timing_basis != TimingBasis::None
+            && let Some(tau_s) = fitted_tau_s
+        {
+            let use_measured_phase = timing_basis == TimingBasis::Acoustic;
+            let mp_a = if use_measured_phase {
+                Vec::new()
+            } else {
+                reconstruct_band_min_phase_rad(&curves_a)
+            };
+            let mp_b = if use_measured_phase {
+                Vec::new()
+            } else {
+                reconstruct_band_min_phase_rad(&curves_b)
+            };
+            let mut dphi_deg = vec![0.0; freqs.len()];
+            let mut sum_err_sq = Vec::new();
+            let g_lin = 10.0_f64.powf(level_drift_db / 20.0);
+
+            for i in 0..freqs.len() {
+                let ra = &curves_a.rows[i];
+                let rb = &curves_b.rows[i];
+                let pa = if use_measured_phase {
+                    ra.phase_unwrapped_deg.to_radians()
+                } else {
+                    mp_a[i]
+                };
+                let pb = if use_measured_phase {
+                    rb.phase_unwrapped_deg.to_radians()
+                } else {
+                    mp_b[i] - 2.0 * PI * freqs[i] * tau_s
+                };
+                let ha = Complex64::from_polar(10.0_f64.powf(ra.spl_db / 20.0), pa);
+                let hb = Complex64::from_polar(10.0_f64.powf(rb.spl_db / 20.0) * g_lin, pb)
+                    * rel_pol.sign();
+                dphi_deg[i] = wrap_deg((hb.arg() - ha.arg()).to_degrees());
+
+                if let Some(ref sc) = sum_curves
+                    && valid_both[i]
+                    && sc.rows[i].valid
+                    && freqs[i] >= xo.target_hz * 0.5
+                    && freqs[i] <= xo.target_hz * 2.0
+                {
+                    let pred_db = 20.0 * (ha + hb).norm().max(1e-12).log10();
+                    let err = pred_db - sc.rows[i].spl_db;
+                    sum_err_sq.push(err * err);
+                }
+            }
+
+            let xo_idx = freqs
+                .iter()
+                .enumerate()
+                .min_by(|a, b| {
+                    (a.1 - acoustic_xo_hz)
+                        .abs()
+                        .total_cmp(&(b.1 - acoustic_xo_hz).abs())
+                })
+                .unwrap()
+                .0;
+            let dphi_xo = dphi_deg[xo_idx];
+
+            // Contiguous width around xo_idx where |wrap(dphi - intended)| <= 30 deg
+            let within = |idx: usize| -> bool {
+                if !valid_both[idx] {
+                    return false;
+                }
+                if intended_phase_deg == 90.0 {
+                    (dphi_deg[idx].abs() - 90.0).abs() <= 30.0
+                } else {
+                    wrap_deg(dphi_deg[idx] - intended_phase_deg).abs() <= 30.0
+                }
+            };
+            let bw_oct = if within(xo_idx) {
+                let mut lo = xo_idx;
+                while lo > 0 && within(lo - 1) {
+                    lo -= 1;
+                }
+                let mut hi = xo_idx;
+                while hi + 1 < freqs.len() && within(hi + 1) {
+                    hi += 1;
+                }
+                (freqs[hi] / freqs[lo]).log2()
+            } else {
+                0.0
+            };
+
+            let sum_rms = if !sum_err_sq.is_empty() {
+                Some(((sum_err_sq.iter().sum::<f64>() / sum_err_sq.len() as f64).sqrt() * 100.0).round() / 100.0)
+            } else {
+                None
+            };
+
+            (
+                Some((dphi_xo * 10.0).round() / 10.0),
+                Some((bw_oct * 100.0).round() / 100.0),
+                sum_rms,
+            )
+        } else {
+            (None, None, None)
+        };
+
+    let summary = CrossoverSummary {
+        crossover: crossover_id.to_string(),
+        timing_basis,
+        acoustic_xo_hz: if acoustic_xo_hz >= 1000.0 {
+            acoustic_xo_hz.round()
+        } else {
+            (acoustic_xo_hz * 10.0).round() / 10.0
+        },
+        level_at_xo_db: (level_at_xo_db * 10.0).round() / 10.0,
+        slope_a_db_oct: (slope_a * 10.0).round() / 10.0,
+        slope_b_db_oct: (slope_b * 10.0).round() / 10.0,
+        slope_symmetry_db_oct: (slope_symmetry * 10.0).round() / 10.0,
+        phase_diff_at_xo_deg,
+        phase_tracking_bw_oct,
+        fitted_delay_ms: fitted_tau_s.map(|t| (t * 1000.0 * 10000.0).round() / 10000.0),
+        acoustic_offset_mm: fitted_tau_s
+            .map(|t| ((t * SPEED_OF_SOUND_M_S * 1000.0) * 10.0).round() / 10.0),
+        summation_error_rms_db,
+    };
+
+    // Write CrossoverSummary onto the involved measurements' digests (§11 X6)
+    for mid in [Some(solo_a.id.as_str()), Some(solo_b.id.as_str()), sum_meta.as_ref().map(|m| m.id.as_str())]
+        .into_iter()
+        .flatten()
+    {
+        if let Ok(mut d) = load_digest(store, mid) {
+            d.crossover_eval = Some(summary.clone());
+            let _ = save_digest(store, &d);
+        }
+    }
+
+    Ok(CrossoverEvaluation {
+        slope_a_label: approx_slope_label(slope_a),
+        slope_b_label: approx_slope_label(slope_b),
+        summary,
+        way_a: way_a.clone(),
+        way_b: way_b.clone(),
+        solo_a_id: solo_a.id,
+        solo_b_id: solo_b.id,
+        sum_id: sum_meta.map(|m| m.id),
+        null_id: null_meta.map(|m| m.id),
+        stopband_breakup_db: stopband_breakup_db.map(|v| (v * 10.0).round() / 10.0),
+        timing_fit: timing_fit_res,
+        warnings,
+    })
+}
+
+fn find_crossover_intersection(
+    freqs: &[f64],
+    mag_a: &[f64],
+    mag_b: &[f64],
+    valid: &[bool],
+    target_hz: f64,
+) -> Result<f64, String> {
+    let lo = target_hz / 3.0;
+    let hi = target_hz * 3.0;
+    let mut crossings = Vec::new();
+    for i in 0..freqs.len().saturating_sub(1) {
+        if !valid[i] || !valid[i + 1] || freqs[i + 1] < lo || freqs[i] > hi {
+            continue;
+        }
+        let d0 = mag_a[i] - mag_b[i];
+        let d1 = mag_a[i + 1] - mag_b[i + 1];
+        if (d0 >= 0.0 && d1 <= 0.0) || (d0 <= 0.0 && d1 >= 0.0) {
+            let frac = if (d0 - d1).abs() > 1e-12 {
+                (d0 / (d0 - d1)).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let f_cross = freqs[i] * (freqs[i + 1] / freqs[i]).powf(frac);
+            crossings.push(f_cross);
+        }
+    }
+    if let Some(&best) = crossings.iter().min_by(|a, b| {
+        (**a / target_hz)
+            .log2()
+            .abs()
+            .total_cmp(&(**b / target_hz).log2().abs())
+    }) {
+        return Ok(best);
+    }
+    // Fallback: closest magnitude match in [lo..hi]
+    let mut best_f = target_hz;
+    let mut best_diff = f64::INFINITY;
+    for i in 0..freqs.len() {
+        if valid[i] && freqs[i] >= lo && freqs[i] <= hi {
+            let d = (mag_a[i] - mag_b[i]).abs();
+            if d < best_diff {
+                best_diff = d;
+                best_f = freqs[i];
+            }
+        }
+    }
+    if best_diff.is_finite() {
+        Ok(best_f)
+    } else {
+        Err("no valid overlapping region between solo curves to locate acoustic crossover".to_string())
+    }
+}
+
+fn measure_slope_db_oct(curves: &CurvesTable, f_lo: f64, f_hi: f64) -> f64 {
+    let pts: Vec<(f64, f64)> = curves
+        .rows
+        .iter()
+        .filter(|r| r.valid && r.freq_hz >= f_lo && r.freq_hz <= f_hi)
+        .map(|r| (r.freq_hz.log2(), r.spl_db_s6))
+        .collect();
+    if pts.len() < 3 {
+        return 0.0;
+    }
+    let mx = pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64;
+    let my = pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64;
+    let mut num = 0.0;
+    let mut den = 0.0;
+    for &(x, y) in &pts {
+        num += (x - mx) * (y - my);
+        den += (x - mx) * (x - mx);
+    }
+    if den > 1e-12 { num / den } else { 0.0 }
+}
+
+fn interp_at_freq(freqs: &[f64], vals: &[f64], target: f64) -> f64 {
+    for i in 0..freqs.len().saturating_sub(1) {
+        if freqs[i] <= target && target <= freqs[i + 1] {
+            let t = (target.log2() - freqs[i].log2()) / (freqs[i + 1].log2() - freqs[i].log2()).max(1e-9);
+            return vals[i] + t * (vals[i + 1] - vals[i]);
+        }
+    }
+    vals.first().copied().unwrap_or(0.0)
+}
+
+fn approx_slope_label(slope_db_oct: f64) -> String {
+    let order = (slope_db_oct.abs() / 6.0).round().clamp(1.0, 8.0) as u32;
+    format!("~{} dB/oct (order {order})", order * 6)
+}
+
+fn wrap_deg(deg: f64) -> f64 {
+    let mut r = (deg + 180.0).rem_euclid(360.0) - 180.0;
+    if r == -180.0 {
+        r = 180.0;
+    }
+    r
+}
