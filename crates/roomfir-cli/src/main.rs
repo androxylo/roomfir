@@ -3,6 +3,7 @@
 
 mod commands;
 mod mcp;
+mod xo_commands;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -603,6 +604,8 @@ enum Commands {
     },
     /// Run the JSON-RPC 2.0 MCP stdio server so an AI assistant can execute roomfir directly.
     Mcp,
+    /// Crossover development project commands (validate, schema, ...).
+    Xo(xo_commands::XoCliArgs),
 }
 
 fn main() -> ExitCode {
@@ -1124,5 +1127,6 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             mcp::run_stdio_server()?;
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Xo(args) => xo_commands::dispatch_xo(args),
     }
 }

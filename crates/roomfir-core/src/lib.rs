@@ -13,6 +13,7 @@ pub mod io;
 pub mod measure;
 pub mod report;
 pub mod target;
+pub mod xover;
 
 pub use ap_dsp::convolution::{
     MAX_IR_TAPS, MonoImpulseWav, StereoImpulseWav, StereoIrGainMetrics, WavHeaderInfo,
