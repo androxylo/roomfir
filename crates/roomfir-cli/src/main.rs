@@ -606,6 +606,25 @@ enum Commands {
 }
 
 fn main() -> ExitCode {
+    // Windows defaults the main thread to a 1 MB stack, which unoptimized debug builds of
+    // multi-subcommand clap parsers can exceed. Run CLI parsing and dispatch with an 8 MB stack.
+    let handle = std::thread::Builder::new()
+        .name("roomfir-main".to_string())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(run_main);
+    match handle {
+        Ok(h) => match h.join() {
+            Ok(code) => code,
+            Err(_) => {
+                eprintln!("error: roomfir main thread panicked");
+                ExitCode::FAILURE
+            }
+        },
+        Err(_) => run_main(),
+    }
+}
+
+fn run_main() -> ExitCode {
     let cli = Cli::parse();
     match dispatch(cli) {
         Ok(code) => code,
