@@ -122,7 +122,7 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 46, "expected 13 room tools + 33 X8/X9 crossover tools");
+    assert_eq!(names.len(), 50, "expected 13 room tools + 37 X8-X10 crossover tools");
     assert_eq!(
         &names[..13],
         &[

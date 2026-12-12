@@ -22,6 +22,7 @@ use roomfir_core::xover::describe::describe_state;
 use roomfir_core::xover::digest::{
     compute_and_store_digest, format_digest_detail, load_curves, load_digest,
 };
+use roomfir_core::xover::impedance_fit::estimate_driver_impedance;
 use roomfir_core::xover::ingest::{
     ImportMappingItem, import_measurements, list_measurements, load_measurement_meta,
 };
@@ -43,6 +44,7 @@ use roomfir_core::xover::schema::{
     xo_measurement_json_schema, xo_project_json_schema, xo_state_json_schema,
 };
 use roomfir_core::xover::session::start_session;
+use roomfir_core::xover::simulate::{compute_sensitivity, predict_what_if, simulate_state};
 use roomfir_core::xover::store::XoProjectStore;
 use roomfir_core::xover::validate::{ValidationReport, validate_yaml_file};
 
@@ -424,6 +426,64 @@ pub enum XoCommands {
         crossover: String,
         #[arg(long, default_value = "P1")]
         position: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Simulate electrical transfer, speaker Z_in / EPDR, and part stress (§8.1).
+    Simulate {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long)]
+        state: String,
+        #[arg(long)]
+        drive_vrms: Option<f64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Predict acoustic delta & null depth for candidate ops before soldering (§8.1).
+    WhatIf {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long)]
+        parent: String,
+        #[arg(long)]
+        ops_json: String,
+        #[arg(long)]
+        position: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rank passive components by sensitivity d(metric)/d(ln(value)) (§8.1).
+    Sensitivity {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long)]
+        state: String,
+        #[arg(long, default_value = "null_freq_hz")]
+        metric: String,
+        #[arg(long)]
+        band: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fit driver unit parametric impedance model Z(f) with CIs & probe suggestions (§8.2).
+    ImpedanceEstimate {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = CliSide::Left)]
+        side: CliSide,
+        #[arg(long)]
+        way: String,
+        #[arg(long)]
+        position: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1392,6 +1452,97 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 );
             } else {
                 println!("Timing fit: {:?}", eval.timing_fit);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Simulate {
+            project,
+            xo_root,
+            state,
+            drive_vrms,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let rep = simulate_state(&store, &state, drive_vrms)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{}", rep.summary);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::WhatIf {
+            project,
+            xo_root,
+            parent,
+            ops_json,
+            position,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let ops: Vec<ChangeOp> = serde_json::from_str(&ops_json)
+                .map_err(|e| format!("invalid --ops-json: {e}"))?;
+            let rep = predict_what_if(&store, &parent, &ops, position.as_deref())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{}", rep.summary);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Sensitivity {
+            project,
+            xo_root,
+            state,
+            metric,
+            band,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let rep = compute_sensitivity(&store, &state, &metric, band.as_deref(), None)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{}", rep.summary);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::ImpedanceEstimate {
+            project,
+            xo_root,
+            side,
+            way,
+            position,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let res = estimate_driver_impedance(
+                &store,
+                side.into(),
+                &way,
+                position.as_deref(),
+                AuthorKind::Cli,
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{}", res.value.summary);
             }
             Ok(ExitCode::SUCCESS)
         }

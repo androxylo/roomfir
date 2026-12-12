@@ -339,6 +339,16 @@ pub fn compare_measurements(
         }
     }
 
+    // X10 (§8.1): Model-mismatch check on solo measurements (measured |M_solo/M_naked| vs simulated |T|)
+    if meta_b.kind == MeasurementKind::DriverSolo
+        && let (Some(sb_id), Some(way_id)) = (meta_b.state.as_deref(), meta_b.active_ways.first())
+        && let Ok(Some(mm)) =
+            crate::xover::simulate::check_model_mismatch(store, sb_id, way_id, &meta_b.position)
+        && mm.mismatch_detected
+    {
+        anomalies.push(format!("model_mismatch: {}", mm.message));
+    }
+
     // Control-band and session drift warnings affect confidence
     if let Some(ref nr) = norm_report
         && let Some(w) = &nr.warning

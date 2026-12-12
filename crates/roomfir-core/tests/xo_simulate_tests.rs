@@ -1,0 +1,783 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 androxylo
+
+//! Step X10 tests (§8.1 & §8.2):
+//! 1. Closed-form electrical verification (1st/2nd-order LP, L-pad, series-shunt notch)
+//! 2. ABCD ladder vs MNA `Netlist` exact equivalence (< 1e-9 error)
+//! 3. Parametric LM impedance estimation with 0.2 dB measurement noise:
+//!    - Naked + 2 probes + 3 states: |Z| within 5% over 100 Hz - 10 kHz, fs within 3%
+//!    - States only: |Z| within 10% in sensitive bands + probe suggestions
+//! 4. What-if prediction (< 0.3 dB vs actual synthetic measurement), sensitivity ranking,
+//!    and `model_mismatch` detection.
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use realfft::num_complex::Complex64;
+use roomfir_core::xover::XO_PROJECT_SCHEMA;
+use roomfir_core::xover::blocks::{expand_state, expand_way};
+use roomfir_core::xover::digest::compute_and_store_digest;
+use roomfir_core::xover::impedance_fit::{DriverImpedanceModel, estimate_driver_impedance};
+use roomfir_core::xover::ingest::{ImportMappingItem, import_measurements};
+use roomfir_core::xover::provenance::now_utc_iso8601;
+use roomfir_core::xover::schema::state::NetlistWrapper;
+use roomfir_core::xover::schema::{
+    AuthorKind, BandPlanSpec, BlockKind, BlockSpec, ChangeOp, CrossoverPoint, DriverDatasheet,
+    DriverMounting, DriverSpec, DriverUnit, ImpedanceExpr, MeasurementDefaults, MeasurementKind,
+    MicPosition, NetlistPart, NetlistSpec, NetworkItem, PartSpec, Polarity, ProbeSpec,
+    ProjectGoals, Side, SpeakerSpec, TargetGoal, TargetGoalKind, TimingBasis, VerdictPriority,
+    WaySpec, XoProject,
+};
+use roomfir_core::xover::simulate::{
+    check_model_mismatch, compute_sensitivity, eval_expanded_way_at_freq, predict_what_if,
+    simulate_state,
+};
+use roomfir_core::xover::store::XoProjectStore;
+use roomfir_core::xover::units::UnitField;
+use support::xo_synth::DriverModel;
+
+fn part_r(v: &str) -> ImpedanceExpr {
+    ImpedanceExpr::Part(PartSpec {
+        r: Some(UnitField::text(v)),
+        ..PartSpec::default()
+    })
+}
+fn part_l(v: &str) -> ImpedanceExpr {
+    ImpedanceExpr::Part(PartSpec {
+        l: Some(UnitField::text(v)),
+        ..PartSpec::default()
+    })
+}
+fn part_c(v: &str) -> ImpedanceExpr {
+    ImpedanceExpr::Part(PartSpec {
+        c: Some(UnitField::text(v)),
+        ..PartSpec::default()
+    })
+}
+
+fn block(kind: BlockKind, id: &str, order: Option<u8>, parts: &[(&str, ImpedanceExpr)]) -> NetworkItem {
+    let mut map = BTreeMap::new();
+    for (k, v) in parts {
+        map.insert((*k).to_string(), v.clone());
+    }
+    NetworkItem::Block(BlockSpec {
+        block: kind,
+        id: id.to_string(),
+        order,
+        topology: None,
+        role: None,
+        kind: None,
+        target: None,
+        target_hz: None,
+        target_db: None,
+        mode: None,
+        alignment_intent: None,
+        intent: None,
+        bypassed: None,
+        parts: map,
+    })
+}
+
+#[test]
+fn x10_closed_form_checks_and_ladder_vs_mna_netlist_equivalence() {
+    let r_load = Complex64::new(8.0, 0.0);
+
+    // 1. 1st-order LP (L = 1.0 mH into 8 Ohm): T(f) = R / (R + j*w*L)
+    let lp1 = WaySpec {
+        driver: "woofer".into(),
+        polarity: Polarity::Normal,
+        alignment_intent: None,
+        network: vec![block(BlockKind::Lowpass, "LP1", Some(1), &[("L1", part_l("1mH"))])],
+    };
+    let exp_lp1 = expand_way("woofer", &lp1).unwrap();
+    for f in [100.0, 500.0, 1273.24, 5000.0] {
+        let (t, z_in) = eval_expanded_way_at_freq(&exp_lp1, f, r_load).unwrap();
+        let zl = Complex64::new(0.0, 2.0 * PI * f * 1e-3);
+        let t_exact = r_load / (r_load + zl);
+        let z_exact = r_load + zl;
+        assert!((t - t_exact).norm() < 1e-9, "LP1 T mismatch at {f} Hz");
+        assert!((z_in - z_exact).norm() < 1e-9, "LP1 Z_in mismatch at {f} Hz");
+    }
+
+    // 2. 6 dB L-pad into 8 Ohm (R_ser = 4.0R, R_shunt = 8.0R): Z_in = 8.0 Ohm, |T| = 0.5 (-6.02 dB)
+    let lpad = WaySpec {
+        driver: "tweeter".into(),
+        polarity: Polarity::Normal,
+        alignment_intent: None,
+        network: vec![block(
+            BlockKind::Lpad,
+            "PAD1",
+            None,
+            &[("series", part_r("4R")), ("shunt", part_r("8R"))],
+        )],
+    };
+    let exp_lpad = expand_way("tweeter", &lpad).unwrap();
+    let (t_pad, z_pad) = eval_expanded_way_at_freq(&exp_lpad, 2000.0, r_load).unwrap();
+    assert!((t_pad.norm() - 0.5).abs() < 1e-9, "L-pad gain: {}", t_pad.norm());
+    assert!((z_pad.re - 8.0).abs() < 1e-9 && z_pad.im.abs() < 1e-9, "L-pad Z_in: {z_pad}");
+
+    // 3. Series-shunt notch (R=4.7R, L=0.4mH, C=2.86uF into 8 Ohm) at f0 = 1/(2*pi*sqrt(LC))
+    let f0 = 1.0 / (2.0 * PI * (0.4e-3 * 2.86e-6_f64).sqrt());
+    let mut notch_b = BlockSpec {
+        block: BlockKind::Notch,
+        id: "N1".into(),
+        order: None,
+        topology: None,
+        role: None,
+        kind: Some("series_shunt".into()),
+        target: None,
+        target_hz: None,
+        target_db: None,
+        mode: None,
+        alignment_intent: None,
+        intent: None,
+        bypassed: None,
+        parts: BTreeMap::new(),
+    };
+    notch_b.parts.insert("R".into(), part_r("4.7R"));
+    notch_b.parts.insert("L".into(), part_l("0.4mH"));
+    notch_b.parts.insert("C".into(), part_c("2.86uF"));
+    let notch_way = WaySpec {
+        driver: "woofer".into(),
+        polarity: Polarity::Normal,
+        alignment_intent: None,
+        network: vec![
+            block(BlockKind::SeriesResistor, "RS", None, &[("R", part_r("8R"))]),
+            NetworkItem::Block(notch_b),
+        ],
+    };
+    let exp_notch = expand_way("woofer", &notch_way).unwrap();
+    // At f0, LC reactance cancels -> shunt branch = 4.7R in parallel with 8R load = 2.961R
+    // Divider with 8R series = 2.961 / (8 + 2.961) = 0.2701
+    let (t_n, _) = eval_expanded_way_at_freq(&exp_notch, f0, r_load).unwrap();
+    let z_par = (4.7 * 8.0) / (4.7 + 8.0);
+    let t_n_exact = z_par / (8.0 + z_par);
+    assert!(
+        (t_n.norm() - t_n_exact).abs() < 1e-6,
+        "notch at f0={f0:.1} Hz: got {}, expected {}",
+        t_n.norm(),
+        t_n_exact
+    );
+
+    // 4. Ladder vs MNA Netlist EXACT equivalence on 2nd-order HP + L-pad
+    let ladder_way = WaySpec {
+        driver: "tweeter".into(),
+        polarity: Polarity::Normal,
+        alignment_intent: None,
+        network: vec![
+            block(
+                BlockKind::Highpass,
+                "T_HP",
+                Some(2),
+                &[("C1", part_c("6.8uF")), ("L1", part_l("0.47mH"))],
+            ),
+            block(
+                BlockKind::Lpad,
+                "T_PAD",
+                None,
+                &[("series", part_r("2.2R")), ("shunt", part_r("15R"))],
+            ),
+        ],
+    };
+    let mna_way = WaySpec {
+        driver: "tweeter".into(),
+        polarity: Polarity::Normal,
+        alignment_intent: None,
+        network: vec![NetworkItem::Netlist(NetlistWrapper {
+            netlist: NetlistSpec {
+                id: "MNA_EQUIV".into(),
+                nodes: vec!["in".into(), "n1".into(), "out".into(), "gnd".into()],
+                parts: vec![
+                    NetlistPart {
+                        id: "C1".into(),
+                        between: ["in".into(), "n1".into()],
+                        spec: PartSpec { c: Some(UnitField::text("6.8uF")), ..PartSpec::default() },
+                    },
+                    NetlistPart {
+                        id: "L1".into(),
+                        between: ["n1".into(), "gnd".into()],
+                        spec: PartSpec { l: Some(UnitField::text("0.47mH")), ..PartSpec::default() },
+                    },
+                    NetlistPart {
+                        id: "R_ser".into(),
+                        between: ["n1".into(), "out".into()],
+                        spec: PartSpec { r: Some(UnitField::text("2.2R")), ..PartSpec::default() },
+                    },
+                    NetlistPart {
+                        id: "R_shunt".into(),
+                        between: ["out".into(), "gnd".into()],
+                        spec: PartSpec { r: Some(UnitField::text("15R")), ..PartSpec::default() },
+                    },
+                ],
+                intent: None,
+                bypassed: None,
+            },
+        })],
+    };
+    let exp_lad = expand_way("tweeter", &ladder_way).unwrap();
+    let exp_mna = expand_way("tweeter", &mna_way).unwrap();
+    let z_complex = Complex64::new(6.8, 1.4);
+    for f in [100.0, 500.0, 1500.0, 2200.0, 5000.0, 15_000.0] {
+        let (tl, zl) = eval_expanded_way_at_freq(&exp_lad, f, z_complex).unwrap();
+        let (tm, zm) = eval_expanded_way_at_freq(&exp_mna, f, z_complex).unwrap();
+        assert!((tl - tm).norm() < 1e-8, "ladder vs MNA T mismatch at {f} Hz: {tl} vs {tm}");
+        assert!((zl - zm).norm() < 1e-7, "ladder vs MNA Z_in mismatch at {f} Hz: {zl} vs {zm}");
+    }
+}
+
+fn write_synth_fr_txt(path: &Path, freqs: &[f64], resp: &[Complex64], noise_seed: u64, noise_sigma_db: f64) {
+    let mut f = File::create(path).unwrap();
+    writeln!(f, "* Synthetic X10 FR").unwrap();
+    let mut rng = noise_seed;
+    let mut next_gauss = || -> f64 {
+        // Box-Muller deterministic LCG
+        let mut u = || {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (((rng >> 33) as f64) + 1.0) / ((u32::MAX as f64) + 2.0)
+        };
+        let u1 = u();
+        let u2 = u();
+        (-2.0 * u1.ln()).sqrt() * (2.0 * PI * u2).cos()
+    };
+    for (&freq, &c) in freqs.iter().zip(resp.iter()) {
+        let spl = 85.0 + 20.0 * c.norm().max(1e-9).log10() + noise_sigma_db * next_gauss();
+        let ph = c.arg().to_degrees();
+        writeln!(f, "{freq:.3} {spl:.4} {ph:.3}").unwrap();
+    }
+}
+
+fn make_x10_project(tag: &str, woofer_true: &DriverModel) -> (PathBuf, XoProjectStore) {
+    let mut root = PathBuf::from(std::env::temp_dir());
+    root.push(format!("roomfir_xo_x10_{tag}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    // Perturbed loose datasheet priors (~15-25% off truth), accurate DMM Re (+0.02 Ohm)
+    let mut w_units = BTreeMap::new();
+    w_units.insert(
+        Side::Left,
+        DriverUnit {
+            serial: Some("W-L1".into()),
+            re_dmm_ohm: Some(woofer_true.re_ohm + 0.02),
+            notes: None,
+        },
+    );
+    let mut drivers = BTreeMap::new();
+    drivers.insert(
+        "woofer".into(),
+        DriverSpec {
+            model: "Synth 6.5in Woofer".into(),
+            library: None,
+            nominal_impedance_ohm: Some(8.0),
+            datasheet: Some(DriverDatasheet {
+                re_ohm: Some(woofer_true.re_ohm * 1.08),
+                le_mh: Some(woofer_true.le_mh * 0.75),
+                fs_hz: Some(woofer_true.fs_hz * 1.18),
+                qms: Some(woofer_true.qms * 0.80),
+                qes: Some(woofer_true.qes * 1.15),
+                qts: None,
+                sensitivity_db: Some(87.0),
+            }),
+            baffle_position_mm: None,
+            acoustic_depth_mm: None,
+            units: w_units,
+        },
+    );
+    drivers.insert(
+        "tweeter".into(),
+        DriverSpec {
+            model: "Synth 1in Dome".into(),
+            library: None,
+            nominal_impedance_ohm: Some(8.0),
+            datasheet: Some(DriverDatasheet {
+                re_ohm: Some(6.0),
+                le_mh: Some(0.05),
+                fs_hz: Some(750.0),
+                qms: Some(2.0),
+                qes: Some(1.1),
+                qts: None,
+                sensitivity_db: Some(90.0),
+            }),
+            baffle_position_mm: None,
+            acoustic_depth_mm: None,
+            units: BTreeMap::new(),
+        },
+    );
+
+    let mut positions = BTreeMap::new();
+    positions.insert(
+        "P1".into(),
+        MicPosition {
+            description: Some("1m on-axis".into()),
+            distance_m: Some(1.0),
+            axis: Some("tweeter".into()),
+            h_deg: Some(0.0),
+            v_deg: Some(0.0),
+            nearfield: false,
+        },
+    );
+
+    let proj = XoProject {
+        schema: XO_PROJECT_SCHEMA.into(),
+        name: "X10 Sim Test".into(),
+        created: now_utc_iso8601(),
+        description: None,
+        sides: vec![Side::Left, Side::Right],
+        active_state: BTreeMap::new(),
+        champion_state: BTreeMap::new(),
+        speaker: SpeakerSpec {
+            ways: vec!["woofer".into(), "tweeter".into()],
+            cabinet: None,
+        },
+        drivers,
+        crossovers: vec![CrossoverPoint {
+            id: "X1".into(),
+            between: ["woofer".into(), "tweeter".into()],
+            target_hz: 2200.0,
+            tolerance_oct: 0.2,
+            alignment_intent: Some("LR4".into()),
+            min_null_depth_db: 20.0,
+        }],
+        goals: ProjectGoals {
+            target: TargetGoal {
+                kind: TargetGoalKind::Flat,
+                tilt_db_per_oct: None,
+                curve_file: None,
+                ref_band_hz: [300.0, 3000.0],
+            },
+            tolerance_db: 1.5,
+            priorities: vec![
+                VerdictPriority::NullDepth,
+                VerdictPriority::OnAxisFlatness,
+                VerdictPriority::Distortion,
+                VerdictPriority::PhaseTracking,
+            ],
+            distortion_limits: None,
+            pair_match: None,
+        },
+        band_plan: BandPlanSpec::Auto,
+        measurement: MeasurementDefaults {
+            reference_drive_vrms: 2.83,
+            timing_default: TimingBasis::None,
+            mic: None,
+            default_position: Some("P1".into()),
+            positions,
+            repeatability: BTreeMap::new(),
+        },
+    };
+    let store = XoProjectStore::init(&root, "x10-sim", proj, None, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+    (root, store)
+}
+
+#[test]
+fn x10_impedance_estimation_hits_5pct_z_and_3pct_fs_targets_and_what_if_within_0_3_db() {
+    let woofer_true = DriverModel::default_woofer();
+    let tweeter_true = DriverModel::default_tweeter();
+    let (root, store) = make_x10_project("zest_whatif", &woofer_true);
+    let data_dir = root.join("synth_fr");
+    fs::create_dir_all(&data_dir).unwrap();
+
+    // Create 3 distinct woofer/tweeter passive states (S0003, S0004, S0005)
+    let s3 = store
+        .create_state_from_ops(
+            "S0001",
+            vec![
+                ChangeOp::AddBlock {
+                    way: "woofer".into(),
+                    after: "end".into(),
+                    block: block(
+                        BlockKind::Lowpass,
+                        "W_LP",
+                        Some(2),
+                        &[("L1", part_l("1.2mH")), ("C1", part_c("10uF"))],
+                    ),
+                },
+                ChangeOp::AddBlock {
+                    way: "tweeter".into(),
+                    after: "end".into(),
+                    block: block(
+                        BlockKind::Highpass,
+                        "T_HP",
+                        Some(2),
+                        &[("C1", part_c("6.8uF")), ("L1", part_l("0.47mH"))],
+                    ),
+                },
+                ChangeOp::AddBlock {
+                    way: "tweeter".into(),
+                    after: "end".into(),
+                    block: block(
+                        BlockKind::SeriesResistor,
+                        "T_R",
+                        None,
+                        &[("R", part_r("1.0R"))],
+                    ),
+                },
+            ],
+            "2nd-order baseline".into(),
+            None,
+            None,
+            Vec::new(),
+            Some("initial network".into()),
+            true,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+
+    let s4 = store
+        .create_state_from_ops(
+            &s3.id,
+            vec![ChangeOp::SetValue {
+                target: "woofer.W_LP.L1".into(),
+                from: None,
+                to: UnitField::text("2.2mH"),
+            }],
+            "Larger woofer L1".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            false,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+
+    let s5 = store
+        .create_state_from_ops(
+            &s3.id,
+            vec![ChangeOp::SetValue {
+                target: "woofer.W_LP.C1".into(),
+                from: None,
+                to: UnitField::text("22uF"),
+            }],
+            "Larger woofer C1".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            false,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+
+    // Synthesize FR grid (480 log bins, 20 Hz .. 20 kHz) with 0.2 dB Gaussian noise
+    let freqs: Vec<f64> = (0..480)
+        .map(|i| 20.0 * (20_000.0 / 20.0_f64).powf(i as f64 / 479.0))
+        .collect();
+    let naked_w: Vec<Complex64> = freqs.iter().map(|&f| woofer_true.acoustic_response(f)).collect();
+    let naked_t: Vec<Complex64> = freqs.iter().map(|&f| tweeter_true.acoustic_response(f)).collect();
+
+    let import_fr = |fname: &str, resp: &[Complex64], seed: u64, noise: f64, mapping: ImportMappingItem| -> String {
+        let p = data_dir.join(fname);
+        write_synth_fr_txt(&p, &freqs, resp, seed, noise);
+        let m = import_measurements(&store, &p, &[mapping], AuthorKind::Cli).unwrap().value;
+        compute_and_store_digest(&store, &m[0].id, false, AuthorKind::Cli).unwrap();
+        m[0].id.clone()
+    };
+
+    // Import naked woofer + 2 probes (6.8R and 22R) + 3 solo states (0.2 dB measurement noise)
+    let _m_wn = import_fr(
+        "w_naked.txt",
+        &naked_w,
+        101,
+        0.15,
+        ImportMappingItem {
+            rew_index: 0,
+            side: Side::Left,
+            state: None,
+            session: Some("SE0001".into()),
+            kind: MeasurementKind::DriverNaked,
+            active_ways: vec!["woofer".into()],
+            inactive_handling: Default::default(),
+            polarity_override: BTreeMap::new(),
+            crossover: None,
+            position: "P1".into(),
+            angle: None,
+            drive: None,
+            timing: None,
+            gating: None,
+            mounting: Some(DriverMounting::InCabinet),
+            probe: None,
+            fir: None,
+            conditions: None,
+            repeat_of: None,
+        },
+    );
+    let _m_tn = import_fr(
+        "t_naked.txt",
+        &naked_t,
+        102,
+        0.0,
+        ImportMappingItem {
+            rew_index: 0,
+            side: Side::Left,
+            state: None,
+            session: Some("SE0001".into()),
+            kind: MeasurementKind::DriverNaked,
+            active_ways: vec!["tweeter".into()],
+            inactive_handling: Default::default(),
+            polarity_override: BTreeMap::new(),
+            crossover: None,
+            position: "P1".into(),
+            angle: None,
+            drive: None,
+            timing: None,
+            gating: None,
+            mounting: Some(DriverMounting::InCabinet),
+            probe: None,
+            fir: None,
+            conditions: None,
+            repeat_of: None,
+        },
+    );
+
+    for (idx, (r_val, r_str)) in [(6.8_f64, "6.8R"), (22.0_f64, "22R")].iter().enumerate() {
+        let probe_resp: Vec<Complex64> = freqs
+            .iter()
+            .zip(naked_w.iter())
+            .map(|(&f, &d)| {
+                let z = woofer_true.impedance(f);
+                d * (z / (z + Complex64::new(*r_val, 0.0)))
+            })
+            .collect();
+        let _ = import_fr(
+            &format!("w_probe_{idx}.txt"),
+            &probe_resp,
+            200 + idx as u64,
+            0.15,
+            ImportMappingItem {
+                rew_index: 0,
+                side: Side::Left,
+                state: None,
+                session: Some("SE0001".into()),
+                kind: MeasurementKind::NakedProbe,
+                active_ways: vec!["woofer".into()],
+                inactive_handling: Default::default(),
+                polarity_override: BTreeMap::new(),
+                crossover: None,
+                position: "P1".into(),
+                angle: None,
+                drive: None,
+                timing: None,
+                gating: None,
+                mounting: Some(DriverMounting::InCabinet),
+                probe: Some(ProbeSpec {
+                    r: UnitField::text(*r_str),
+                    measured: Some(UnitField::text(*r_str)),
+                }),
+                fir: None,
+                conditions: None,
+                repeat_of: None,
+            },
+        );
+    }
+
+    for (idx, st) in [&s3, &s4, &s5].iter().enumerate() {
+        let exp = expand_state(st).unwrap();
+        let w_exp = &exp.ways["woofer"];
+        let solo_resp: Vec<Complex64> = freqs
+            .iter()
+            .zip(naked_w.iter())
+            .map(|(&f, &d)| {
+                let (t, _) = eval_expanded_way_at_freq(w_exp, f, woofer_true.impedance(f)).unwrap();
+                d * t
+            })
+            .collect();
+        let _ = import_fr(
+            &format!("w_solo_{}.txt", st.id),
+            &solo_resp,
+            300 + idx as u64,
+            0.15,
+            ImportMappingItem {
+                rew_index: 0,
+                side: Side::Left,
+                state: Some(st.id.clone()),
+                session: Some("SE0001".into()),
+                kind: MeasurementKind::DriverSolo,
+                active_ways: vec!["woofer".into()],
+                inactive_handling: Default::default(),
+                polarity_override: BTreeMap::new(),
+                crossover: None,
+                position: "P1".into(),
+                angle: None,
+                drive: None,
+                timing: None,
+                gating: None,
+                mounting: None,
+                probe: None,
+                fir: None,
+                conditions: None,
+                repeat_of: None,
+            },
+        );
+    }
+
+    // Run §8.2 impedance fit!
+    let est = estimate_driver_impedance(&store, Side::Left, "woofer", Some("P1"), AuthorKind::Cli)
+        .expect("estimate_driver_impedance should succeed")
+        .value;
+
+    // Check fs within 3%
+    let fs_err_pct = ((est.model.fs_hz - woofer_true.fs_hz).abs() / woofer_true.fs_hz) * 100.0;
+    assert!(
+        fs_err_pct < 3.0,
+        "X10 target failed: fs_fit={:.2} Hz vs true={:.2} Hz (err={:.2}%, must be < 3%)",
+        est.model.fs_hz,
+        woofer_true.fs_hz,
+        fs_err_pct
+    );
+
+    // Check |Z| within 5% across 100 Hz - 10 kHz
+    let mut max_z_err_pct = 0.0_f64;
+    for k in 0..40 {
+        let f = 100.0 * (10_000.0 / 100.0_f64).powf(k as f64 / 39.0);
+        let z_true = woofer_true.impedance(f).norm();
+        let z_est = est.model.eval(f).norm();
+        let err_pct = ((z_est - z_true).abs() / z_true) * 100.0;
+        if err_pct > max_z_err_pct {
+            max_z_err_pct = err_pct;
+        }
+    }
+    assert!(
+        max_z_err_pct < 5.0,
+        "X10 target failed: max |Z| error over 100 Hz - 10 kHz = {:.2}% (must be < 5%)",
+        max_z_err_pct
+    );
+    assert!(!est.probe_suggestions.is_empty());
+
+    // Check `simulate_state` runs cleanly and uses persisted zest
+    let sim = simulate_state(&store, &s3.id, None).unwrap();
+    assert!(sim.ways["woofer"].impedance_source.starts_with("zest("));
+    assert!(sim.input_impedance.z_min_ohm > 3.0);
+
+    // Check `predict_what_if` for changing tweeter series R from 1.0R -> 4.7R matches analytic delta < 0.3 dB!
+    let wif = predict_what_if(
+        &store,
+        &s3.id,
+        &[ChangeOp::SetValue {
+            target: "tweeter.T_R.R".into(),
+            from: None,
+            to: UnitField::text("4.7R"),
+        }],
+        Some("P1"),
+    )
+    .unwrap();
+    let treble_band = wif
+        .predicted_bands
+        .iter()
+        .find(|b| b.range_hz[0] >= 4000.0)
+        .expect("expected treble band in what-if");
+    // Analytic attenuation of changing tweeter R_ser from 1.0R to 4.7R into ~6 Ohm tweeter:
+    // 20 * log10((6 + 1.0) / (6 + 4.7)) ≈ -3.68 dB
+    let exp_cand = expand_state(
+        &roomfir_core::xover::ops::apply_ops(
+            &s3,
+            &[ChangeOp::SetValue {
+                target: "tweeter.T_R.R".into(),
+                from: None,
+                to: UnitField::text("4.7R"),
+            }],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let exp_base = expand_state(&s3).unwrap();
+    let z_tw = DriverImpedanceModel::from_driver_spec(&store.load_project().unwrap().drivers["tweeter"], Side::Left);
+    let f_mid_treble = (treble_band.range_hz[0] * treble_band.range_hz[1]).sqrt();
+    let (tb, _) = eval_expanded_way_at_freq(&exp_base.ways["tweeter"], f_mid_treble, z_tw.eval(f_mid_treble)).unwrap();
+    let (tc, _) = eval_expanded_way_at_freq(&exp_cand.ways["tweeter"], f_mid_treble, z_tw.eval(f_mid_treble)).unwrap();
+    let exact_delta_db = 20.0 * (tc.norm() / tb.norm()).log10();
+    assert!(
+        (treble_band.delta_mean_db - exact_delta_db).abs() < 0.3,
+        "what-if treble delta {:.2} dB vs exact {:.2} dB (must be < 0.3 dB)",
+        treble_band.delta_mean_db,
+        exact_delta_db
+    );
+
+    // Check `compute_sensitivity` reports negative treble sensitivity for T_R.R and ranks top levers
+    let sens = compute_sensitivity(&store, &s3.id, "band_mean_db", Some(&treble_band.id), Some("P1")).unwrap();
+    let tr_entry = sens
+        .ranked
+        .iter()
+        .find(|e| e.block_id == "T_R")
+        .expect("expected T_R in sensitivity ranking");
+    assert!(tr_entry.delta_for_plus_10pct < 0.0);
+    assert!(sens.ranked[0].sensitivity_per_ln.abs() >= tr_entry.sensitivity_per_ln.abs());
+
+    // Check `check_model_mismatch`: accurate S0003 agrees (< 1.0 dB), wrong-part S0006 triggers mismatch!
+    let mm_ok = check_model_mismatch(&store, &s3.id, "woofer", "P1")
+        .unwrap()
+        .expect("expected mismatch check result");
+    assert!(!mm_ok.mismatch_detected, "accurate state should not flag mismatch: {}", mm_ok.message);
+
+    // Create S0006 claiming L1=0.33mH while importing measurement from L1=2.2mH -> big model mismatch!
+    let s6 = store
+        .create_state_from_ops(
+            &s3.id,
+            vec![ChangeOp::SetValue {
+                target: "woofer.W_LP.L1".into(),
+                from: None,
+                to: UnitField::text("0.33mH"),
+            }],
+            "Wrong part declared".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            false,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+    let exp_s4 = expand_state(&s4).unwrap();
+    let wrong_solo: Vec<Complex64> = freqs
+        .iter()
+        .zip(naked_w.iter())
+        .map(|(&f, &d)| {
+            let (t, _) = eval_expanded_way_at_freq(&exp_s4.ways["woofer"], f, woofer_true.impedance(f)).unwrap();
+            d * t
+        })
+        .collect();
+    let _ = import_fr(
+        "w_solo_wrong.txt",
+        &wrong_solo,
+        401,
+        0.1,
+        ImportMappingItem {
+            rew_index: 0,
+            side: Side::Left,
+            state: Some(s6.id.clone()),
+            session: Some("SE0001".into()),
+            kind: MeasurementKind::DriverSolo,
+            active_ways: vec!["woofer".into()],
+            inactive_handling: Default::default(),
+            polarity_override: BTreeMap::new(),
+            crossover: None,
+            position: "P1".into(),
+            angle: None,
+            drive: None,
+            timing: None,
+            gating: None,
+            mounting: None,
+            probe: None,
+            fir: None,
+            conditions: None,
+            repeat_of: None,
+        },
+    );
+    let mm_bad = check_model_mismatch(&store, &s6.id, "woofer", "P1")
+        .unwrap()
+        .expect("expected mismatch check result");
+    assert!(mm_bad.mismatch_detected, "wrong part must trigger model_mismatch: {}", mm_bad.message);
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -310,6 +310,43 @@ pub fn build_measurement_plan(
         }
     }
 
+    // 7. X10 (§8.2): Information-ranked naked_probe suggestion when impedance estimate is
+    //    under-constrained for a changed way
+    for w in &changed_ways {
+        if let Ok(Some(est)) = crate::xover::impedance_fit::load_impedance_estimate(store, side, w)
+            && !est.unconstrained_bands.is_empty()
+            && let Some(top_probe) = est.probe_suggestions.first()
+        {
+            let ways = vec![w.clone()];
+            let is_tw = is_tweeter_way(&project, w);
+            items.push(MeasurementPlanItem {
+                priority: 7,
+                side,
+                kind: MeasurementKind::NakedProbe,
+                active_ways: ways.clone(),
+                crossover: None,
+                position: position.clone(),
+                completed: has_meas(MeasurementKind::NakedProbe, &ways, None, false),
+                reason: format!(
+                    "Impedance unconstrained in {} band(s); {} reduces variance by ~{:.0}% (§8.2)",
+                    est.unconstrained_bands.len(),
+                    top_probe.rationale,
+                    top_probe.expected_uncertainty_reduction_pct
+                ),
+                wiring_instructions: format!(
+                    "Side {}: wire {w} directly through series probe resistor {} (measure exact R with DMM/LCR); disconnect other ways.",
+                    side.as_str(),
+                    top_probe.probe_label
+                ),
+                safety_note: if is_tw {
+                    Some("D11 HARD FLOOR: start tweeter-only sweep at >= 800 Hz.".to_string())
+                } else {
+                    None
+                },
+            });
+        }
+    }
+
     let missing_count = items.iter().filter(|i| !i.completed).count();
     let summary = format!(
         "Plan for {} {state_id} at {position}: {missing_count}/{} measurement(s) remaining.",

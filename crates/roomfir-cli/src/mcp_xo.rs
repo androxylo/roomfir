@@ -23,6 +23,7 @@ use roomfir_core::xover::digest::{
     RefreshScope, compute_and_store_digest, format_digest_detail, load_curves, load_digest,
     refresh_digests,
 };
+use roomfir_core::xover::impedance_fit::{estimate_driver_impedance, load_impedance_estimate};
 use roomfir_core::xover::ingest::{
     ImportMappingItem, import_measurements, list_measurements, list_source_entries,
 };
@@ -44,6 +45,7 @@ use roomfir_core::xover::schema::{
     xo_measurement_json_schema, xo_project_json_schema, xo_state_json_schema,
 };
 use roomfir_core::xover::session::start_session;
+use roomfir_core::xover::simulate::{compute_sensitivity, predict_what_if, simulate_state};
 use roomfir_core::xover::store::{XoProjectStore, parse_project_yaml, parse_state_yaml};
 use roomfir_core::xover::timing_fit::{StoredTimingFits, load_stored_timing_fits};
 use roomfir_core::xover::validate::validate_yaml_str;
@@ -84,6 +86,10 @@ pub const XO_MCP_TOOL_NAMES: &[&str] = &[
     "xo_note",
     "xo_attach",
     "xo_timing_fit",
+    "xo_simulate",
+    "xo_what_if",
+    "xo_sensitivity",
+    "xo_impedance_estimate",
 ];
 
 pub fn is_xo_tool(name: &str) -> bool {
@@ -129,6 +135,10 @@ pub fn dispatch_xo_tool(
         "xo_note" => call_xo_note(args, default_xo_root)?,
         "xo_attach" => call_xo_attach(args, default_xo_root)?,
         "xo_timing_fit" => call_xo_timing_fit(args, default_xo_root)?,
+        "xo_simulate" => call_xo_simulate(args, default_xo_root)?,
+        "xo_what_if" => call_xo_what_if(args, default_xo_root)?,
+        "xo_sensitivity" => call_xo_sensitivity(args, default_xo_root)?,
+        "xo_impedance_estimate" => call_xo_impedance_estimate(args, default_xo_root)?,
         other => return Err(format!("Unknown crossover tool: '{other}'")),
     };
     let text =
@@ -1662,6 +1672,106 @@ fn call_xo_timing_fit(args: &Value, default_xo_root: Option<&Path>) -> Result<Va
     }))
 }
 
+fn call_xo_simulate(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
+    let (store, _) = open_from_args(args, default_xo_root)?;
+    let proj = store.load_project()?;
+    let state_id = resolve_state_id(args, &proj)?;
+    let drive_vrms = opt_f64(args, "drive_vrms")?;
+    let detail = parse_detail(args)?;
+    let mut rep = simulate_state(&store, &state_id, drive_vrms)?;
+    if detail == DetailLevel::Brief {
+        for w in rep.ways.values_mut() {
+            w.transfer_db_sample.clear();
+            w.phase_deg_sample.clear();
+        }
+        rep.input_impedance.z_mag_sample.clear();
+    }
+    let summary = rep.summary.clone();
+    Ok(json!({
+        "summary": summary,
+        "simulation": rep,
+    }))
+}
+
+fn call_xo_what_if(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
+    let (store, _) = open_from_args(args, default_xo_root)?;
+    let proj = store.load_project()?;
+    let parent_id = match opt_str(args, "parent")? {
+        Some(p) => p.to_string(),
+        None => resolve_state_id(args, &proj)?,
+    };
+    let ops: Vec<ChangeOp> = match args.get("ops") {
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+            .map_err(|e| format!("invalid 'ops' array: {e}"))?,
+        _ => return Err("missing required 'ops' array for xo_what_if".to_string()),
+    };
+    let pos = opt_str(args, "position")?;
+    let rep = predict_what_if(&store, &parent_id, &ops, pos)?;
+    let summary = rep.summary.clone();
+    Ok(json!({
+        "summary": summary,
+        "what_if": rep,
+    }))
+}
+
+fn call_xo_sensitivity(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
+    let (store, _) = open_from_args(args, default_xo_root)?;
+    let proj = store.load_project()?;
+    let state_id = resolve_state_id(args, &proj)?;
+    let target_metric = opt_str(args, "target_metric")?.unwrap_or("null_freq_hz");
+    let band = opt_str(args, "band")?;
+    let pos = opt_str(args, "position")?;
+    let rep = compute_sensitivity(&store, &state_id, target_metric, band, pos)?;
+    let summary = rep.summary.clone();
+    Ok(json!({
+        "summary": summary,
+        "sensitivity": rep,
+    }))
+}
+
+fn call_xo_impedance_estimate(
+    args: &Value,
+    default_xo_root: Option<&Path>,
+) -> Result<Value, String> {
+    let (store, _) = open_from_args(args, default_xo_root)?;
+    let side = opt_side(args)?.unwrap_or(Side::Left);
+    let way = require_str(args, "way")?;
+    let refit = opt_bool(args, "refit")?.unwrap_or(true);
+    let pos = opt_str(args, "position")?;
+    let detail = parse_detail(args)?;
+
+    if refit {
+        let mut res = estimate_driver_impedance(&store, side, way, pos, AuthorKind::Mcp)?;
+        if detail == DetailLevel::Brief {
+            res.value.curve_12oct.clear();
+        }
+        let summary = res.value.summary.clone();
+        return Ok(json!({
+            "summary": summary,
+            "estimate": res.value,
+            "commit": res.commit,
+            "warnings": res.warnings,
+        }));
+    }
+
+    match load_impedance_estimate(&store, side, way)? {
+        Some(mut est) => {
+            if detail == DetailLevel::Brief {
+                est.curve_12oct.clear();
+            }
+            let summary = est.summary.clone();
+            Ok(json!({
+                "summary": summary,
+                "estimate": est,
+            }))
+        }
+        None => Ok(json!({
+            "summary": format!("No stored impedance estimate for {} {way}; pass refit=true to fit.", side.as_str()),
+            "estimate": Value::Null,
+        })),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Parsing & projection helpers
 // ---------------------------------------------------------------------------
@@ -2370,6 +2480,72 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                 "required": ["project"]
             }
         }),
+        json!({
+            "name": "xo_simulate",
+            "description": "Simulate complex passive crossover electrical transfer functions (ABCD ladder + MNA netlist), whole-speaker Z_in / EPDR, and per-part voltage/current/power stress (§8.1).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "xo_root": { "type": "string" },
+                    "state": { "type": "string" },
+                    "side": { "type": "string", "enum": ["left", "right"] },
+                    "drive_vrms": { "type": "number" },
+                    "detail": { "type": "string", "enum": ["brief", "normal", "full"], "default": "brief" }
+                },
+                "required": ["project"]
+            }
+        }),
+        json!({
+            "name": "xo_what_if",
+            "description": "Predict per-band acoustic deltas, crossover frequency, reverse-null depth/frequency, and Z_min for candidate ChangeOps before soldering (§8.1).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "xo_root": { "type": "string" },
+                    "parent": { "type": "string" },
+                    "side": { "type": "string", "enum": ["left", "right"] },
+                    "ops": { "type": "array", "items": { "type": "object" }, "minItems": 1 },
+                    "position": { "type": "string" }
+                },
+                "required": ["project", "ops"]
+            }
+        }),
+        json!({
+            "name": "xo_sensitivity",
+            "description": "Rank every passive component by d(metric)/d(ln(value)) for null_freq_hz, null_depth_db, xo_freq_hz, or band_mean_db (§8.1).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "xo_root": { "type": "string" },
+                    "state": { "type": "string" },
+                    "side": { "type": "string", "enum": ["left", "right"] },
+                    "target_metric": { "type": "string", "enum": ["null_freq_hz", "null_depth_db", "xo_freq_hz", "band_mean_db"], "default": "null_freq_hz" },
+                    "band": { "type": "string" },
+                    "position": { "type": "string" }
+                },
+                "required": ["project"]
+            }
+        }),
+        json!({
+            "name": "xo_impedance_estimate",
+            "description": "Fit or inspect a driver unit's parametric impedance model Z(f) from naked/probe/crossover ratios with per-band CIs and information-ranked probe suggestions (§8.2, D3).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "xo_root": { "type": "string" },
+                    "side": { "type": "string", "enum": ["left", "right"], "default": "left" },
+                    "way": { "type": "string" },
+                    "position": { "type": "string" },
+                    "refit": { "type": "boolean", "default": true },
+                    "detail": { "type": "string", "enum": ["brief", "normal", "full"], "default": "brief" }
+                },
+                "required": ["project", "way"]
+            }
+        }),
     ]
 }
 
@@ -2387,7 +2563,7 @@ const XO_LANGUAGE_REFERENCE_MD: &str = r#"# RoomFIR Crossover YAML Language Refe
 - Part keys are uppercase `R`, `L`, `C`; optional LCR measured value (`measured: 1.52mH`, `dcr: 0.42R`) overrides nominal value in expansion and simulation (D10).
 
 ## Canonical Blocks (§4.4)
-`lowpass` (orders 1-4), `highpass` (orders 1-4), `series_resistor`, `shunt_resistor`, `lpad` (`R_ser`, `R_shunt`), `zobel` (`R`, `C`), `impedance_comp`, `notch` (`series_shunt` or `parallel_series`, `R`/`L`/`C`), `bsc` (`R`, `L`), `contour`, `bypass_cap`, `jumper`, `netlist`.
+`lowpass` (orders 1-4), `highpass` (orders 1-4), `series_resistor`, `shunt_resistor`, `lpad` (`series`, `shunt`), `zobel` (`R`, `C`), `impedance_comp`, `notch` (`series_shunt` or `parallel_series`, `R`/`L`/`C`), `bsc` (`R`, `L`), `contour`, `bypass_cap`, `jumper`, `netlist`.
 
 ## Example 1 — 2-Way LR4
 ```yaml
@@ -2456,8 +2632,8 @@ ways:
       - block: lpad
         id: T_PAD
         parts:
-          R_ser: { R: 2.2R }
-          R_shunt: { R: 15R }
+          series: { R: 2.2R }
+          shunt: { R: 15R }
 ```
 
 ## Example 3 — 3-Way with Breakup Notch, BSC, and Zobel
@@ -2497,7 +2673,7 @@ ways:
         parts: { L1: { L: 0.68mH }, C1: { C: 6.8uF } }
       - block: notch
         id: M_NOTCH
-        topology: series_shunt
+        kind: series_shunt
         parts: { R: { R: 4.7R }, L: { L: 0.18mH }, C: { C: 2.2uF } }
   tweeter:
     driver: tweeter
