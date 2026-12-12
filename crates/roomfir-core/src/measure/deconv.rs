@@ -269,14 +269,22 @@ pub fn deconvolve_sweep(
         Ok(e)
     };
 
-    // Estimate background noise power per bin in a quiet pre-H5 region.
+    // Estimate background noise power per bin in a quiet harmonic-free region.
+    // Use the quieter of:
+    //  1) pre-H5 (`peak_idx - L*ln(5) - 60ms`), and
+    //  2) the harmonic-free gap between H2 and the direct impulse (`peak_idx - min(100ms, 0.5*L*ln(2))`)
+    //     when `L*ln(2) >= 120ms`, so USB-mic stream-open transients at t=0 don't pollute pre-H5.
     let h5_offset = (sweep.rate_l_s * (5.0_f64).ln() * fs).round() as usize;
     let noise_center = peak_idx.saturating_sub(h5_offset + (0.060 * fs) as usize);
     let noise_half = fund_win_half
         .min(noise_center)
         .min(conv_len.saturating_sub(1 + noise_center));
-    let f_base_lo = (sweep.config.start_hz * 4.0).max(150.0);
-    let f_base_hi = (sweep.config.end_hz * 0.75).min(15_000.0).max(f_base_lo * 1.5);
+    // Keep the SNR evaluation band inside the active sweep interior (`1.25*f_start .. 0.75*f_end`)
+    // rather than `4.0*f_start` so band-limited crossover/tweeter sweeps still include their passband.
+    let f_base_hi = (sweep.config.end_hz * 0.75).min(15_000.0).max(300.0);
+    let f_base_lo = (sweep.config.start_hz * 1.25)
+        .max(150.0)
+        .min(f_base_hi / 1.5);
     let fund_energy = band_energy(
         peak_idx,
         fund_win_half,
@@ -286,7 +294,7 @@ pub fn deconvolve_sweep(
         &mut h_spec,
         &mut h_scratch,
     )?;
-    let noise_energy = if noise_half >= 32 {
+    let mut noise_energy = if noise_half >= 32 {
         band_energy(
             noise_center,
             noise_half,
@@ -299,6 +307,27 @@ pub fn deconvolve_sweep(
     } else {
         1e-24
     };
+    let h2_gap_s = sweep.rate_l_s * (2.0_f64).ln();
+    if h2_gap_s >= 0.12 {
+        let gap_offset = ((0.5 * h2_gap_s).min(0.100) * fs).round() as usize;
+        let gap_center = peak_idx.saturating_sub(gap_offset);
+        let gap_half = fund_win_half
+            .min(gap_center)
+            .min(conv_len.saturating_sub(1 + gap_center));
+        if gap_half >= 32
+            && let Ok(gap_e) = band_energy(
+                gap_center,
+                gap_half,
+                f_base_lo,
+                f_base_hi,
+                &mut h_buf,
+                &mut h_spec,
+                &mut h_scratch,
+            )
+        {
+            noise_energy = noise_energy.min(gap_e);
+        }
+    }
     let snr_db = if fund_energy > 0.0 && noise_energy > 1e-24 {
         10.0 * (fund_energy / noise_energy).log10()
     } else if fund_energy > 1e-12 {
