@@ -1,0 +1,69 @@
+schema: roomfir.xo_state/1
+id: S0001
+side: left
+title: Baseline 2-way LR4 (left)
+rationale: Initial 2-way reference crossover with L-pad tweeter trim
+created: '2026-01-01T00:00:00Z'
+author: human
+tags:
+- baseline
+status: active
+kind: passive
+ways:
+  tweeter:
+    driver: tweeter
+    polarity: normal
+    alignment_intent: LR4
+    network:
+    - block: highpass
+      id: T_HP
+      order: 4
+      parts:
+        C1:
+          C: 4.7uF
+          measured: 4.68uF
+        L1:
+          L: 0.47mH
+          measured: 0.472mH
+          dcr: 0.35R
+        C2:
+          C: 10uF
+          measured: 10.05uF
+        L2:
+          L: 0.27mH
+          measured: 0.271mH
+          dcr: 0.25R
+    - block: lpad
+      id: T_PAD
+      parts:
+        series:
+          R: 2.2R
+          measured: 2.21R
+          power_w: 10.0
+        shunt:
+          R: 15R
+          measured: 14.95R
+          power_w: 10.0
+  woofer:
+    driver: woofer
+    polarity: normal
+    alignment_intent: LR4
+    network:
+    - block: lowpass
+      id: W_LP
+      order: 4
+      parts:
+        L1:
+          L: 1.5mH
+          measured: 1.51mH
+          dcr: 0.42R
+        C1:
+          C: 15uF
+          measured: 14.98uF
+        L2:
+          L: 0.82mH
+          measured: 0.818mH
+          dcr: 0.28R
+        C2:
+          C: 6.8uF
+          measured: 6.82uF

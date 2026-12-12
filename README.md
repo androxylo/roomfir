@@ -65,23 +65,44 @@ file_352800 = 'c:\Users\andro\work\roomfir\filters\ir_352800.f64.wav'
 file_384000 = 'c:\Users\andro\work\roomfir\filters\ir_384000.f64.wav'
 ```
 
+## Passive Crossover Development (`roomfir xo`)
+
+`roomfir` includes an AI-assisted, MCP-first passive crossover development engine with immutable per-side circuit states, REW `.mdat`/`.wav`/`.txt`/`.frd`/`.zma` import, live WASAPI/UMIK capture with a hardcoded 800 Hz tweeter protection floor, reverse-polarity null analysis without a timing reference, parametric driver impedance estimation, ABCD/MNA simulation + what-if prediction, and Markdown/SVG reporting.
+
+### Quickstart (CLI)
+
+```powershell
+# 1. Initialize a dedicated crossover projects repository (kept separate from the roomfir code repo)
+roomfir xo repo-init C:\path\to\xo-projects --lfs preferred
+
+# 2. Create a 2-way crossover project with left/right baselines (S0001 left, S0002 right)
+roomfir xo init my-2way --xo-root C:\path\to\xo-projects --ways woofer,tweeter --xo-hz 2200
+
+# 3. Start a bench session & inspect the deterministic measurement plan (with wiring & D11 safety notes)
+roomfir xo session-start --project my-2way --xo-root C:\path\to\xo-projects --side left --position P1
+roomfir xo plan --project my-2way --xo-root C:\path\to\xo-projects --side left
+
+# 4. Import REW sweeps (or capture live via `roomfir xo capture --confirm-playback`), evaluate & simulate
+roomfir xo import --project my-2way --xo-root C:\path\to\xo-projects session.mdat --mappings-json "[...]"
+roomfir xo null --project my-2way --xo-root C:\path\to\xo-projects M0002
+roomfir xo simulate --project my-2way --xo-root C:\path\to\xo-projects --state S0001
+roomfir xo report --project my-2way --xo-root C:\path\to\xo-projects --side left
+```
+
+See the runnable example project in [samples/xo/example_2way.xoproj](samples/xo/example_2way.xoproj) and MCP resources `roomfir://xo/language-reference`, `roomfir://xo/playbook`, and `roomfir://xo/schema/{project,state,measurement}`.
+
 ## MCP Server Setup (`roomfir mcp`)
 
-`roomfir mcp` speaks newline-delimited JSON-RPC 2.0 over stdio and exposes five tools:
-- `inspect_measurements`
-- `design_filters`
-- `verify_filter`
-- `verify_acoustic`
-- `default_config`
+`roomfir mcp` speaks newline-delimited JSON-RPC 2.0 over stdio and exposes the complete room-correction toolkit (13 tools) plus the passive crossover development suite (`xo_*` tools, `roomfir://xo/*` resources, and the `crossover_iteration_step` prompt).
 
-Build the release binary (`cargo build --release`) and add it to your MCP client configuration:
+Build the release binary (`cargo build --release`) and add it to your MCP client configuration (optionally passing `--xo-root` for crossover projects):
 
 ```json
 {
   "mcpServers": {
     "roomfir": {
       "command": "/path/to/roomfir/target/release/roomfir",
-      "args": ["mcp"]
+      "args": ["mcp", "--xo-root", "/path/to/xo-projects"]
     }
   }
 }

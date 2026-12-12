@@ -1,0 +1,72 @@
+schema: roomfir.xo_project/1
+name: Example 2-Way Monitor
+created: '2026-01-01T00:00:00Z'
+description: Hygiene-clean reference 2-way LR4 crossover project for roomfir xo quickstart.
+sides:
+- left
+- right
+active_state:
+  left: S0001
+  right: S0002
+champion_state:
+  left: S0001
+  right: S0002
+speaker:
+  ways:
+  - woofer
+  - tweeter
+drivers:
+  tweeter:
+    model: 1-inch Dome Tweeter
+    nominal_impedance_ohm: 8.0
+    datasheet:
+      re_ohm: 6.0
+      le_mh: 0.05
+      fs_hz: 750.0
+      qms: 2.0
+      qes: 1.1
+      sensitivity_db: 90.0
+  woofer:
+    model: 6.5-inch Midwoofer
+    nominal_impedance_ohm: 8.0
+    datasheet:
+      re_ohm: 6.2
+      le_mh: 0.65
+      fs_hz: 48.0
+      qms: 4.2
+      qes: 0.45
+      sensitivity_db: 87.0
+crossovers:
+- id: X1
+  between:
+  - woofer
+  - tweeter
+  target_hz: 2200.0
+  tolerance_oct: 0.2
+  alignment_intent: LR4
+  min_null_depth_db: 20.0
+goals:
+  target:
+    kind: flat
+    ref_band_hz:
+    - 300.0
+    - 3000.0
+  tolerance_db: 1.5
+  priorities:
+  - null_depth
+  - on_axis_flatness
+  - distortion
+  - phase_tracking
+band_plan: auto
+measurement:
+  reference_drive_vrms: 2.83
+  timing_default: none
+  default_position: P1
+  positions:
+    P1:
+      description: on-axis reference, 1.0 m
+      distance_m: 1.0
+      axis: tweeter
+      h_deg: 0.0
+      v_deg: 0.0
+      nearfield: false

@@ -38,6 +38,7 @@ use roomfir_core::xover::repo::{
     LfsPolicy, RepoGitConfig, XoRepoConfig, init_projects_repo, resolve_xo_root,
     sync_projects_repo,
 };
+use roomfir_core::xover::report::generate_xo_report;
 use roomfir_core::xover::schema::{
     AuthorKind, BandPlanSpec, ChangeOp, CrossoverPoint, DetailLevel, DriverSpec, ExpectedOutcome,
     MeasurementDefaults, MeasurementKind, MicPosition, ProblemSide, ProblemStatus, ProjectGoals,
@@ -90,6 +91,7 @@ pub const XO_MCP_TOOL_NAMES: &[&str] = &[
     "xo_what_if",
     "xo_sensitivity",
     "xo_impedance_estimate",
+    "xo_report",
 ];
 
 pub fn is_xo_tool(name: &str) -> bool {
@@ -139,6 +141,7 @@ pub fn dispatch_xo_tool(
         "xo_what_if" => call_xo_what_if(args, default_xo_root)?,
         "xo_sensitivity" => call_xo_sensitivity(args, default_xo_root)?,
         "xo_impedance_estimate" => call_xo_impedance_estimate(args, default_xo_root)?,
+        "xo_report" => call_xo_report(args, default_xo_root)?,
         other => return Err(format!("Unknown crossover tool: '{other}'")),
     };
     let text =
@@ -1772,6 +1775,19 @@ fn call_xo_impedance_estimate(
     }
 }
 
+fn call_xo_report(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
+    let (store, _) = open_from_args(args, default_xo_root)?;
+    let side = opt_side(args)?;
+    let state = opt_str(args, "state")?;
+    let out_dir = opt_path(args, "out_dir")?;
+    let rep = generate_xo_report(&store, side, state, out_dir.as_deref())?;
+    let summary = rep.summary.clone();
+    Ok(json!({
+        "summary": summary,
+        "report": rep,
+    }))
+}
+
 // ---------------------------------------------------------------------------
 // Parsing & projection helpers
 // ---------------------------------------------------------------------------
@@ -2544,6 +2560,21 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                     "detail": { "type": "string", "enum": ["brief", "normal", "full"], "default": "brief" }
                 },
                 "required": ["project", "way"]
+            }
+        }),
+        json!({
+            "name": "xo_report",
+            "description": "Generate a human-readable Markdown report + vector SVG charts (state tree, circuit description + ASCII ladders, summed/null & electrical transfer charts, problems table, comparison history).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "xo_root": { "type": "string" },
+                    "side": { "type": "string", "enum": ["left", "right"], "default": "left" },
+                    "state": { "type": "string" },
+                    "out_dir": { "type": "string" }
+                },
+                "required": ["project"]
             }
         }),
     ]

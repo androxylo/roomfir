@@ -37,6 +37,7 @@ use roomfir_core::xover::repo::{
     LfsPolicy, RepoGitConfig, XoRepoConfig, init_projects_repo, resolve_xo_root,
     sync_projects_repo,
 };
+use roomfir_core::xover::report::generate_xo_report;
 use roomfir_core::xover::schema::{
     AuthorKind, BandPlanSpec, ChangeOp, CrossoverPoint, DetailLevel, DriverSpec,
     MeasurementDefaults, MeasurementKind, MicPosition, ProblemStatus, ProjectGoals, Side,
@@ -484,6 +485,21 @@ pub enum XoCommands {
         way: String,
         #[arg(long)]
         position: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate Markdown report + SVG charts for the project or a specific state.
+    Report {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        side: Option<CliSide>,
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -1543,6 +1559,32 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 );
             } else {
                 println!("{}", res.value.summary);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Report {
+            project,
+            xo_root,
+            side,
+            state,
+            out_dir,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let rep = generate_xo_report(
+                &store,
+                side.map(Into::into),
+                state.as_deref(),
+                out_dir.as_deref(),
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{}", rep.summary);
             }
             Ok(ExitCode::SUCCESS)
         }

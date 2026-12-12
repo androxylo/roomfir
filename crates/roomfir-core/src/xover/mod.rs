@@ -19,6 +19,7 @@ pub mod plan;
 pub mod problems;
 pub mod provenance;
 pub mod repo;
+pub mod report;
 pub mod schema;
 pub mod session;
 pub mod simulate;

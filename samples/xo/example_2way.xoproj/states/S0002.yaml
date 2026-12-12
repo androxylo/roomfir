@@ -1,0 +1,70 @@
+schema: roomfir.xo_state/1
+id: S0002
+side: right
+title: Baseline 2-way LR4 (right)
+based_on: S0001
+rationale: Mirrored 2-way reference crossover for right speaker
+created: '2026-01-01T00:00:00Z'
+author: human
+tags:
+- baseline
+status: active
+kind: passive
+ways:
+  tweeter:
+    driver: tweeter
+    polarity: normal
+    alignment_intent: LR4
+    network:
+    - block: highpass
+      id: T_HP
+      order: 4
+      parts:
+        C1:
+          C: 4.7uF
+          measured: 4.71uF
+        L1:
+          L: 0.47mH
+          measured: 0.469mH
+          dcr: 0.35R
+        C2:
+          C: 10uF
+          measured: 9.98uF
+        L2:
+          L: 0.27mH
+          measured: 0.269mH
+          dcr: 0.25R
+    - block: lpad
+      id: T_PAD
+      parts:
+        series:
+          R: 2.2R
+          measured: 2.19R
+          power_w: 10.0
+        shunt:
+          R: 15R
+          measured: 15.02R
+          power_w: 10.0
+  woofer:
+    driver: woofer
+    polarity: normal
+    alignment_intent: LR4
+    network:
+    - block: lowpass
+      id: W_LP
+      order: 4
+      parts:
+        L1:
+          L: 1.5mH
+          measured: 1.49mH
+          dcr: 0.42R
+        C1:
+          C: 15uF
+          measured: 15.04uF
+        L2:
+          L: 0.82mH
+          measured: 0.821mH
+          dcr: 0.28R
+        C2:
+          C: 6.8uF
+          measured: 6.79uF
