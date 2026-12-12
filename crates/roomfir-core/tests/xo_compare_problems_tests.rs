@@ -737,3 +737,245 @@ fn contradicted_hypothesis_control_band_violation_session_drift_and_d12_pair_iso
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn r5_review_fixes_solo_norm_verdict_not_comparable_recurrence_and_idempotence() {
+    use roomfir_core::xover::digest::compute_and_store_digest;
+    use roomfir_core::xover::problems::{DetectedProblem, reconcile_detected_problems};
+    use roomfir_core::xover::schema::{ProblemKind, ProblemSeverity};
+
+    let root = temp_dir("r5_fixes");
+    let store = make_x7_store(&root);
+
+    // 1. C-1 / D-1: Tweeter solo digest anchors ref_level_db on tweeter passband (>3.3 kHz),
+    //    AND comparing two tweeter solos with a 3 dB L-pad change preserves the 3 dB delta!
+    let spk_a = GoldenScenarios::lr4_aligned();
+    let mut spk_b = GoldenScenarios::lr4_aligned();
+    spk_b.ways[1].reference_spl_db -= 3.0;
+    let m_tw_a = import_ir(
+        &store,
+        &root,
+        "tw_solo_a.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| spk_a.eval_solo("tweeter", f)),
+        Side::Left,
+        Some("S0001"),
+        "SE0001",
+        MeasurementKind::DriverSolo,
+        vec!["tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    let _s3 = store
+        .create_state_from_ops(
+            "S0001",
+            vec![ChangeOp::SetValue {
+                target: "tweeter.lpad.series".into(),
+                from: Some(UnitField::text("4.7R")),
+                to: UnitField::text("5.6R"),
+            }],
+            "Attenuate tweeter 3 dB".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            true,
+            AuthorKind::Mcp,
+        )
+        .unwrap();
+    let m_tw_b = import_ir(
+        &store,
+        &root,
+        "tw_solo_b.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| spk_b.eval_solo("tweeter", f)),
+        Side::Left,
+        Some("S0003"),
+        "SE0001",
+        MeasurementKind::DriverSolo,
+        vec!["tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    let dig_tw_a = compute_and_store_digest(&store, &m_tw_a, false, AuthorKind::Cli)
+        .unwrap()
+        .digest;
+    // Tweeter passband level should be near 0 dB (not -16 dB from 300-3000 Hz stopband!)
+    let tw_pb = dig_tw_a
+        .evaluation
+        .bands
+        .iter()
+        .find(|b| b.name.contains("tweeter_passband"))
+        .expect("tweeter_passband band must exist");
+    assert!(
+        tw_pb.metrics.level_mean_db.unwrap().abs() < 2.0,
+        "C-1: tweeter solo passband should anchor near 0 dB, got {:?}",
+        tw_pb.metrics.level_mean_db
+    );
+    let solo_cmp = compare_measurements(&store, &m_tw_a, &m_tw_b, false, None, AuthorKind::Mcp)
+        .unwrap()
+        .value;
+    assert!(
+        solo_cmp.normalization.is_none(),
+        "D-1: driver_solo comparison must not normalize away L-pad level changes"
+    );
+    let tw_lvl_delta = solo_cmp
+        .bands
+        .iter()
+        .find(|b| b.id == tw_pb.id && b.metric == "level_mean_db")
+        .expect("tweeter passband level delta must exist");
+    assert!(
+        (tw_lvl_delta.delta - (-3.0)).abs() < 0.6,
+        "D-1: expected ~-3.0 dB L-pad change on tweeter solo, got {:.2} dB",
+        tw_lvl_delta.delta
+    );
+
+    // 2. D-27: Cross-side compare MUST error even when force=true
+    let m_right = import_ir(
+        &store,
+        &root,
+        "r_sum.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_a.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Right,
+        Some("S0002"),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    assert!(
+        compare_measurements(&store, &m_tw_a, &m_right, true, None, AuthorKind::Mcp).is_err(),
+        "D-27: cross-side compare must fail even with force=true"
+    );
+
+    // 3. D-5: active_ways order difference must NOT make measurements NotComparable
+    let m_sum_wt = import_ir(
+        &store,
+        &root,
+        "sum_wt.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_a.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Left,
+        Some("S0001"),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    let m_sum_tw = import_ir(
+        &store,
+        &root,
+        "sum_tw.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_a.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Left,
+        Some("S0003"),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["tweeter", "woofer"],
+        None,
+        None,
+        "P1",
+    );
+    let cmp_order = compare_measurements(&store, &m_sum_wt, &m_sum_tw, false, None, AuthorKind::Mcp)
+        .unwrap()
+        .value;
+    assert_ne!(
+        cmp_order.verdict,
+        VerdictKind::NotComparable,
+        "D-5: active_ways order difference must not cause NotComparable: {:?}",
+        cmp_order.reasons
+    );
+
+    // 4. D-6, D-7, D-8, D-10: Resolved ShallowNull recurring -> Regressed (NOT Improving!),
+    //    DataQuality higher SNR -> Improving, and duplicate reconciliation is idempotent!
+    let sn_prob = DetectedProblem {
+        side: ProblemSide::Left,
+        kind: ProblemKind::ShallowNull,
+        crossover: Some("X1".into()),
+        band: Some("xo:X1".into()),
+        range_hz: [1100.0, 4400.0],
+        title: "Shallow null -12 dB".into(),
+        severity: ProblemSeverity::High,
+        value: -12.0,
+        initial_status: ProblemStatus::Open,
+    };
+    let d1 = reconcile_detected_problems(
+        &store,
+        ProblemSide::Left,
+        Some("S0001"),
+        "M0001",
+        std::slice::from_ref(&sn_prob),
+        &[ProblemKind::ShallowNull],
+        AuthorKind::Cli,
+    )
+    .unwrap();
+    assert_eq!(d1.new.len(), 1);
+    // Re-running same measurement is idempotent (D-10)
+    let d1_again = reconcile_detected_problems(
+        &store,
+        ProblemSide::Left,
+        Some("S0001"),
+        "M0001",
+        std::slice::from_ref(&sn_prob),
+        &[ProblemKind::ShallowNull],
+        AuthorKind::Cli,
+    )
+    .unwrap();
+    assert!(d1_again.new.is_empty() && d1_again.improved.is_empty() && d1_again.regressed.is_empty());
+
+    // Resolve on S0003
+    let d2 = reconcile_detected_problems(
+        &store,
+        ProblemSide::Left,
+        Some("S0003"),
+        "M0002",
+        &[],
+        &[ProblemKind::ShallowNull],
+        AuthorKind::Cli,
+    )
+    .unwrap();
+    assert_eq!(d2.resolved.len(), 1);
+
+    // Recur on S0004 at -12 dB -> MUST be Regressed (NOT Improving from 0.0 sentinel, D-6!)
+    let d3 = reconcile_detected_problems(
+        &store,
+        ProblemSide::Left,
+        Some("S0004"),
+        "M0003",
+        &[sn_prob],
+        &[ProblemKind::ShallowNull],
+        AuthorKind::Cli,
+    )
+    .unwrap();
+    assert_eq!(d3.regressed.len(), 1, "D-6: recurring resolved ShallowNull must be Regressed: {d3:?}");
+    assert!(d3.improved.is_empty(), "D-6: recurring ShallowNull must NOT be Improving");
+
+    // D-7: DataQuality higher SNR is Improving
+    let dq1 = DetectedProblem {
+        side: ProblemSide::Left,
+        kind: ProblemKind::DataQuality,
+        crossover: None,
+        band: None,
+        range_hz: [20.0, 20_000.0],
+        title: "Low SNR".into(),
+        severity: ProblemSeverity::Medium,
+        value: 10.0,
+        initial_status: ProblemStatus::Open,
+    };
+    let mut dq2 = dq1.clone();
+    dq2.value = 14.0; // higher SNR = better!
+    reconcile_detected_problems(&store, ProblemSide::Left, Some("S0001"), "M0010", &[dq1], &[ProblemKind::DataQuality], AuthorKind::Cli).unwrap();
+    let dq_delta = reconcile_detected_problems(&store, ProblemSide::Left, Some("S0003"), "M0011", &[dq2], &[ProblemKind::DataQuality], AuthorKind::Cli).unwrap();
+    assert_eq!(dq_delta.improved.len(), 1, "D-7: higher SNR DataQuality must be Improving: {dq_delta:?}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}

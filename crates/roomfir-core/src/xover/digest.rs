@@ -722,9 +722,50 @@ fn compute_acoustic_facts_and_curves(
     let spl_s6 = smooth_fractional_octave(freqs, &spl_raw, 1.0 / 6.0)?;
     let spl_s24 = smooth_fractional_octave(freqs, &spl_raw, 1.0 / 24.0)?;
 
-    // Reference level: mean 1/6-oct SPL across project ref_band_hz (falling back to valid passband)
+    // Reference level: for multi-way measurements use project ref_band_hz; for single-driver
+    // measurements (driver_solo, driver_naked, naked_probe, nearfield, port) anchor on that
+    // way's own passband derived from project crossovers so tweeter solos aren't anchored on
+    // their 300-3000 Hz stopband (C-1 / D-1).
     let ref_band = project.goals.target.ref_band_hz;
-    let ref_level_db = mean_in_range(freqs, &spl_s6, &valid_mask, ref_band[0], ref_band[1])
+    let way_passband = if meta.active_ways.len() == 1
+        && matches!(
+            meta.kind,
+            MeasurementKind::DriverSolo
+                | MeasurementKind::DriverNaked
+                | MeasurementKind::NakedProbe
+                | MeasurementKind::Nearfield
+                | MeasurementKind::Port
+        ) {
+        let w = &meta.active_ways[0];
+        let xo_lo = project
+            .crossovers
+            .iter()
+            .filter(|c| &c.between[1] == w)
+            .map(|c| c.target_hz)
+            .fold(None, |acc: Option<f64>, f| Some(acc.map_or(f, |a| a.max(f))));
+        let xo_hi = project
+            .crossovers
+            .iter()
+            .filter(|c| &c.between[0] == w)
+            .map(|c| c.target_hz)
+            .fold(None, |acc: Option<f64>, f| Some(acc.map_or(f, |a| a.min(f))));
+        let pb_lo = xo_lo
+            .map(|f| f * 1.5)
+            .unwrap_or(ref_band[0])
+            .max(gate_valid_above_hz);
+        let pb_hi = xo_hi.map(|f| f / 1.5).unwrap_or(10_000.0);
+        if pb_hi > pb_lo * 1.2 {
+            Some([pb_lo, pb_hi])
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let ref_level_db = way_passband
+        .and_then(|pb| mean_in_range(freqs, &spl_s6, &valid_mask, pb[0], pb[1]))
+        .or_else(|| mean_in_range(freqs, &spl_s6, &valid_mask, ref_band[0], ref_band[1]))
         .or_else(|| mean_in_range(freqs, &spl_s6, &valid_mask, gate_valid_above_hz, 10_000.0))
         .unwrap_or(0.0);
 

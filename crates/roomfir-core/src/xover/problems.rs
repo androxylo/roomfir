@@ -334,7 +334,8 @@ pub fn detect_problems_from_digest(
 /// Reconcile newly detected problems from a digest against `problems.yaml` (§7.6 lifecycle).
 ///
 /// Matches by `(side, kind, crossover, range overlap >= 50%)`, updates `improving` / `regressed` /
-/// `resolved` statuses across states, preserves sticky `accepted` / `wontfix`, and persists atomically.
+/// `resolved` statuses across states, preserves sticky `accepted` / `wontfix`, scopes crossover
+/// resolution to the evaluated crossover (D-9), and is idempotent per measurement (D-10).
 pub fn reconcile_problems_for_digest(
     store: &XoProjectStore,
     digest: &XoDigest,
@@ -342,15 +343,27 @@ pub fn reconcile_problems_for_digest(
     bands: &[BandSpec],
     actor: AuthorKind,
 ) -> Result<ProblemsDelta, String> {
+    // Skip passive problem ledger mutation for FIR-verified measurements (D-9 / D-12).
+    if let Ok(meta) = crate::xover::ingest::load_measurement_meta(store, &digest.measurement)
+        && meta.fir.is_some()
+    {
+        return Ok(ProblemsDelta::default());
+    }
     let detected = detect_problems_from_digest(digest, project, bands);
     let scope_kinds = kinds_observable_by_digest(digest);
-    reconcile_detected_problems(
+    let observed_crossover = digest
+        .null_test
+        .as_ref()
+        .map(|n| n.crossover.as_str())
+        .or_else(|| digest.crossover_eval.as_ref().map(|c| c.crossover.as_str()));
+    reconcile_detected_problems_scoped(
         store,
         ProblemSide::from(digest.side),
         digest.state.as_deref(),
         &digest.measurement,
         &detected,
         &scope_kinds,
+        observed_crossover,
         actor,
     )
 }
@@ -365,10 +378,34 @@ pub fn reconcile_detected_problems(
     observable_kinds: &[ProblemKind],
     actor: AuthorKind,
 ) -> Result<ProblemsDelta, String> {
+    reconcile_detected_problems_scoped(
+        store,
+        side,
+        state_id,
+        measurement_id,
+        detected,
+        observable_kinds,
+        None,
+        actor,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconcile_detected_problems_scoped(
+    store: &XoProjectStore,
+    side: ProblemSide,
+    state_id: Option<&str>,
+    measurement_id: &str,
+    detected: &[DetectedProblem],
+    observable_kinds: &[ProblemKind],
+    observed_crossover: Option<&str>,
+    actor: AuthorKind,
+) -> Result<ProblemsDelta, String> {
     let _lock = ProjectLock::acquire(store.root())?;
     let mut ledger = load_problems_ledger(store)?;
     let mut delta = ProblemsDelta::default();
     let mut matched_indices = std::collections::BTreeSet::new();
+    let mut mutated = false;
 
     // 1. Match or open each detected problem
     for det in detected {
@@ -382,25 +419,50 @@ pub fn reconcile_detected_problems(
         if let Some(idx) = existing_idx {
             matched_indices.insert(idx);
             let entry = &mut ledger.problems[idx];
-            let prev_val = entry
-                .history
-                .last()
-                .map(|h| h.value)
-                .unwrap_or(entry.opened.value);
             if entry.status.is_sticky() {
                 continue;
             }
-            let (is_better, is_worse) = compare_problem_values(entry.kind, prev_val, det.value);
+            // Idempotence guard (D-10): if this exact measurement already recorded this observation, skip.
+            let already_recorded = match entry.history.last() {
+                Some(h) => {
+                    h.measurement == measurement_id
+                        && h.trend != ProblemStatus::Resolved
+                        && (h.value - det.value).abs() < 1e-6
+                }
+                None => {
+                    entry.opened.measurement == measurement_id
+                        && (entry.opened.value - det.value).abs() < 1e-6
+                }
+            };
+            if already_recorded {
+                continue;
+            }
+
+            // D-6: A previously Resolved problem that recurs is ALWAYS Regressed (never compared
+            // against a 0.0 resolved sentinel, which falsely marked recurring ShallowNull Improving!).
             let trend = if entry.kind == ProblemKind::PairMismatch {
                 ProblemStatus::DeferredToFir
-            } else if is_better {
-                delta.improved.push(entry.id.clone());
-                ProblemStatus::Improving
-            } else if is_worse {
+            } else if entry.status == ProblemStatus::Resolved {
                 delta.regressed.push(entry.id.clone());
                 ProblemStatus::Regressed
             } else {
-                entry.status
+                let prev_val = entry
+                    .history
+                    .iter()
+                    .rev()
+                    .find(|h| h.trend != ProblemStatus::Resolved)
+                    .map(|h| h.value)
+                    .unwrap_or(entry.opened.value);
+                let (is_better, is_worse) = compare_problem_values(entry.kind, prev_val, det.value);
+                if is_better {
+                    delta.improved.push(entry.id.clone());
+                    ProblemStatus::Improving
+                } else if is_worse {
+                    delta.regressed.push(entry.id.clone());
+                    ProblemStatus::Regressed
+                } else {
+                    entry.status
+                }
             };
             entry.status = trend;
             entry.severity = det.severity;
@@ -412,6 +474,7 @@ pub fn reconcile_detected_problems(
                 value: det.value,
                 trend,
             });
+            mutated = true;
         } else {
             let next_num = next_problem_number(&ledger);
             let pid = format!("P{next_num:03}");
@@ -437,10 +500,12 @@ pub fn reconcile_detected_problems(
             ledger.problems.push(entry);
             matched_indices.insert(ledger.problems.len() - 1);
             delta.new.push(pid);
+            mutated = true;
         }
     }
 
-    // 2. Mark unmatched open/improving/regressed problems of observable kinds on this side as resolved
+    // 2. Mark unmatched open/improving/regressed (and DeferredToFir pair_mismatch, D-8) problems
+    //    of observable kinds on this side as resolved, scoped to `observed_crossover` (D-9).
     for (idx, entry) in ledger.problems.iter_mut().enumerate() {
         if matched_indices.contains(&idx) {
             continue;
@@ -448,12 +513,17 @@ pub fn reconcile_detected_problems(
         if entry.side != side || !observable_kinds.contains(&entry.kind) {
             continue;
         }
-        if entry.status.is_sticky()
-            || matches!(
-                entry.status,
-                ProblemStatus::Resolved | ProblemStatus::DeferredToFir
-            )
+        // Scope crossover-specific problems to the crossover actually evaluated (D-9).
+        if entry.crossover.is_some()
+            && let Some(obs_xo) = observed_crossover
+            && entry.crossover.as_deref() != Some(obs_xo)
         {
+            continue;
+        }
+        if entry.status.is_sticky() || entry.status == ProblemStatus::Resolved {
+            continue;
+        }
+        if entry.status == ProblemStatus::DeferredToFir && entry.kind != ProblemKind::PairMismatch {
             continue;
         }
         entry.status = ProblemStatus::Resolved;
@@ -465,9 +535,12 @@ pub fn reconcile_detected_problems(
             trend: ProblemStatus::Resolved,
         });
         delta.resolved.push(entry.id.clone());
+        mutated = true;
     }
 
-    save_problems_ledger(store, &ledger)?;
+    if mutated {
+        save_problems_ledger(store, &ledger)?;
+    }
     if !delta.new.is_empty()
         || !delta.resolved.is_empty()
         || !delta.improved.is_empty()
@@ -524,7 +597,8 @@ pub fn update_problem_status(
 }
 
 fn kinds_observable_by_digest(digest: &XoDigest) -> Vec<ProblemKind> {
-    let mut kinds = Vec::new();
+    // Every digest observes DataQuality so a clean subsequent capture resolves it (D-8).
+    let mut kinds = vec![ProblemKind::DataQuality];
     if digest.null_test.is_some() {
         kinds.push(ProblemKind::ShallowNull);
         kinds.push(ProblemKind::XoOffset);
@@ -553,6 +627,8 @@ fn compare_problem_values(kind: ProblemKind, prev: f64, curr: f64) -> (bool, boo
     match kind {
         // For shallow_null, values are negative dB (e.g. -12 -> -17 is DEEPER = BETTER!)
         ProblemKind::ShallowNull => (curr < prev - eps, curr > prev + eps),
+        // For data_quality, value is SNR in dB (HIGHER = BETTER, D-7)
+        ProblemKind::DataQuality => (curr > prev + eps, curr < prev - eps),
         // For all other positive badness magnitudes, smaller is better
         _ => (curr < prev - eps, curr > prev + eps),
     }

@@ -325,5 +325,100 @@ fn x12_enforces_cap_no_boost_into_null_and_network_fault_refusal_guards() {
         err.to_ascii_lowercase().contains("network fault"),
         "expected network-fault refusal, got: {err}"
     );
+    // D-16: refused FIR design must NOT leave side-effect comparisons on disk
+    let comp_dir = store2.root().join("comparisons");
+    let comp_count = fs::read_dir(&comp_dir)
+        .map(|it| it.flatten().count())
+        .unwrap_or(0);
+    assert_eq!(comp_count, 0, "D-16: refused pair FIR must not persist side-effect comparisons");
+
+    // D-19: NaN band_hz / smoothing_oct rejected
+    let bad_nan = PairFirRequest {
+        band_hz: [f64::NAN, 18_000.0],
+        ..PairFirRequest::default()
+    };
+    assert!(design_pair_matching_fir(&store2, &bad_nan, AuthorKind::Cli).is_err());
+
     let _ = fs::remove_dir_all(&root2);
+}
+
+#[test]
+fn r5_verify_pair_fir_unchanged_is_not_improved_and_stopband_tolerance_not_fault() {
+    use roomfir_core::xover::pair::evaluate_pair_match;
+
+    let (root, store) = make_x12_project("r5_pair_fir");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+
+    // Shelf difference above 3 kHz (ref_band 300-3000 Hz has 0 dB offset; in-band RMS > 0.5 dB)
+    let l_spl = |f: f64| -> f64 { if f > 3000.0 { 86.5 } else { 85.0 } };
+    let r_spl = |_f: f64| -> f64 { 85.0 };
+
+    // D-3: Benign tweeter stopband difference below 1 kHz (where tweeter is -25 dB below sum!)
+    //      must NOT trigger suspected_network_fault!
+    let wn_l = data.join("wn_l.txt");
+    let wn_r = data.join("wn_r.txt");
+    let tn_l = data.join("tn_l.txt");
+    let tn_r = data.join("tn_r.txt");
+    let ts_l = data.join("ts_l.txt");
+    let ts_r = data.join("ts_r.txt");
+    let sum_l = data.join("sum_l.txt");
+    let sum_r = data.join("sum_r.txt");
+    write_fr_curve(&wn_l, r_spl);
+    write_fr_curve(&wn_r, r_spl);
+    write_fr_curve(&tn_l, l_spl);
+    write_fr_curve(&tn_r, r_spl);
+    // Tweeter solos match tweeter naked in passband, differ by 2 dB ONLY in deep stopband (<1 kHz, -25 dB below sum)
+    write_fr_curve(&ts_l, |f| if f < 1000.0 { 58.0 } else { l_spl(f) });
+    write_fr_curve(&ts_r, |f| if f < 1000.0 { 60.0 } else { r_spl(f) });
+    write_fr_curve(&sum_l, l_spl);
+    write_fr_curve(&sum_r, r_spl);
+
+    import_fr(&store, &wn_l, Side::Left, None, MeasurementKind::DriverNaked, vec!["woofer"], None);
+    import_fr(&store, &wn_r, Side::Right, None, MeasurementKind::DriverNaked, vec!["woofer"], None);
+    import_fr(&store, &tn_l, Side::Left, None, MeasurementKind::DriverNaked, vec!["tweeter"], None);
+    import_fr(&store, &tn_r, Side::Right, None, MeasurementKind::DriverNaked, vec!["tweeter"], None);
+    import_fr(&store, &ts_l, Side::Left, Some("S0001"), MeasurementKind::DriverSolo, vec!["tweeter"], None);
+    import_fr(&store, &ts_r, Side::Right, Some("S0002"), MeasurementKind::DriverSolo, vec!["tweeter"], None);
+    import_fr(&store, &sum_l, Side::Left, Some("S0001"), MeasurementKind::Summed, vec!["woofer", "tweeter"], None);
+    import_fr(&store, &sum_r, Side::Right, Some("S0002"), MeasurementKind::Summed, vec!["woofer", "tweeter"], None);
+
+    let pm = evaluate_pair_match(&store, MeasurementKind::Summed, "P1", None, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+    assert!(
+        !pm.suspected_network_fault,
+        "D-3: deep stopband cap tolerance must NOT flag suspected_network_fault: {:?}",
+        pm.bands
+    );
+
+    let mf = design_pair_matching_fir(
+        &store,
+        &PairFirRequest {
+            taps: 4_096,
+            ..PairFirRequest::default()
+        },
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+
+    // D-2: Re-importing UNCHANGED curves tagged with fir=<id> MUST report improved=false!
+    import_fr(&store, &sum_l, Side::Left, Some("S0001"), MeasurementKind::Summed, vec!["woofer", "tweeter"], Some(&mf.id));
+    import_fr(&store, &sum_r, Side::Right, Some("S0002"), MeasurementKind::Summed, vec!["woofer", "tweeter"], Some(&mf.id));
+    let ver = verify_pair_fir(&store, &mf.id, Some("P1"), AuthorKind::Cli).unwrap();
+    assert!(
+        !ver.improved,
+        "D-2: verify_pair_fir on unchanged curves must report improved=false (before={}, after={})",
+        ver.before_rms_db,
+        ver.measured_after_rms_db
+    );
+    assert!(
+        (ver.before_rms_db - ver.measured_after_rms_db).abs() < 0.05,
+        "D-2: before and after RMS must agree on identical curves (before={}, after={})",
+        ver.before_rms_db,
+        ver.measured_after_rms_db
+    );
+
+    let _ = fs::remove_dir_all(&root);
 }

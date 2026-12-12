@@ -78,8 +78,16 @@ pub fn compare_measurements(
         _ => None,
     };
 
-    // 1. Comparability guard (§7.4 step 1)
-    let mut reasons = check_comparability(&meta_a, &meta_b, state_diff.as_ref());
+    // 1. Comparability guard (§7.4 step 1; D-27: cross-side mismatch is ALWAYS a hard error even with force=true)
+    if meta_a.side != meta_b.side {
+        return Err(format!(
+            "cannot compare measurements from different sides ({} vs {}); use xo_pair_match for cross-side comparison (§7.7, D12)",
+            meta_a.side.as_str(),
+            meta_b.side.as_str()
+        ));
+    }
+    let comparability_issues = check_comparability(&meta_a, &meta_b, state_diff.as_ref());
+    let mut reasons = comparability_issues.clone();
     if !reasons.is_empty() && !force {
         let comp = build_not_comparable(
             store,
@@ -121,13 +129,22 @@ pub fn compare_measurements(
     };
 
     // 2. Choose normalization band unaffected by the changed way (§7.4 step 2)
+    //    For single-driver measurements (driver_solo, driver_naked, naked_probe) and null_reverse,
+    //    there is NO unaffected way to anchor level against — normalizing on 300-3000 Hz would
+    //    erase L-pad/attenuation edits (D-1). Compare raw absolute SPL directly!
     let changed_ways = changed_ways_from_diff(state_diff.as_ref());
-    let norm_band = choose_normalization_band(&project, &bands, &changed_ways, meta_a.kind);
-    let norm_thresh = threshold_for_band(&norm_band);
-
-    let (norm_report, offset_db) = if meta_a.kind == MeasurementKind::NullReverse {
+    let skip_norm = matches!(
+        meta_a.kind,
+        MeasurementKind::NullReverse
+            | MeasurementKind::DriverSolo
+            | MeasurementKind::DriverNaked
+            | MeasurementKind::NakedProbe
+    );
+    let (norm_report, offset_db) = if skip_norm {
         (None, 0.0)
     } else {
+        let norm_band = choose_normalization_band(&project, &bands, &changed_ways, meta_a.kind);
+        let norm_thresh = threshold_for_band(&norm_band);
         let (off, resid) = compute_normalization(&curves_a, &curves_b, &norm_band);
         let ok = resid <= norm_thresh;
         let warning = if !ok {
@@ -355,30 +372,41 @@ pub fn compare_measurements(
     {
         reasons.push(w.clone());
     }
-    if let Some(ref sc) = session_check
-        && let Some(w) = &sc.warning
-    {
-        reasons.push(w.clone());
-        // Track position_drift problem (§7.6)
-        let _ = reconcile_detected_problems(
-            store,
-            ProblemSide::from(meta_a.side),
-            meta_b.state.as_deref(),
-            &meta_b.id,
-            &[DetectedProblem {
-                side: ProblemSide::from(meta_a.side),
-                kind: ProblemKind::PositionDrift,
-                crossover: None,
-                band: None,
-                range_hz: [20.0, 20_000.0],
-                title: w.clone(),
-                severity: ProblemSeverity::Medium,
-                value: sc.max_band_drift_db,
-                initial_status: ProblemStatus::Open,
-            }],
-            &[ProblemKind::PositionDrift],
-            actor,
-        );
+    if let Some(ref sc) = session_check {
+        if let Some(w) = &sc.warning {
+            reasons.push(w.clone());
+            // Track position_drift problem (§7.6)
+            let _ = reconcile_detected_problems(
+                store,
+                ProblemSide::from(meta_a.side),
+                meta_b.state.as_deref(),
+                &meta_b.id,
+                &[DetectedProblem {
+                    side: ProblemSide::from(meta_a.side),
+                    kind: ProblemKind::PositionDrift,
+                    crossover: None,
+                    band: None,
+                    range_hz: [20.0, 20_000.0],
+                    title: w.clone(),
+                    severity: ProblemSeverity::Medium,
+                    value: sc.max_band_drift_db,
+                    initial_status: ProblemStatus::Open,
+                }],
+                &[ProblemKind::PositionDrift],
+                actor,
+            );
+        } else if !sc.drifted {
+            // Auto-resolve any prior PositionDrift when control sweeps now agree (D-8).
+            let _ = reconcile_detected_problems(
+                store,
+                ProblemSide::from(meta_a.side),
+                meta_b.state.as_deref(),
+                &meta_b.id,
+                &[],
+                &[ProblemKind::PositionDrift],
+                actor,
+            );
+        }
     }
     if !has_rep_baseline {
         reasons.push("no repeatability baseline (using default thresholds)".to_string());
@@ -389,11 +417,9 @@ pub fn compare_measurements(
         reasons.push("multi-change state: attribution is ambiguous".to_string());
     }
 
-    let confidence = if force && !check_comparability(&meta_a, &meta_b, state_diff.as_ref()).is_empty()
-    {
-        ConfidenceLevel::Low
-    } else if norm_report.as_ref().map(|n| !n.ok).unwrap_or(false)
-        || session_check.as_ref().map(|s| s.drifted).unwrap_or(false)
+    let confidence = if (force && !comparability_issues.is_empty())
+        || norm_report.as_ref().is_some_and(|n| !n.ok)
+        || session_check.as_ref().is_some_and(|s| s.drifted)
     {
         ConfidenceLevel::Low
     } else if !has_rep_baseline
@@ -469,13 +495,13 @@ pub fn compare_measurements(
         format!("{cid}: {} vs {} -> {:?}", meta_a.id, meta_b.id, comp.verdict),
     ))?;
 
-    drop(_lock);
     let commit = auto_commit_project(
         store.root(),
         store.slug(),
         &format!("{cid} {} ({:?})", meta_a.side.as_str(), comp.verdict),
         actor,
     );
+    drop(_lock);
     let warnings = commit.warning.clone().into_iter().collect();
 
     Ok(StoreMutation {
@@ -509,10 +535,12 @@ pub fn evaluate_iteration_verdict(
                     && x.state.as_deref() == Some(st)
                     && x.position == position
                     && x.kind == kind
+                    && x.fir.is_none() // D-12: exclude post-FIR measurements from passive verdicts
             })
             .cloned()
             .collect();
-        m.sort_by(|a, b| b.id.cmp(&a.id));
+        // Numeric ID ordering so M10000 > M9999 (D-25)
+        m.sort_by(|a, b| id_numeric_key(&b.id).cmp(&id_numeric_key(&a.id)).then_with(|| b.id.cmp(&a.id)));
         m.into_iter().next()
     };
 
@@ -583,7 +611,14 @@ pub fn evaluate_iteration_verdict(
         }
     }
 
-    let combined_verdict = if !any_improved && !any_regressed {
+    let all_not_comparable = comps
+        .iter()
+        .all(|c| c.verdict == VerdictKind::NotComparable);
+
+    let combined_verdict = if all_not_comparable {
+        // D-4: Never turn all-NotComparable comparisons into NoSignificantChange!
+        VerdictKind::NotComparable
+    } else if !any_improved && !any_regressed {
         VerdictKind::NoSignificantChange
     } else if any_improved && !any_regressed && !top_priority_regressed {
         VerdictKind::Improved
@@ -639,7 +674,10 @@ fn check_comparability(
     if a.position != b.position {
         reasons.push(format!("different positions ('{}' vs '{}')", a.position, b.position));
     }
-    if a.active_ways != b.active_ways {
+    // D-5: compare active_ways as canonical sets, not ordered lists.
+    let ways_a: BTreeSet<&str> = a.active_ways.iter().map(String::as_str).collect();
+    let ways_b: BTreeSet<&str> = b.active_ways.iter().map(String::as_str).collect();
+    if ways_a != ways_b {
         reasons.push(format!(
             "different active_ways ({:?} vs {:?})",
             a.active_ways, b.active_ways
@@ -728,13 +766,13 @@ fn build_not_comparable(
     let yaml = serde_yaml::to_string(&comp)
         .map_err(|e| format!("serialize comparison {cid}: {e}"))?;
     atomic_write_str(&store.root().join("comparisons").join(format!("{cid}.yaml")), &yaml)?;
-    drop(_lock);
     let commit = auto_commit_project(
         store.root(),
         store.slug(),
         &format!("{cid} not_comparable"),
         actor,
     );
+    drop(_lock);
     Ok(StoreMutation {
         value: comp,
         commit,
@@ -787,25 +825,30 @@ fn choose_normalization_band(
         return ref_fallback;
     }
     let changed = changed_ways.iter().next().unwrap();
-    let lower_c = changed.to_ascii_lowercase();
-    if lower_c.contains("tweet") {
-        // Tweeter changed -> normalize on woofer passband (B2)
-        if let Some(b) = bands.iter().find(|b| b.name.contains("woofer_passband")) {
-            return b.clone();
+    // Way-name-agnostic passband selection (D-14): match bands named `<way>_passband` that do
+    // NOT belong to `changed`, preferring the passband farthest from `changed` in way order.
+    let changed_idx = project.speaker.ways.iter().position(|w| w == changed);
+    let mut best_band: Option<(usize, &BandSpec)> = None;
+    for b in bands {
+        let Some(way_prefix) = b.name.strip_suffix("_passband") else {
+            continue;
+        };
+        if way_prefix == changed {
+            continue;
         }
-    } else if lower_c.contains("woof") {
-        // Woofer changed -> normalize on tweeter passband (B4)
-        if let Some(b) = bands.iter().find(|b| b.name.contains("tweeter_passband")) {
-            return b.clone();
+        let dist = match (
+            changed_idx,
+            project.speaker.ways.iter().position(|w| w == way_prefix),
+        ) {
+            (Some(ci), Some(bi)) => ci.abs_diff(bi),
+            _ => 1,
+        };
+        if best_band.is_none_or(|(bd, _)| dist > bd) {
+            best_band = Some((dist, b));
         }
-    } else {
-        // Mid changed -> normalize on band farthest from mid (prefer tweeter_passband then woofer_passband)
-        if let Some(b) = bands
-            .iter()
-            .find(|b| b.name.contains("tweeter_passband") || b.name.contains("woofer_passband"))
-        {
-            return b.clone();
-        }
+    }
+    if let Some((_, b)) = best_band {
+        return b.clone();
     }
     ref_fallback
 }
@@ -913,7 +956,31 @@ fn evaluate_expectation(
                     HypothesisResult::NotMet
                 }
             }
-            _ => HypothesisResult::Met,
+            ExpectedDirection::Up => {
+                if delta >= 1.5 {
+                    HypothesisResult::Met
+                } else if delta <= -1.5 {
+                    HypothesisResult::Contradicted
+                } else {
+                    HypothesisResult::NotMet
+                }
+            }
+            ExpectedDirection::Unchanged => {
+                if delta.abs() <= exp.tolerance_db.unwrap_or(1.5) {
+                    HypothesisResult::Met
+                } else {
+                    HypothesisResult::Contradicted
+                }
+            }
+            ExpectedDirection::CloserToZero => {
+                if nb.null_depth_db.abs() <= na.null_depth_db.abs() - 1.5 {
+                    HypothesisResult::Met
+                } else if nb.null_depth_db.abs() >= na.null_depth_db.abs() + 1.5 {
+                    HypothesisResult::Contradicted
+                } else {
+                    HypothesisResult::NotMet
+                }
+            }
         };
         return Some(HypothesisCheckItem {
             expectation: format!("null_depth_db {:?}", exp.direction),
@@ -922,18 +989,39 @@ fn evaluate_expectation(
         });
     }
 
-    // Level mean delta in specified band_hz
+    // D-11: Reject unknown metric names explicitly instead of silently evaluating as Met.
+    let known_response_metric = matches!(
+        exp.metric.as_str(),
+        "level_mean_db" | "dev_rms_db" | "spl_db" | "level_db"
+    );
+    if !known_response_metric {
+        return Some(HypothesisCheckItem {
+            expectation: format!("{} {} {:?}", exp.measurement_kind, exp.metric, exp.direction),
+            observed: format!("unsupported expectation metric '{}'", exp.metric),
+            result: HypothesisResult::NotMet,
+        });
+    }
+
+    // Level mean delta & target deviation in specified band_hz
     let range = exp.band_hz.unwrap_or([300.0, 3000.0]);
     let mut diffs = Vec::new();
+    let mut dev_a = Vec::new();
+    let mut dev_b = Vec::new();
     for (ra, rb) in curves_a.rows.iter().zip(curves_b.rows.iter()) {
         if ra.valid && rb.valid && ra.freq_hz >= range[0] && ra.freq_hz <= range[1] {
             diffs.push((rb.spl_db_s6 + offset_db) - ra.spl_db_s6);
+            dev_a.push(ra.spl_db_s6 - dig_a.facts.ref_level_db);
+            dev_b.push((rb.spl_db_s6 + offset_db) - dig_a.facts.ref_level_db);
         }
     }
     if diffs.is_empty() {
         return None;
     }
     let obs = diffs.iter().sum::<f64>() / diffs.len() as f64;
+    let rms_a = (dev_a.iter().map(|v| v * v).sum::<f64>() / dev_a.len() as f64).sqrt();
+    let rms_b = (dev_b.iter().map(|v| v * v).sum::<f64>() / dev_b.len() as f64).sqrt();
+    let mean_a_abs = (dev_a.iter().sum::<f64>() / dev_a.len() as f64).abs();
+    let mean_b_abs = (dev_b.iter().sum::<f64>() / dev_b.len() as f64).abs();
     let tol = exp.tolerance_db.unwrap_or(0.5);
 
     let res = match exp.direction {
@@ -974,7 +1062,32 @@ fn evaluate_expectation(
                 HypothesisResult::Contradicted
             }
         }
-        ExpectedDirection::CloserToZero | ExpectedDirection::NotWorse => HypothesisResult::Met,
+        ExpectedDirection::CloserToZero => {
+            let (before, after) = if exp.metric == "dev_rms_db" {
+                (rms_a, rms_b)
+            } else {
+                (mean_a_abs, mean_b_abs)
+            };
+            if after <= before - sig_thresh {
+                HypothesisResult::Met
+            } else if after >= before + sig_thresh {
+                HypothesisResult::Contradicted
+            } else {
+                HypothesisResult::NotMet
+            }
+        }
+        ExpectedDirection::NotWorse => {
+            let (before, after) = if exp.metric == "dev_rms_db" {
+                (rms_a, rms_b)
+            } else {
+                (mean_a_abs, mean_b_abs)
+            };
+            if after <= before + tol.max(sig_thresh) {
+                HypothesisResult::Met
+            } else {
+                HypothesisResult::Contradicted
+            }
+        }
     };
 
     Some(HypothesisCheckItem {
@@ -992,6 +1105,12 @@ fn evaluate_expectation(
         observed: format!("{obs:+.2} dB"),
         result: res,
     })
+}
+
+fn id_numeric_key(id: &str) -> u32 {
+    id.trim_start_matches(|c: char| !c.is_ascii_digit())
+        .parse::<u32>()
+        .unwrap_or(0)
 }
 
 fn round2(v: f64) -> f64 {

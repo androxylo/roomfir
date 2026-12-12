@@ -37,8 +37,10 @@ use crate::xover::bands::derive_band_plan;
 use crate::xover::capture::encode_mono_f32_wav_bytes;
 use crate::xover::digest::{compute_and_store_digest, load_curves, load_digest};
 use crate::xover::ingest::list_measurements;
-use crate::xover::pair::evaluate_pair_match;
-use crate::xover::provenance::{JournalEvent, ROOMFIR_GIT_SHA, now_utc_iso8601, sha256_bytes};
+use crate::xover::pair::analyze_pair_match_readonly;
+use crate::xover::provenance::{
+    JournalEvent, ROOMFIR_GIT_SHA, now_utc_iso8601, sha256_bytes, validate_xo_id,
+};
 use crate::xover::repo::auto_commit_project;
 use crate::xover::schema::{AuthorKind, CurvesTable, MeasurementKind, Side, XoDigest};
 use crate::xover::store::{ProjectLock, StoreMutation, XoProjectStore, atomic_write_str};
@@ -195,8 +197,18 @@ pub fn design_pair_matching_fir(
             req.max_correction_db
         ));
     }
-    if req.band_hz[0] <= 0.0 || req.band_hz[1] <= req.band_hz[0] {
+    if !req.band_hz[0].is_finite()
+        || !req.band_hz[1].is_finite()
+        || req.band_hz[0] <= 0.0
+        || req.band_hz[1] <= req.band_hz[0]
+    {
         return Err(format!("invalid band_hz {:?}", req.band_hz));
+    }
+    if !req.smoothing_oct.is_finite() || req.smoothing_oct <= 0.0 || req.smoothing_oct > 4.0 {
+        return Err(format!(
+            "invalid smoothing_oct {} (must be finite and in (0, 4.0])",
+            req.smoothing_oct
+        ));
     }
     if req.taps < 4_096 || !req.taps.is_power_of_two() || req.taps > 65_536 {
         return Err(format!(
@@ -249,21 +261,23 @@ pub fn design_pair_matching_fir(
         }
     };
 
-    // Guard 1: Check §7.7 network-fault decomposition on primary position before generating FIR!
-    let primary_pos = &positions[0];
-    let pair_check = evaluate_pair_match(
-        store,
-        MeasurementKind::Summed,
-        primary_pos,
-        Some(&left_state),
-        Some(&right_state),
-        actor,
-    )?;
-    if pair_check.value.suspected_network_fault && !req.force_ignore_network_fault {
-        return Err(format!(
-            "Refusing to design L/R matching FIR: suspected passive network fault detected between {left_state} and {right_state} ({}). Fix the passive crossover discrepancy first, or pass force_ignore_network_fault=true to override.",
-            pair_check.value.summary
-        ));
+    // Guard 1: Check §7.7 network-fault decomposition across ALL selected positions using
+    // read-only analysis so refused requests never leave side-effect comparisons/commits (D-13, D-16).
+    for pos in &positions {
+        let pair_check = analyze_pair_match_readonly(
+            store,
+            MeasurementKind::Summed,
+            pos,
+            Some(&left_state),
+            Some(&right_state),
+            actor,
+        )?;
+        if pair_check.suspected_network_fault && !req.force_ignore_network_fault {
+            return Err(format!(
+                "Refusing to design L/R matching FIR: suspected passive network fault detected at '{pos}' between {left_state} and {right_state} ({}). Fix the passive crossover discrepancy first, or pass force_ignore_network_fault=true to override.",
+                pair_check.summary
+            ));
+        }
     }
 
     // Collect latest comparable non-FIR summed measurements across selected positions
@@ -556,14 +570,13 @@ pub fn design_pair_matching_fir(
         Some(fir_id.clone()),
         manifest.summary.clone(),
     ))?;
-    drop(lock);
-
     let commit = auto_commit_project(
         store.root(),
         store.slug(),
         &format!("pair FIR {fir_id} ({:.2} -> {:.2} dB RMS)", before_rms, after_rms),
         actor,
     );
+    drop(lock);
     let warnings = commit.warning.clone().into_iter().collect();
     Ok(StoreMutation {
         value: manifest,
@@ -580,6 +593,8 @@ pub fn verify_pair_fir(
     position_override: Option<&str>,
     actor: AuthorKind,
 ) -> Result<PairFirVerificationReport, String> {
+    validate_xo_id(fir_id)?;
+    let project = store.load_project()?;
     let manifest_path = store.root().join("fir").join(fir_id).join("fir.yaml");
     let text = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("read '{}': {e}", manifest_path.display()))?;
@@ -614,44 +629,80 @@ pub fn verify_pair_fir(
 
     let (_, cl) = ensure_digest_and_curves(store, &ml.id, actor)?;
     let (_, cr) = ensure_digest_and_curves(store, &mr.id, actor)?;
-    let freqs: Vec<f64> = cl.rows.iter().map(|r| r.freq_hz).collect();
-    let valid: Vec<bool> = cl
-        .rows
-        .iter()
-        .zip(cr.rows.iter())
-        .map(|(a, b)| a.valid && b.valid)
-        .collect();
-    let mut diffs = Vec::new();
-    for (i, &f) in freqs.iter().enumerate() {
-        if valid[i] && f >= manifest.effective_band_hz[0] && f <= manifest.effective_band_hz[1] {
-            diffs.push(cl.rows[i].spl_db - cr.rows[i].spl_db);
+
+    // D-2: Use the EXACT same reference-band normalization convention as design_pair_matching_fir
+    // (NOT mean-removed in-band std-dev!), and compute before_rms at the same position when available.
+    let ref_band = project.goals.target.ref_band_hz;
+    let after_rms = compute_ref_normalized_inband_rms(&cl, &cr, ref_band, manifest.effective_band_hz);
+
+    // Recompute before_rms at the same `position` if pre-FIR measurements exist for this position.
+    let before_rms = if let (Some(pos_idx), Some(l_id), Some(r_id)) = (
+        manifest.positions_used.iter().position(|p| p == &position),
+        manifest.positions_used.iter().position(|p| p == &position).and_then(|i| manifest.left_measurements.get(i)),
+        manifest.positions_used.iter().position(|p| p == &position).and_then(|i| manifest.right_measurements.get(i)),
+    ) {
+        let _ = pos_idx;
+        if let (Ok((_, bl)), Ok((_, br))) = (
+            ensure_digest_and_curves(store, l_id, actor),
+            ensure_digest_and_curves(store, r_id, actor),
+        ) {
+            compute_ref_normalized_inband_rms(&bl, &br, ref_band, manifest.effective_band_hz)
+        } else {
+            manifest.before_inband_rms_db
         }
-    }
-    let mean = if diffs.is_empty() {
-        0.0
     } else {
-        diffs.iter().sum::<f64>() / diffs.len() as f64
+        manifest.before_inband_rms_db
     };
-    let after_rms = if diffs.is_empty() {
-        0.0
-    } else {
-        (diffs.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / diffs.len() as f64).sqrt()
-    };
-    let improved = after_rms < manifest.before_inband_rms_db;
+
+    // Require genuine reduction (>= 0.05 dB) so unchanged curves report improved=false (D-2).
+    let improved = after_rms + 0.05 < before_rms;
     let summary = format!(
         "Verified pair FIR {fir_id} at {position} ({} vs {}): L/R in-band RMS {:.2} dB -> {:.2} dB (improved={improved}).",
-        ml.id, mr.id, manifest.before_inband_rms_db, after_rms
+        ml.id, mr.id, before_rms, after_rms
     );
     Ok(PairFirVerificationReport {
         fir_id: fir_id.to_string(),
         position,
-        before_rms_db: manifest.before_inband_rms_db,
+        before_rms_db: round2(before_rms),
         measured_after_rms_db: round2(after_rms),
         left_verified_measurement: ml.id.clone(),
         right_verified_measurement: mr.id.clone(),
         improved,
         summary,
     })
+}
+
+fn compute_ref_normalized_inband_rms(
+    cl: &CurvesTable,
+    cr: &CurvesTable,
+    ref_band: [f64; 2],
+    eff_band: [f64; 2],
+) -> f64 {
+    let mut ref_diffs = Vec::new();
+    for (a, b) in cl.rows.iter().zip(cr.rows.iter()) {
+        if a.valid && b.valid && a.freq_hz >= ref_band[0] && a.freq_hz <= ref_band[1] {
+            ref_diffs.push(a.spl_db - b.spl_db);
+        }
+    }
+    let ref_off = if ref_diffs.is_empty() {
+        0.0
+    } else {
+        ref_diffs.iter().sum::<f64>() / ref_diffs.len() as f64
+    };
+    let mut sq = 0.0_f64;
+    let mut cnt = 0usize;
+    for (a, b) in cl.rows.iter().zip(cr.rows.iter()) {
+        if a.valid && b.valid && a.freq_hz >= eff_band[0] && a.freq_hz <= eff_band[1] {
+            let d = (a.spl_db - b.spl_db) - ref_off;
+            sq += d * d;
+            cnt += 1;
+        }
+    }
+    if cnt == 0 {
+        0.0
+    } else {
+        (sq / cnt as f64).sqrt()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -737,21 +788,22 @@ fn synthesize_linear_phase_fir(
     Ok(ir)
 }
 
-/// Smooth cosine half-octave taper at `eff_lo` and quarter-octave taper at `eff_hi`.
+/// Smooth cosine taper strictly INSIDE `[eff_lo, eff_hi]` so zero correction is applied below
+/// `gate_valid_above_hz` (`eff_lo`) or above `eff_hi` (D-17).
 fn band_taper_window(f: f64, eff_lo: f64, eff_hi: f64) -> f64 {
-    let lo_start = eff_lo * 0.707;
-    let hi_end = (eff_hi * 1.15).min(21_000.0);
-    if f <= lo_start || f >= hi_end {
+    if f <= eff_lo || f >= eff_hi {
         return 0.0;
     }
-    let w_lo = if f < eff_lo {
-        let t = ((f / lo_start).ln() / (eff_lo / lo_start).ln()).clamp(0.0, 1.0);
+    let lo_full = (eff_lo * 1.414_213_56).min((eff_lo * eff_hi).sqrt());
+    let hi_full = (eff_hi * 0.87).max(lo_full);
+    let w_lo = if f < lo_full && lo_full > eff_lo {
+        let t = ((f / eff_lo).ln() / (lo_full / eff_lo).ln()).clamp(0.0, 1.0);
         0.5 * (1.0 - (PI * t).cos())
     } else {
         1.0
     };
-    let w_hi = if f > eff_hi {
-        let t = ((hi_end / f).ln() / (hi_end / eff_hi).ln()).clamp(0.0, 1.0);
+    let w_hi = if f > hi_full && eff_hi > hi_full {
+        let t = ((eff_hi / f).ln() / (eff_hi / hi_full).ln()).clamp(0.0, 1.0);
         0.5 * (1.0 - (PI * t).cos())
     } else {
         1.0
