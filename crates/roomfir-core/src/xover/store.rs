@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use crate::xover::ops::{StateDiff, apply_ops, diff_states};
 use crate::xover::provenance::{
     AttachmentRecord, AttachmentsIndex, JournalEvent, NoteEntry, now_utc_iso8601,
-    sanitize_basename, sha256_bytes, sha256_file, validate_ntfs_safe_name,
+    sanitize_basename, scan_bytes_for_hygiene_leaks, sha256_bytes, sha256_file,
+    validate_ntfs_safe_name,
 };
 use crate::xover::repo::{
     GitCommitOutcome, auto_commit_project, check_binary_lfs_policy, find_projects_repo_root,
@@ -1075,7 +1076,7 @@ impl XoProjectStore {
         })
     }
 
-    /// Attach a photo/receipt/document into content-addressed `attachments/<sha>.<ext>` (§3.3, §3.6).
+    /// Attach a photo/receipt/document into content-addressed `attachments/<sha>.<ext>` (§3.3, §3.6, F-2).
     pub fn add_attachment(
         &self,
         src_path: &Path,
@@ -1085,9 +1086,31 @@ impl XoProjectStore {
         measurement_id: Option<String>,
         actor: AuthorKind,
     ) -> Result<StoreMutation<AttachmentRecord>, String> {
+        const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
+        if let Some(reason) = forbidden_attachment_reason(src_path) {
+            return Err(format!(
+                "refusing to attach '{}': {reason} (F-2 public-repo safety guard)",
+                sanitize_basename(src_path)
+            ));
+        }
+
         let _lock = ProjectLock::acquire(&self.root)?;
         let meta = std::fs::metadata(src_path)
             .map_err(|e| format!("failed to stat '{}': {e}", src_path.display()))?;
+        if !meta.is_file() {
+            return Err(format!(
+                "refusing to attach '{}': path is not a regular file",
+                sanitize_basename(src_path)
+            ));
+        }
+        if meta.len() > MAX_ATTACHMENT_BYTES {
+            return Err(format!(
+                "refusing to attach '{}': file is {:.1} MB (exceeds 100 MB attachment cap)",
+                sanitize_basename(src_path),
+                meta.len() as f64 / (1024.0 * 1024.0)
+            ));
+        }
+
         let mut warnings = vec![
             "Reminder (§3.6): the projects repository may be public; verify attachments contain no private data.".to_string(),
         ];
@@ -1097,19 +1120,36 @@ impl XoProjectStore {
             warnings.push(w);
         }
 
-        let sha = sha256_file(src_path)?;
+        // Read once to avoid TOCTOU between hash, hygiene scan, and copy (B-28, F-2).
+        let bytes = std::fs::read(src_path)
+            .map_err(|e| format!("failed to read '{}': {e}", src_path.display()))?;
         let orig_name = sanitize_basename(src_path);
+        let leak_hits = scan_bytes_for_hygiene_leaks(&orig_name, &bytes);
+        if !leak_hits.is_empty() {
+            let first = &leak_hits[0];
+            return Err(format!(
+                "refusing to attach '{}': hygiene scan detected {} ({}) — public-repo safety guard (F-2)",
+                orig_name, first.rule, first.excerpt
+            ));
+        }
+
+        let sha = sha256_bytes(&bytes);
         let ext = src_path
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
-            .filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
             .unwrap_or_else(|| "bin".to_string());
         let rel_path = format!("attachments/{sha}.{ext}");
         let dst = self.root.join(&rel_path);
-        if !dst.exists() {
-            let bytes = std::fs::read(src_path)
-                .map_err(|e| format!("failed to read '{}': {e}", src_path.display()))?;
+        let need_write = if dst.exists() {
+            std::fs::metadata(&dst)
+                .map(|m| m.len() != bytes.len() as u64)
+                .unwrap_or(true)
+        } else {
+            true
+        };
+        if need_write {
             atomic_write_bytes(&dst, &bytes)?;
         }
 
@@ -1379,4 +1419,61 @@ fn apply_preserved_measured(
             }
         }
     }
+}
+
+/// Refuse attaching files from sensitive credential/config locations or known secret filenames (F-2).
+fn forbidden_attachment_reason(src_path: &Path) -> Option<&'static str> {
+    let resolved = std::fs::canonicalize(src_path).unwrap_or_else(|_| src_path.to_path_buf());
+    let norm = resolved.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+
+    for dir_pat in [
+        "/.ssh/",
+        "/.aws/",
+        "/.gnupg/",
+        "/.kube/",
+        "/.azure/",
+        "/.config/gh/",
+        "/.config/gcloud/",
+        "/appdata/roaming/gnupg/",
+        "/appdata/local/microsoft/credentials/",
+        "/appdata/roaming/microsoft/credentials/",
+        "/etc/shadow",
+        "/etc/passwd",
+    ] {
+        if norm.contains(dir_pat) {
+            return Some("source path lies inside a protected credential/system directory");
+        }
+    }
+
+    let fname = src_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(
+        fname.as_str(),
+        ".env"
+            | ".env.local"
+            | ".env.production"
+            | ".netrc"
+            | "_netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+            | "credentials"
+            | "known_hosts"
+            | "authorized_keys"
+    ) || fname.starts_with(".env.")
+        || fname.ends_with(".pem")
+        || fname.ends_with(".key")
+        || fname.ends_with(".p12")
+        || fname.ends_with(".pfx")
+    {
+        return Some("source filename matches a known secret/private-key file");
+    }
+
+    None
 }

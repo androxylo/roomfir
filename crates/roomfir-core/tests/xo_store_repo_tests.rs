@@ -467,13 +467,148 @@ fn guards_windows_ntfs_names_code_repo_root_resolution_and_hygiene_helpers() {
     assert!(!clean_dev.contains("12345678"), "clean_dev={clean_dev}");
     assert!(clean_dev.contains("UMIK-1"));
 
-    // Hygiene scanner ignores LR4@2200Hz but flags real emails & tokens
-    let ok_hits = scan_text_for_hygiene_leaks("state.yaml", "alignment_intent: LR4@2200Hz\n");
-    assert!(ok_hits.is_empty(), "LR4@2200Hz must not false-positive as email: {ok_hits:?}");
+    // Hygiene scanner ignores LR4@2200Hz and "Slovakia" (B-15), but flags real emails & tokens
+    let ok_hits = scan_text_for_hygiene_leaks(
+        "state.yaml",
+        "alignment_intent: LR4@2200Hz\ncountry: Slovakia\n",
+    );
+    assert!(ok_hits.is_empty(), "benign text must not false-positive: {ok_hits:?}");
     let bad_hits = scan_text_for_hygiene_leaks(
         "note.yaml",
-        "contact alice@example.com\ntoken: ghp_1234567890abcdef\n",
+        "contact alice@example.com\ntoken: ghp_1234567890abcdef\naws: AKIAIOSFODNN7EXAMPLE\n",
     );
     assert!(bad_hits.iter().any(|h| h.rule == "email_address"));
-    assert!(bad_hits.iter().any(|h| h.rule == "secret_token"));
+    assert!(bad_hits.iter().filter(|h| h.rule == "secret_token").count() >= 2);
+}
+
+#[test]
+fn r2_git_pipe_no_deadlock_fail_closed_history_scan_attach_and_marker_guards() {
+    if find_git_exe().is_none() {
+        return;
+    }
+
+    // 1. F-3: sync_projects_repo MUST refuse an arbitrary git repo without roomfir-projects.yaml
+    let non_roomfir = temp_test_dir("r2_non_roomfir");
+    run_git_with_timeout(&non_roomfir, &["init"], 10).unwrap();
+    let err = sync_projects_repo(&non_roomfir, true).unwrap_err();
+    assert!(
+        err.contains("roomfir-projects.yaml"),
+        "F-3: non-roomfir repo must be refused, got: {err}"
+    );
+    let _ = std::fs::remove_dir_all(&non_roomfir);
+
+    // 2. B-9: init_projects_repo commits root scaffolding when git user identity is present
+    let repo = temp_test_dir("r2_hardening");
+    run_git_with_timeout(&repo, &["init"], 10).unwrap();
+    run_git_with_timeout(&repo, &["config", "user.name", "Test Bot"], 10).unwrap();
+    run_git_with_timeout(&repo, &["config", "user.email", "test@local.invalid"], 10).unwrap();
+    let cfg = XoRepoConfig {
+        git: RepoGitConfig {
+            auto_commit: true,
+            auto_push: false,
+            lfs: LfsPolicy::Off,
+        },
+        ..Default::default()
+    };
+    init_projects_repo(&repo, Some(cfg)).unwrap();
+    let (ok_ls, ls_out, _) = run_git_with_timeout(&repo, &["ls-files"], 10).unwrap();
+    assert!(ok_ls);
+    assert!(ls_out.contains(".gitattributes"), "B-9: .gitattributes must be committed: {ls_out}");
+    assert!(ls_out.contains(".gitignore"), "B-9: .gitignore must be committed: {ls_out}");
+    assert!(
+        ls_out.contains("roomfir-projects.yaml"),
+        "B-9: roomfir-projects.yaml must be committed: {ls_out}"
+    );
+
+    let store = XoProjectStore::init(&repo, "r2-proj", sample_project(), None, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+
+    // 3. F-2: xo_attach refuses secret filenames AND binary/renamed files containing private keys
+    let fake_key = repo.join("totally_a_photo.jpg");
+    let mut blob = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+    blob.extend_from_slice(b"-----BEGIN OPENSSH PRIVATE KEY-----\nabcdef\n");
+    std::fs::write(&fake_key, &blob).unwrap();
+    let att_err = store
+        .add_attachment(&fake_key, "disguised key".into(), None, None, None, AuthorKind::Mcp)
+        .unwrap_err();
+    assert!(
+        att_err.contains("hygiene scan detected secret_token"),
+        "F-2: disguised secret attachment must be rejected, got: {att_err}"
+    );
+    let _ = std::fs::remove_file(&fake_key);
+
+    let env_file = repo.join(".env");
+    std::fs::write(&env_file, b"PUBLIC_OK=1\n").unwrap();
+    let env_err = store
+        .add_attachment(&env_file, "env".into(), None, None, None, AuthorKind::Mcp)
+        .unwrap_err();
+    assert!(
+        env_err.contains("secret/private-key"),
+        "F-2: .env attachment must be rejected, got: {env_err}"
+    );
+    let _ = std::fs::remove_file(&env_file);
+
+    // 4. B-1 / F-1 / B-15: >120 KB git log + leaked token deleted in a later commit MUST NOT
+    //    deadlock and MUST still be caught in the pushed commit range!
+    let pad_file = repo.join("r2-proj.xoproj").join("history_pad.txt");
+    let big_line = "x".repeat(200);
+    let mut big_msg = String::with_capacity(130_000);
+    big_msg.push_str("bulk commit padding\n\n");
+    for _ in 0..650 {
+        big_msg.push_str(&big_line);
+        big_msg.push('\n');
+    }
+    // Commit 1: introduces a leaked token in a file AND >120 KB commit message (via -F to avoid Windows 32 KB argv limit)
+    let msg_file = repo.join(".tmp_commit_msg.txt");
+    std::fs::write(&msg_file, &big_msg).unwrap();
+    std::fs::write(&pad_file, "api_key: ghp_supersecrettoken123456\n").unwrap();
+    run_git_with_timeout(&repo, &["add", "--", "r2-proj.xoproj/history_pad.txt"], 10).unwrap();
+    run_git_with_timeout(
+        &repo,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-F",
+            msg_file.to_str().unwrap(),
+        ],
+        10,
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(&msg_file);
+    // Commit 2: removes the leaked file from HEAD working tree, leaving it ONLY in git history!
+    std::fs::write(&pad_file, "clean now\n").unwrap();
+    run_git_with_timeout(&repo, &["add", "--", "r2-proj.xoproj/history_pad.txt"], 10).unwrap();
+    run_git_with_timeout(
+        &repo,
+        &["-c", "commit.gpgsign=false", "commit", "-m", "remove token from head"],
+        10,
+    )
+    .unwrap();
+
+    let t0 = std::time::Instant::now();
+    let scan = sync_projects_repo(&repo, true).unwrap();
+    assert!(
+        t0.elapsed().as_secs() < 10,
+        "B-1/F-1: large git log hygiene scan took too long ({:?})",
+        t0.elapsed()
+    );
+    assert!(
+        scan.hygiene_findings
+            .iter()
+            .any(|f| f.rule == "secret_token" && f.location.starts_with("git-commit-patch")),
+        "B-1/B-15: leaked token in earlier commit patch must be caught even after HEAD removes it: {:?}",
+        scan.hygiene_findings
+    );
+
+    // 5. F-3: MERGE_HEAD in progress must refuse sync
+    std::fs::write(repo.join(".git/MERGE_HEAD"), b"0000000000000000000000000000000000000000\n").unwrap();
+    let merge_err = sync_projects_repo(&repo, true).unwrap_err();
+    assert!(
+        merge_err.contains("MERGE_HEAD"),
+        "F-3: active merge must refuse sync, got: {merge_err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&repo);
 }

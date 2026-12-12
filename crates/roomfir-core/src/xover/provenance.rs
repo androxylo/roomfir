@@ -199,7 +199,7 @@ pub struct HygieneFinding {
 }
 
 /// Scan text content (e.g. a git diff or YAML file) for accidental personal/machine/secret leaks
-/// before pushing a potentially public projects repository (§3.6).
+/// before pushing a potentially public projects repository (§3.6, B-15).
 pub fn scan_text_for_hygiene_leaks(location: &str, text: &str) -> Vec<HygieneFinding> {
     let mut hits = Vec::new();
     for (line_idx, line) in text.lines().enumerate() {
@@ -207,47 +207,23 @@ pub fn scan_text_for_hygiene_leaks(location: &str, text: &str) -> Vec<HygieneFin
         let trimmed = line.trim();
         let lower = trimmed.to_ascii_lowercase();
 
-        // 1. Absolute user/home paths
-        for pat in [
-            "c:\\users\\",
-            "c:/users/",
-            "d:\\users\\",
-            "d:/users/",
-            "\\\\?\\",
-            "/users/",
-            "/home/",
-        ] {
-            if lower.contains(pat) {
-                hits.push(HygieneFinding {
-                    rule: "absolute_user_path".to_string(),
-                    location: loc.clone(),
-                    excerpt: truncate_excerpt(trimmed),
-                });
-                break;
-            }
+        // 1. Absolute user/home paths (Windows drive paths, UNC extended paths, Unix /Users/, /home/)
+        if contains_absolute_user_path(&lower) {
+            hits.push(HygieneFinding {
+                rule: "absolute_user_path".to_string(),
+                location: loc.clone(),
+                excerpt: truncate_excerpt(trimmed),
+            });
         }
 
-        // 2. High-confidence token/secret prefixes
-        for tok in [
-            "ghp_",
-            "github_pat_",
-            "sk-or-v1-",
-            "sk-proj-",
-            "sk-ant-",
-            "akia",
-            "aiza",
-            "-----begin private key-----",
-            "-----begin rsa private key-----",
-            "-----begin openssh private key-----",
-        ] {
-            if lower.contains(tok) {
-                hits.push(HygieneFinding {
-                    rule: "secret_token".to_string(),
-                    location: loc.clone(),
-                    excerpt: truncate_excerpt(trimmed),
-                });
-                break;
-            }
+        // 2. High-confidence token/secret prefixes (case-sensitive where needed to avoid false
+        //    positives such as "Slovakia" matching "akia", B-15)
+        if contains_secret_token(trimmed, &lower) {
+            hits.push(HygieneFinding {
+                rule: "secret_token".to_string(),
+                location: loc.clone(),
+                excerpt: truncate_excerpt(trimmed),
+            });
         }
 
         // 3. E-mail addresses (skip known benign placeholders/schemas like `LR4@2200Hz` or URLs)
@@ -260,6 +236,175 @@ pub fn scan_text_for_hygiene_leaks(location: &str, text: &str) -> Vec<HygieneFin
         }
     }
     hits
+}
+
+/// Scan raw bytes (including binary or renamed files) for hygiene leaks (F-2, B-15).
+///
+/// - If the bytes look like UTF-8/ASCII text, runs the full `scan_text_for_hygiene_leaks`.
+/// - Even for binary blobs, scans ASCII substrings for high-confidence secret signatures
+///   (PEM private keys, GitHub/OpenAI/Anthropic/AWS/Google tokens) so renamed secrets are caught.
+pub fn scan_bytes_for_hygiene_leaks(location: &str, bytes: &[u8]) -> Vec<HygieneFinding> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    // Cap per-blob text/signature scan window to avoid blowing up RAM on multi-megabyte WAVs,
+    // while still checking both the head (2 MiB) and tail (512 KiB).
+    let head = &bytes[..bytes.len().min(2 * 1024 * 1024)];
+    if is_likely_text(head) {
+        let text = String::from_utf8_lossy(head);
+        let mut hits = scan_text_for_hygiene_leaks(location, &text);
+        if bytes.len() > 2 * 1024 * 1024 {
+            let tail_start = bytes.len().saturating_sub(512 * 1024);
+            let tail_text = String::from_utf8_lossy(&bytes[tail_start..]);
+            hits.extend(scan_text_for_hygiene_leaks(
+                &format!("{location}[tail]"),
+                &tail_text,
+            ));
+        }
+        return hits;
+    }
+
+    // Binary blob: scan for high-confidence ASCII secret markers without false-positiving on PCM.
+    let mut hits = Vec::new();
+    scan_binary_slice_for_secrets(location, head, &mut hits);
+    if bytes.len() > 2 * 1024 * 1024 {
+        let tail_start = bytes.len().saturating_sub(512 * 1024);
+        scan_binary_slice_for_secrets(&format!("{location}[tail]"), &bytes[tail_start..], &mut hits);
+    }
+    hits
+}
+
+fn is_likely_text(sample: &[u8]) -> bool {
+    let probe = &sample[..sample.len().min(8192)];
+    if probe.contains(&0) {
+        return false;
+    }
+    if std::str::from_utf8(probe).is_ok() {
+        let non_ctrl = probe
+            .iter()
+            .filter(|&&b| b >= 0x20 || matches!(b, b'\n' | b'\r' | b'\t'))
+            .count();
+        return non_ctrl * 100 >= probe.len() * 85;
+    }
+    false
+}
+
+fn scan_binary_slice_for_secrets(location: &str, slice: &[u8], hits: &mut Vec<HygieneFinding>) {
+    const BIN_MARKERS: &[&[u8]] = &[
+        b"-----BEGIN PRIVATE KEY-----",
+        b"-----BEGIN RSA PRIVATE KEY-----",
+        b"-----BEGIN OPENSSH PRIVATE KEY-----",
+        b"-----BEGIN EC PRIVATE KEY-----",
+        b"-----BEGIN DSA PRIVATE KEY-----",
+        b"-----BEGIN ENCRYPTED PRIVATE KEY-----",
+        b"-----BEGIN PGP PRIVATE KEY BLOCK-----",
+        b"ghp_",
+        b"github_pat_",
+        b"sk-or-v1-",
+        b"sk-proj-",
+        b"sk-ant-",
+    ];
+    for &marker in BIN_MARKERS {
+        if slice.windows(marker.len()).any(|w| w == marker) {
+            hits.push(HygieneFinding {
+                rule: "secret_token".to_string(),
+                location: location.to_string(),
+                excerpt: format!(
+                    "binary blob contains secret signature '{}'",
+                    String::from_utf8_lossy(marker)
+                ),
+            });
+            return;
+        }
+    }
+    // Check AWS AKIA[A-Z0-9]{16} in binary bytes
+    if let Some(pos) = slice.windows(20).position(|w| {
+        &w[..4] == b"AKIA" && w[4..20].iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    }) {
+        hits.push(HygieneFinding {
+            rule: "secret_token".to_string(),
+            location: location.to_string(),
+            excerpt: format!(
+                "binary blob contains AWS key prefix '{}...'",
+                String::from_utf8_lossy(&slice[pos..pos + 8])
+            ),
+        });
+    }
+}
+
+fn contains_absolute_user_path(lower: &str) -> bool {
+    for pat in [
+        "\\\\?\\",
+        "/users/",
+        "/home/",
+        "file:///c:/",
+        "file:///users/",
+        "file:///home/",
+    ] {
+        if lower.contains(pat) {
+            return true;
+        }
+    }
+    // Match any Windows drive path targeting user/profile folders (e.g. c:\users\, e:/users/, c:\documents and settings\)
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len().saturating_sub(3) {
+        if bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && matches!(bytes[i + 2], b'\\' | b'/')
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            let rest = &lower[i + 3..];
+            if rest.starts_with("users\\")
+                || rest.starts_with("users/")
+                || rest.starts_with("documents and settings\\")
+                || rest.starts_with("documents and settings/")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn contains_secret_token(raw: &str, lower: &str) -> bool {
+    for tok in [
+        "ghp_",
+        "github_pat_",
+        "sk-or-v1-",
+        "sk-proj-",
+        "sk-ant-",
+        "-----begin private key-----",
+        "-----begin rsa private key-----",
+        "-----begin openssh private key-----",
+        "-----begin ec private key-----",
+        "-----begin dsa private key-----",
+        "-----begin encrypted private key-----",
+        "-----begin pgp private key block-----",
+    ] {
+        if lower.contains(tok) {
+            return true;
+        }
+    }
+    // Case-sensitive AWS Access Key ID: `AKIA` + 16 uppercase alphanumeric chars (avoids "Slovakia")
+    let raw_bytes = raw.as_bytes();
+    if raw_bytes.windows(20).any(|w| {
+        &w[..4] == b"AKIA"
+            && w[4..20]
+                .iter()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    }) {
+        return true;
+    }
+    // Case-sensitive Google API key: `AIza` + 20+ base64url chars
+    if raw_bytes.windows(24).any(|w| {
+        &w[..4] == b"AIza"
+            && w[4..24]
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    }) {
+        return true;
+    }
+    false
 }
 
 fn looks_like_email(line: &str) -> bool {
