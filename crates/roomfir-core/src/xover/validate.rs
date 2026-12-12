@@ -12,10 +12,10 @@ use serde::{Deserialize, Serialize};
 use crate::xover::ops::check_ops_consistency;
 use crate::xover::schema::{
     BlockKind, BlockSpec, ImpedanceExpr, NetlistSpec, NetworkItem, PartSpec, ResistorRole,
-    StateKind, TargetGoalKind, WaySpec, XoProject, XoState,
+    StateKind, TargetGoalKind, WayRole, WaySpec, XoProject, XoState,
 };
 use crate::xover::units::{QuantityKind, UnitError, UnitField};
-use crate::xover::{XO_PROJECT_SCHEMA, XO_STATE_SCHEMA};
+use crate::xover::{XO_PROJECT_SCHEMA, XO_STATE_SCHEMA, is_tweeter_name, is_tweeter_way};
 
 /// Severity of a validation finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +208,35 @@ pub fn validate_project(project: &XoProject) -> ValidationReport {
                     format!("crossover references unknown way '{w}'"),
                 );
             }
+        }
+        if let (Some(i_lo), Some(i_hi)) = (
+            project.speaker.ways.iter().position(|w| w == &xo.between[0]),
+            project.speaker.ways.iter().position(|w| w == &xo.between[1]),
+        ) && i_lo > i_hi
+        {
+            r.warn(
+                "way_order_inverted",
+                format!("{p}.between"),
+                format!(
+                    "crossover '{}' lists '{}' (index {i_lo}) below '{}' (index {i_hi}); order speaker.ways low->high or set drivers.<way>.role explicitly",
+                    xo.id, xo.between[0], xo.between[1]
+                ),
+            );
+        }
+        if project
+            .drivers
+            .get(&xo.between[0])
+            .and_then(|d| d.role)
+            == Some(WayRole::Tweeter)
+        {
+            r.error(
+                "invalid_way_role_order",
+                format!("{p}.between[0]"),
+                format!(
+                    "crossover '{}' has tweeter way '{}' on the low-frequency side",
+                    xo.id, xo.between[0]
+                ),
+            );
         }
         if !xo.target_hz.is_finite() || xo.target_hz <= 0.0 {
             r.error(
@@ -523,6 +552,7 @@ pub fn validate_state_with_history(
         validate_way(
             way_id,
             way,
+            project,
             driver_re_ohm,
             &mut missing_lcr_parts,
             &mut r,
@@ -551,12 +581,20 @@ pub fn validate_state_with_history(
 fn validate_way(
     way_id: &str,
     way: &WaySpec,
+    project: Option<&XoProject>,
     driver_re_ohm: Option<f64>,
     missing_lcr_parts: &mut Vec<String>,
     r: &mut ValidationReport,
 ) {
-    let is_tweeter = way_id.to_ascii_lowercase().contains("tweet");
-    let is_woofer = way_id.to_ascii_lowercase().contains("woof");
+    let lower = way_id.to_ascii_lowercase();
+    let is_tweeter = project
+        .map(|p| is_tweeter_way(p, way_id))
+        .unwrap_or_else(|| is_tweeter_name(&lower));
+    let is_woofer = project
+        .and_then(|p| p.drivers.get(way_id))
+        .and_then(|d| d.role)
+        .map(|role| role == WayRole::Woofer)
+        .unwrap_or_else(|| lower.contains("woof"));
     let mut seen_ids = BTreeSet::new();
 
     for (idx, item) in way.network.iter().enumerate() {

@@ -50,6 +50,7 @@ fn project_2way(alignment: &str, depth_woofer_mm: f64, depth_tweeter_mm: f64) ->
         "woofer".into(),
         DriverSpec {
             model: "W".into(),
+            role: None,
             library: None,
             nominal_impedance_ohm: Some(8.0),
             datasheet: None,
@@ -62,6 +63,7 @@ fn project_2way(alignment: &str, depth_woofer_mm: f64, depth_tweeter_mm: f64) ->
         "tweeter".into(),
         DriverSpec {
             model: "T".into(),
+            role: None,
             library: None,
             nominal_impedance_ohm: Some(6.0),
             datasheet: None,
@@ -408,6 +410,7 @@ fn quadrature_bw3_handled_without_false_shallow_null_and_3way_pairwise_works() {
         "mid".into(),
         DriverSpec {
             model: "M".into(),
+            role: None,
             library: None,
             nominal_impedance_ohm: Some(8.0),
             datasheet: None,

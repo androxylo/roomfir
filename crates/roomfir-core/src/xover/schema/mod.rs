@@ -40,7 +40,7 @@ pub use project::{
     BandPlanSpec, BandSpec, CabinetSpec, CabinetType, CrossoverPoint, DistortionLimits,
     DriverDatasheet, DriverSpec, DriverUnit, MeasurementDefaults, MicPosition, PairMatchConfig,
     Point2Mm, PositionRepeatability, ProjectGoals, SpeakerSpec, TargetGoal, TargetGoalKind,
-    TimingBasis, VerdictPriority, XoProject,
+    TimingBasis, VerdictPriority, WayRole, XoProject,
 };
 pub use state::{
     AuthorKind, BlockKind, BlockSpec, BypassMode, ChangeOp, ExpectedDirection, ExpectedOutcome,

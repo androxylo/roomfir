@@ -414,15 +414,35 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
     let ptext = prompt_resp["result"]["messages"][0]["content"]["text"].as_str().unwrap();
     assert!(ptext.contains("Test 2-Way Monitor") && ptext.contains("xo_iteration_verdict"));
 
-    // 11. Error shapes (`isError: true`) for invalid inputs
+    // 11. Error shapes (`isError: true`) for invalid inputs (including R1 F-4 & F-9 guards)
     for (tool, bad_args) in [
         ("xo_measurement_curves", json!({ "project": "test-2way", "measurement": m_sum1, "points": 999 })),
         ("xo_state_get", json!({ "project": "test-2way", "state": "S9999" })),
         ("xo_project_status", json!({ "project": "does-not-exist" })),
+        ("xo_measurement_capture", json!({
+            "project": "test-2way", "side": "left", "kind": "driver_naked",
+            "active_ways": ["woofer"], "max_level_dbfs": 0.0, "plan_only": true
+        })),
+        ("xo_measurement_capture", json!({
+            "project": "test-2way", "side": "left", "kind": "driver_naked",
+            "active_ways": ["woofer", "tweeter"], "plan_only": true
+        })),
+        ("xo_measurement_capture", json!({
+            "project": "test-2way", "side": "left", "kind": "driver_naked",
+            "active_ways": ["woofer"], "position": "NO_SUCH_POS", "plan_only": true
+        })),
     ] {
         let err_resp = client.rpc("tools/call", json!({ "name": tool, "arguments": bad_args }));
         assert_eq!(err_resp["result"]["isError"], true, "expected isError=true for {tool}");
     }
+
+    // Valid plan_only tweeter naked capture reports D11 800 Hz clamp preview
+    let plan_tw = client.call_tool("xo_measurement_capture", json!({
+        "project": "test-2way", "side": "left", "kind": "driver_naked",
+        "active_ways": ["tweeter"], "start_hz": 20.0, "plan_only": true
+    }));
+    assert_eq!(plan_tw["effective_start_hz"], 800.0);
+    assert_eq!(plan_tw["tweeter_floor_clamped"], true);
 
     drop(client);
     let status = child.wait().unwrap();

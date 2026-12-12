@@ -12,6 +12,7 @@ use crate::xover::digest::{DigestStaleness, digest_staleness};
 use crate::xover::ingest::list_measurements;
 use crate::xover::problems::load_problems_ledger;
 use crate::xover::repo::RootSource;
+use crate::xover::is_tweeter_way;
 use crate::xover::schema::{
     ChangeOp, MeasurementKind, Polarity, ProblemKind, ProblemSeverity, ProblemSide, ProblemStatus,
     Side, XoComparison, XoProject, XoState,
@@ -636,10 +637,4 @@ fn affected_ways(state: &XoState, project: &XoProject) -> BTreeSet<String> {
         }
     }
     ways
-}
-
-fn is_tweeter_way(project: &XoProject, way: &str) -> bool {
-    let is_top = project.speaker.ways.len() >= 2
-        && project.speaker.ways.last().map(String::as_str) == Some(way);
-    is_top || way.to_ascii_lowercase().contains("tweet")
 }

@@ -13,8 +13,9 @@ use roomfir_core::xover::bands::derive_band_plan;
 use roomfir_core::xover::blocks::expand_state;
 use roomfir_core::xover::capture::{
     DEFAULT_XO_CAPTURE_DURATION_S, DEFAULT_XO_CAPTURE_END_HZ, DEFAULT_XO_CAPTURE_LEVEL_DBFS,
-    DEFAULT_XO_CAPTURE_START_HZ, DEFAULT_XO_PLAYBACK_GAIN_DB, XoCaptureRequest,
-    build_capture_wiring_prompt, capture_xo_measurement_live,
+    DEFAULT_XO_CAPTURE_START_HZ, DEFAULT_XO_PLAYBACK_GAIN_DB, HARD_MAX_XO_LEVEL_DBFS,
+    XoCaptureRequest, build_capture_wiring_prompt, capture_xo_measurement_live,
+    validate_capture_request,
 };
 use roomfir_core::xover::compare::{compare_measurements, evaluate_iteration_verdict};
 use roomfir_core::xover::crossover::evaluate_crossover;
@@ -451,6 +452,7 @@ fn call_xo_project_init(args: &Value, default_xo_root: Option<&Path>) -> Result<
                 w.clone(),
                 DriverSpec {
                     model: format!("{w} driver"),
+                    role: None,
                     library: None,
                     nominal_impedance_ohm: Some(8.0),
                     datasheet: None,
@@ -1032,6 +1034,15 @@ fn call_xo_measurement_capture(
         _ => None,
     };
 
+    if args
+        .get("max_level_dbfs")
+        .is_some_and(|v| !v.is_null())
+    {
+        return Err(format!(
+            "'max_level_dbfs' is server-enforced at {HARD_MAX_XO_LEVEL_DBFS:.1} dBFS and cannot be overridden"
+        ));
+    }
+
     let req = XoCaptureRequest {
         side,
         state: state.clone(),
@@ -1052,7 +1063,7 @@ fn call_xo_measurement_capture(
         end_hz: opt_f64(args, "end_hz")?.unwrap_or(DEFAULT_XO_CAPTURE_END_HZ),
         duration_s: opt_f64(args, "duration_s")?.unwrap_or(DEFAULT_XO_CAPTURE_DURATION_S),
         level_dbfs: opt_f64(args, "level_dbfs")?.unwrap_or(DEFAULT_XO_CAPTURE_LEVEL_DBFS),
-        max_level_dbfs: opt_f64(args, "max_level_dbfs")?.unwrap_or(-6.0),
+        max_level_dbfs: HARD_MAX_XO_LEVEL_DBFS,
         playback_gain_db: opt_f64(args, "playback_gain_db")?.unwrap_or(DEFAULT_XO_PLAYBACK_GAIN_DB),
         acoustic_timing_ref: opt_bool(args, "acoustic_timing_ref")?.unwrap_or(false),
         excitation_channel: None,
@@ -1061,12 +1072,19 @@ fn call_xo_measurement_capture(
     };
 
     if opt_bool(args, "plan_only")?.unwrap_or(false) {
-        let st_obj = state.as_deref().and_then(|sid| store.load_state(sid).ok());
-        let (prompt, safety) = build_capture_wiring_prompt(&proj, st_obj.as_ref(), &req);
+        let st_obj = match state.as_deref() {
+            Some(sid) => Some(store.load_state(sid)?),
+            None => None,
+        };
+        let check = validate_capture_request(&proj, st_obj.as_ref(), &req)?;
+        let (prompt, prompt_safety) = build_capture_wiring_prompt(&proj, st_obj.as_ref(), &req);
+        let safety = check.safety_note.or(prompt_safety);
         return Ok(json!({
             "summary": format!("Bench wiring prompt ready (no audio played): {prompt}"),
             "wiring_prompt": prompt,
             "safety_note": safety,
+            "effective_start_hz": check.effective_start_hz,
+            "tweeter_floor_clamped": check.tweeter_floor_clamped,
             "confirm_playback_required": true,
         }));
     }

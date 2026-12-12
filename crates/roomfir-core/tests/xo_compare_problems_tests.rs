@@ -51,6 +51,7 @@ fn make_x7_store(root: &std::path::Path) -> XoProjectStore {
             w.to_string(),
             DriverSpec {
                 model: format!("Sample {w}"),
+                role: None,
                 library: None,
                 nominal_impedance_ohm: Some(8.0),
                 datasheet: None,

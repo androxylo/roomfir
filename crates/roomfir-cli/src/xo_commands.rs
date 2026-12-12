@@ -13,8 +13,9 @@ use roomfir_core::xover::XO_PROJECT_SCHEMA;
 use roomfir_core::xover::bands::derive_band_plan;
 use roomfir_core::xover::capture::{
     DEFAULT_XO_CAPTURE_DURATION_S, DEFAULT_XO_CAPTURE_END_HZ, DEFAULT_XO_CAPTURE_LEVEL_DBFS,
-    DEFAULT_XO_CAPTURE_START_HZ, DEFAULT_XO_PLAYBACK_GAIN_DB, XoCaptureRequest,
-    build_capture_wiring_prompt, capture_xo_measurement_live,
+    DEFAULT_XO_CAPTURE_START_HZ, DEFAULT_XO_PLAYBACK_GAIN_DB, HARD_MAX_XO_LEVEL_DBFS,
+    XoCaptureRequest, build_capture_wiring_prompt, capture_xo_measurement_live,
+    validate_capture_request,
 };
 use roomfir_core::xover::compare::{compare_measurements, evaluate_iteration_verdict};
 use roomfir_core::xover::crossover::evaluate_crossover;
@@ -762,6 +763,7 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                     w.clone(),
                     DriverSpec {
                         model: format!("{w} driver"),
+                        role: None,
                         library: None,
                         nominal_impedance_ohm: Some(8.0),
                         datasheet: None,
@@ -1084,7 +1086,7 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 end_hz,
                 duration_s,
                 level_dbfs,
-                max_level_dbfs: -6.0,
+                max_level_dbfs: HARD_MAX_XO_LEVEL_DBFS,
                 playback_gain_db: DEFAULT_XO_PLAYBACK_GAIN_DB,
                 acoustic_timing_ref,
                 excitation_channel: None,
@@ -1092,16 +1094,21 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 mic_angle_deg: mic_angle,
             };
             if plan_only {
-                let st_obj = resolved_state
-                    .as_deref()
-                    .and_then(|sid| store.load_state(sid).ok());
-                let (prompt, safety) = build_capture_wiring_prompt(&proj, st_obj.as_ref(), &req);
+                let st_obj = match resolved_state.as_deref() {
+                    Some(sid) => Some(store.load_state(sid)?),
+                    None => None,
+                };
+                let check = validate_capture_request(&proj, st_obj.as_ref(), &req)?;
+                let (prompt, prompt_safety) = build_capture_wiring_prompt(&proj, st_obj.as_ref(), &req);
+                let safety = check.safety_note.or(prompt_safety);
                 if json {
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&serde_json::json!({
                             "wiring_prompt": prompt,
                             "safety_note": safety,
+                            "effective_start_hz": check.effective_start_hz,
+                            "tweeter_floor_clamped": check.tweeter_floor_clamped,
                             "confirm_playback_required": true
                         }))
                         .map_err(|e| format!("JSON serialize failed: {e}"))?

@@ -21,14 +21,14 @@ use realfft::num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::LogFreqGrid;
-use crate::xover::TWEETER_MIN_SWEEP_HZ;
+use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way};
 use crate::xover::blocks::{ExpandedWay, expand_way};
 use crate::xover::digest::{compute_and_store_digest, load_curves};
 use crate::xover::ingest::list_measurements;
 use crate::xover::provenance::{JournalEvent, ROOMFIR_GIT_SHA, now_utc_iso8601};
 use crate::xover::repo::auto_commit_project;
 use crate::xover::schema::{
-    AuthorKind, CurvesTable, DriverSpec, MeasurementKind, Side, XoProject,
+    AuthorKind, CurvesTable, DriverSpec, MeasurementKind, Side,
 };
 use crate::xover::simulate::eval_expanded_way_at_freq;
 use crate::xover::store::{ProjectLock, StoreMutation, XoProjectStore, atomic_write_str};
@@ -972,15 +972,6 @@ fn ensure_curves(store: &XoProjectStore, meas_id: &str) -> Result<CurvesTable, S
             load_curves(store, meas_id)
         }
     }
-}
-
-fn is_tweeter_way(project: &XoProject, way: &str) -> bool {
-    let lower = way.to_ascii_lowercase();
-    if lower.contains("tweet") || lower.contains("hf") || lower.contains("ribbon") {
-        return true;
-    }
-    project.speaker.ways.len() >= 2
-        && project.speaker.ways.last().map(String::as_str) == Some(way)
 }
 
 fn round1(v: f64) -> f64 {

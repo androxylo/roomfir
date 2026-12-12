@@ -67,9 +67,21 @@ pub struct CabinetSpec {
     pub baffle_h_mm: Option<f64>,
 }
 
+/// Explicit acoustic role of a speaker way used for D11 tweeter protection and band planning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WayRole {
+    Woofer,
+    Midrange,
+    Tweeter,
+    Fullrange,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DriverSpec {
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<WayRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

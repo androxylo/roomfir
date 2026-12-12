@@ -272,6 +272,7 @@ fn make_x10_project(tag: &str, woofer_true: &DriverModel) -> (PathBuf, XoProject
         "woofer".into(),
         DriverSpec {
             model: "Synth 6.5in Woofer".into(),
+            role: None,
             library: None,
             nominal_impedance_ohm: Some(8.0),
             datasheet: Some(DriverDatasheet {
@@ -292,6 +293,7 @@ fn make_x10_project(tag: &str, woofer_true: &DriverModel) -> (PathBuf, XoProject
         "tweeter".into(),
         DriverSpec {
             model: "Synth 1in Dome".into(),
+            role: None,
             library: None,
             nominal_impedance_ohm: Some(8.0),
             datasheet: Some(DriverDatasheet {

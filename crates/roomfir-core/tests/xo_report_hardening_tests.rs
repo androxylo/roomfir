@@ -241,6 +241,7 @@ fn x11_performance_100_measurements_status_under_200ms_and_full_refresh_under_30
             w.into(),
             DriverSpec {
                 model: format!("{w} perf"),
+                role: None,
                 library: None,
                 nominal_impedance_ohm: Some(8.0),
                 datasheet: None,

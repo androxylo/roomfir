@@ -25,10 +25,11 @@ use crate::io::cal::MicCalibration;
 use crate::measure::deconv::deconvolve_sweep;
 use crate::measure::session::{AcousticTransceiver, ExcitationChannel, WasapiHardwareTransceiver};
 use crate::measure::sweep::{SweepConfig, generate_exponential_sweep};
-use crate::xover::TWEETER_MIN_SWEEP_HZ;
+use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way};
 use crate::xover::bands::derive_band_plan;
+use crate::xover::blocks::expand_way;
 use crate::xover::digest::compute_and_store_digest;
-use crate::xover::ingest::{ImportMappingItem, is_tweeter_only_measurement};
+use crate::xover::impedance_fit::DriverImpedanceModel;
 use crate::xover::problems::reconcile_problems_for_digest;
 use crate::xover::provenance::{JournalEvent, now_utc_iso8601, sanitize_device_name};
 use crate::xover::repo::auto_commit_project;
@@ -38,6 +39,7 @@ use crate::xover::schema::{
     TimingMeta, XO_CAPTURE_SCHEMA, XO_MEASUREMENT_SCHEMA, XoCaptureMeta, XoMeasurementMeta,
     XoProject, XoState,
 };
+use crate::xover::simulate::eval_expanded_way_at_freq;
 use crate::xover::store::{ProjectLock, StoreMutation, XoProjectStore, atomic_write_str};
 
 /// Default crossover capture sweep parameters.
@@ -46,6 +48,11 @@ pub const DEFAULT_XO_CAPTURE_END_HZ: f64 = 20_000.0;
 pub const DEFAULT_XO_CAPTURE_DURATION_S: f64 = 2.0;
 pub const DEFAULT_XO_CAPTURE_LEVEL_DBFS: f64 = -12.0;
 pub const DEFAULT_XO_MAX_LEVEL_DBFS: f64 = -6.0;
+/// Hard non-overridable ceiling on sweep level in dBFS (E-7 / F-4).
+pub const HARD_MAX_XO_LEVEL_DBFS: f64 = -6.0;
+/// Minimum required high-pass attenuation at 200–400 Hz (vs tweeter passband) before allowing
+/// a multi-way sweep below `TWEETER_MIN_SWEEP_HZ` (E-2).
+pub const TWEETER_HP_MIN_ATTEN_DB: f64 = 12.0;
 pub const DEFAULT_XO_PLAYBACK_GAIN_DB: f64 = -3.0;
 
 /// Parameters for one live or simulated crossover capture (`xo_measurement_capture`).
@@ -135,16 +142,25 @@ pub struct XoCaptureResult {
     pub wiring_prompt: String,
 }
 
+/// Outcome of [`validate_capture_request`] (D11 safety guard + effective sweep start).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct XoCaptureSafetyCheck {
+    pub tweeter_floor_required: bool,
+    pub effective_start_hz: f64,
+    pub tweeter_floor_clamped: bool,
+    pub safety_note: Option<String>,
+}
+
 /// Build the explicit human wiring prompt and safety notice for a capture request.
 pub fn build_capture_wiring_prompt(
     project: &XoProject,
     state: Option<&XoState>,
     req: &XoCaptureRequest,
 ) -> (String, Option<String>) {
-    let is_tw = is_request_tweeter_only(req, project);
+    let is_tw = is_request_tweeter_clamped(req, project);
     let safety = if is_tw {
         Some(format!(
-            "D11 HARD FLOOR: tweeter-only sweep automatically starts at >= {TWEETER_MIN_SWEEP_HZ:.0} Hz (no override)."
+            "D11 HARD FLOOR: tweeter sweep automatically starts at >= {TWEETER_MIN_SWEEP_HZ:.0} Hz (no override)."
         ))
     } else {
         None
@@ -205,7 +221,9 @@ pub fn build_capture_wiring_prompt(
     (prompt, safety)
 }
 
-/// Live Windows WASAPI Exclusive + UMIK capture entrypoint. Enforces `confirm_playback == true`.
+/// Live Windows WASAPI Exclusive + UMIK capture entrypoint.
+/// Validates the request and D11 safety guards BEFORE checking `confirm_playback` and BEFORE
+/// opening any live audio hardware (F-9, E-1, E-2, E-3, E-7).
 pub fn capture_xo_measurement_live(
     store: &XoProjectStore,
     req: &XoCaptureRequest,
@@ -214,13 +232,15 @@ pub fn capture_xo_measurement_live(
     mic_cal: Option<&MicCalibration>,
     actor: AuthorKind,
 ) -> Result<StoreMutation<XoCaptureResult>, String> {
+    let project = store.load_project()?;
+    let state = match &req.state {
+        Some(sid) => Some(store.load_state(sid)?),
+        None => None,
+    };
+    let check = validate_capture_request(&project, state.as_ref(), req)?;
     if !req.confirm_playback {
-        let project = store.load_project()?;
-        let state = req
-            .state
-            .as_deref()
-            .and_then(|sid| store.load_state(sid).ok());
-        let (prompt, safety) = build_capture_wiring_prompt(&project, state.as_ref(), req);
+        let (prompt, prompt_safety) = build_capture_wiring_prompt(&project, state.as_ref(), req);
+        let safety = check.safety_note.or(prompt_safety);
         return Err(format!(
             "Refusing to emit live audio without confirm_playback=true. Bench setup: {prompt}{}",
             safety.map(|s| format!(" [{s}]")).unwrap_or_default()
@@ -257,8 +277,8 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
         None => None,
     };
 
-    // 1. Validate request semantics & safety caps before generating any audio.
-    validate_capture_request(&project, state.as_ref(), req)?;
+    // 1. Validate request semantics & D11 safety caps BEFORE confirm gate or audio generation.
+    let safety = validate_capture_request(&project, state.as_ref(), req)?;
     if !req.confirm_playback {
         let (prompt, _) = build_capture_wiring_prompt(&project, state.as_ref(), req);
         return Err(format!(
@@ -267,20 +287,17 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     }
 
     let mut warnings = Vec::new();
-    let is_tw = is_request_tweeter_only(req, &project);
-    let mut effective_start_hz = req.start_hz;
-    let mut tweeter_floor_clamped = false;
-    if is_tw && effective_start_hz < TWEETER_MIN_SWEEP_HZ {
-        tweeter_floor_clamped = true;
+    let effective_start_hz = safety.effective_start_hz;
+    let tweeter_floor_clamped = safety.tweeter_floor_clamped;
+    if tweeter_floor_clamped {
         warnings.push(format!(
-            "D11 HARD FLOOR: clamped tweeter-only sweep start from {:.1} Hz to {:.1} Hz (no override).",
-            effective_start_hz, TWEETER_MIN_SWEEP_HZ
+            "D11 HARD FLOOR: clamped tweeter sweep start from {:.1} Hz to {:.1} Hz (no override).",
+            req.start_hz, TWEETER_MIN_SWEEP_HZ
         ));
-        effective_start_hz = TWEETER_MIN_SWEEP_HZ;
     }
 
-    let (wiring_prompt, safety_note) = build_capture_wiring_prompt(&project, state.as_ref(), req);
-    if let Some(s) = safety_note {
+    let (wiring_prompt, prompt_safety) = build_capture_wiring_prompt(&project, state.as_ref(), req);
+    if let Some(s) = safety.safety_note.or(prompt_safety) {
         warnings.push(s);
     }
 
@@ -487,7 +504,7 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
         effective_polarity,
         crossover: req.crossover.clone(),
         position: req.position.clone(),
-        angle: req.angle.clone(),
+        angle: req.angle,
         drive: Some(DriveSpec {
             vrms: None,
             sweep_dbfs: Some(req.level_dbfs),
@@ -602,51 +619,176 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     })
 }
 
-fn is_request_tweeter_only(req: &XoCaptureRequest, project: &XoProject) -> bool {
-    let dummy = ImportMappingItem {
-        rew_index: 0,
-        side: req.side,
-        state: req.state.clone(),
-        session: req.session.clone(),
-        kind: req.kind,
-        active_ways: req.active_ways.clone(),
-        inactive_handling: req.inactive_handling,
-        polarity_override: req.polarity_override.clone(),
-        crossover: req.crossover.clone(),
-        position: req.position.clone(),
-        angle: None,
-        drive: None,
-        timing: None,
-        gating: None,
-        mounting: req.mounting,
-        probe: req.probe.clone(),
-        fir: req.fir.clone(),
-        conditions: None,
-        repeat_of: None,
-    };
-    is_tweeter_only_measurement(&dummy, project)
+fn is_request_tweeter_clamped(req: &XoCaptureRequest, project: &XoProject) -> bool {
+    if req.active_ways.is_empty() {
+        return false;
+    }
+    let has_tweeter = req.active_ways.iter().any(|w| is_tweeter_way(project, w));
+    if !has_tweeter {
+        return false;
+    }
+    let has_non_tweeter = req.active_ways.iter().any(|w| !is_tweeter_way(project, w));
+    // Any sweep driving a tweeter without a lower way (or any networkless sweep including a tweeter)
+    // is unconditionally subject to the D11 800 Hz hard floor (B-2, E-1, E-3).
+    !has_non_tweeter || req.kind.is_networkless()
 }
 
-fn validate_capture_request(
+/// Verify that `tweeter_way` in `state` has an active electrical high-pass network providing at
+/// least `TWEETER_HP_MIN_ATTEN_DB` (12 dB) attenuation at 200–400 Hz relative to its passband
+/// (E-2). Returns `Ok(atten_db)` on safe protection (or `f64::INFINITY` if open/disconnected),
+/// or `Err(reason)` if unprotected.
+fn check_tweeter_hp_protection(
+    project: &XoProject,
+    state: &XoState,
+    tweeter_way: &str,
+    side: Side,
+) -> Result<f64, String> {
+    let way_spec = state.ways.get(tweeter_way).ok_or_else(|| {
+        format!(
+            "D11 SAFETY REFUSAL: tweeter way '{tweeter_way}' is missing from state '{}'",
+            state.id
+        )
+    })?;
+    if way_spec.network.is_empty() {
+        return Err(format!(
+            "D11 SAFETY REFUSAL: tweeter way '{tweeter_way}' in state '{}' has an empty network (no high-pass filter); refusing to sweep below {TWEETER_MIN_SWEEP_HZ:.0} Hz into an unprotected tweeter (add a high-pass filter or set start_hz >= {TWEETER_MIN_SWEEP_HZ:.0} Hz)",
+            state.id
+        ));
+    }
+    let expanded = expand_way(tweeter_way, way_spec).map_err(|e| {
+        format!(
+            "D11 SAFETY REFUSAL: could not expand tweeter network '{tweeter_way}' in state '{}': {e}",
+            state.id
+        )
+    })?;
+    let drv_model = project
+        .drivers
+        .get(tweeter_way)
+        .map(|d| DriverImpedanceModel::from_driver_spec(d, side));
+
+    let eval_mag = |f_hz: f64| -> Result<f64, String> {
+        let z_load = drv_model
+            .as_ref()
+            .map(|m| m.eval(f_hz))
+            .unwrap_or_else(|| Complex64::new(8.0, 0.0));
+        let (t, _) = eval_expanded_way_at_freq(&expanded, f_hz, z_load).map_err(|e| {
+            format!(
+                "D11 SAFETY REFUSAL: tweeter network '{tweeter_way}' simulation failed at {f_hz:.0} Hz: {e}"
+            )
+        })?;
+        Ok(t.norm())
+    };
+
+    let mut pb_max = 0.0_f64;
+    for f in [2_000.0, 4_000.0, 6_000.0, 10_000.0] {
+        pb_max = pb_max.max(eval_mag(f)?);
+    }
+    // Disconnected / open-circuited tweeter (e.g. OpenSeries): silent, cannot be damaged.
+    if pb_max < 1e-4 {
+        return Ok(f64::INFINITY);
+    }
+
+    let mut lf_max = 0.0_f64;
+    for f in [200.0, 400.0] {
+        lf_max = lf_max.max(eval_mag(f)?);
+    }
+    let atten_db = 20.0 * (pb_max / lf_max.max(1e-12)).log10();
+    if atten_db < TWEETER_HP_MIN_ATTEN_DB {
+        return Err(format!(
+            "D11 SAFETY REFUSAL: tweeter way '{tweeter_way}' in state '{}' has insufficient high-pass protection ({atten_db:.1} dB attenuation at 200-400 Hz vs passband; >= {TWEETER_HP_MIN_ATTEN_DB:.1} dB required) — check for empty or shorted/bypassed high-pass caps, or set start_hz >= {TWEETER_MIN_SWEEP_HZ:.0} Hz",
+            state.id
+        ));
+    }
+    Ok(atten_db)
+}
+
+/// Validate a crossover capture request (geometry, arity, state, level cap, sweep bounds, and D11
+/// tweeter protection). Must be called BEFORE `confirm_playback`, BEFORE `plan_only` returns,
+/// and BEFORE opening audio hardware (E-1, E-2, E-3, E-7, E-36, B-2, F-4, F-9).
+pub fn validate_capture_request(
     project: &XoProject,
     state: Option<&XoState>,
     req: &XoCaptureRequest,
-) -> Result<(), String> {
+) -> Result<XoCaptureSafetyCheck, String> {
     if !project.measurement.positions.contains_key(&req.position) {
         return Err(format!("unknown measurement position '{}'", req.position));
     }
     if req.active_ways.is_empty() {
         return Err("capture requires at least one active way".to_string());
     }
+    let mut seen_ways = std::collections::BTreeSet::new();
     for w in &req.active_ways {
         if !project.speaker.ways.contains(w) {
             return Err(format!("unknown way '{w}' in active_ways"));
         }
+        if !seen_ways.insert(w.as_str()) {
+            return Err(format!("duplicate way '{w}' in active_ways"));
+        }
     }
-    if !req.level_dbfs.is_finite() || req.level_dbfs > req.max_level_dbfs {
+
+    // Enforce kind <-> active_ways arity (E-1: rejects multi-way driver_naked / naked_probe!).
+    match req.kind {
+        MeasurementKind::DriverNaked
+        | MeasurementKind::NakedProbe
+        | MeasurementKind::DriverSolo
+        | MeasurementKind::Nearfield
+        | MeasurementKind::Port => {
+            if req.active_ways.len() != 1 {
+                return Err(format!(
+                    "measurement kind {:?} requires exactly 1 active way, got {:?}",
+                    req.kind, req.active_ways
+                ));
+            }
+        }
+        MeasurementKind::PairSum | MeasurementKind::NullReverse => {
+            if req.active_ways.len() != 2 {
+                return Err(format!(
+                    "measurement kind {:?} requires exactly 2 active ways, got {:?}",
+                    req.kind, req.active_ways
+                ));
+            }
+            let xo_id = req.crossover.as_deref().ok_or_else(|| {
+                format!("measurement kind {:?} requires 'crossover' ID", req.kind)
+            })?;
+            let xo = project
+                .crossovers
+                .iter()
+                .find(|x| x.id == xo_id)
+                .ok_or_else(|| format!("unknown crossover '{xo_id}'"))?;
+            let matches_pair =
+                req.active_ways.contains(&xo.between[0]) && req.active_ways.contains(&xo.between[1]);
+            if !matches_pair {
+                return Err(format!(
+                    "crossover '{xo_id}' is between {:?}, which does not match active_ways {:?}",
+                    xo.between, req.active_ways
+                ));
+            }
+        }
+        MeasurementKind::Summed => {
+            if req.active_ways.len() != project.speaker.ways.len() {
+                return Err(format!(
+                    "measurement kind 'summed' must include all {} project ways ({:?}), got {:?}",
+                    project.speaker.ways.len(),
+                    project.speaker.ways,
+                    req.active_ways
+                ));
+            }
+        }
+        MeasurementKind::Impedance | MeasurementKind::Distortion | MeasurementKind::OffAxis => {}
+    }
+
+    // Hard server-enforced level cap (E-7 / F-4)
+    if !req.max_level_dbfs.is_finite() || req.max_level_dbfs > HARD_MAX_XO_LEVEL_DBFS {
         return Err(format!(
-            "sweep level_dbfs ({:.1}) exceeds max_level_dbfs cap ({:.1})",
-            req.level_dbfs, req.max_level_dbfs
+            "max_level_dbfs ({:.1}) exceeds hardcoded safety ceiling ({HARD_MAX_XO_LEVEL_DBFS:.1} dBFS)",
+            req.max_level_dbfs
+        ));
+    }
+    let effective_cap = req.max_level_dbfs.min(HARD_MAX_XO_LEVEL_DBFS);
+    if !req.level_dbfs.is_finite() || req.level_dbfs > effective_cap {
+        return Err(format!(
+            "sweep level_dbfs ({:.1}) exceeds max_level_dbfs cap ({effective_cap:.1} dBFS)",
+            req.level_dbfs
         ));
     }
     if !req.playback_gain_db.is_finite() || req.playback_gain_db > 0.0 {
@@ -655,6 +797,27 @@ fn validate_capture_request(
             req.playback_gain_db
         ));
     }
+
+    // Sweep range & duration validation (E-36)
+    if !req.start_hz.is_finite() || req.start_hz <= 0.0 {
+        return Err(format!(
+            "sweep start_hz ({}) must be finite and > 0 Hz",
+            req.start_hz
+        ));
+    }
+    if !req.end_hz.is_finite() || req.end_hz <= 0.0 {
+        return Err(format!(
+            "sweep end_hz ({}) must be finite and > 0 Hz",
+            req.end_hz
+        ));
+    }
+    if !req.duration_s.is_finite() || req.duration_s <= 0.0 {
+        return Err(format!(
+            "sweep duration_s ({}) must be finite and > 0 s",
+            req.duration_s
+        ));
+    }
+
     if !req.kind.is_networkless() {
         let Some(st) = state else {
             return Err(format!("measurement kind {:?} requires a 'state' ID", req.kind));
@@ -671,18 +834,92 @@ fn validate_capture_request(
             req.kind
         ));
     }
+
     if req.kind == MeasurementKind::NakedProbe && req.probe.is_none() {
         return Err("naked_probe capture requires 'probe' resistor specification".to_string());
     }
     if req.kind == MeasurementKind::NullReverse {
-        if req.crossover.is_none() {
-            return Err("null_reverse capture requires 'crossover' ID".to_string());
-        }
         if req.polarity_override.is_empty() {
             return Err("null_reverse capture requires 'polarity_override'".to_string());
         }
+        let eff = compute_effective_polarity(state, req);
+        let flipped = req
+            .active_ways
+            .iter()
+            .filter(|w| {
+                let base = state
+                    .and_then(|s| s.ways.get(w.as_str()))
+                    .map(|ws| ws.polarity)
+                    .unwrap_or(Polarity::Normal);
+                eff.get(w.as_str()).copied().unwrap_or(base) != base
+            })
+            .count();
+        if flipped != 1 {
+            return Err(format!(
+                "null_reverse capture must flip exactly 1 active driver's polarity relative to state (got {flipped} flipped)"
+            ));
+        }
     }
-    Ok(())
+
+    // D11 tweeter protection (B-2, E-1, E-2, E-3, E-36)
+    let active_tweeters: Vec<&str> = req
+        .active_ways
+        .iter()
+        .filter(|w| is_tweeter_way(project, w))
+        .map(String::as_str)
+        .collect();
+    let has_non_tweeter = req.active_ways.iter().any(|w| !is_tweeter_way(project, w));
+
+    let mut effective_start_hz = req.start_hz;
+    let mut tweeter_floor_required = false;
+    let mut tweeter_floor_clamped = false;
+    let mut safety_note = None;
+
+    if !active_tweeters.is_empty() {
+        if !has_non_tweeter || req.kind.is_networkless() {
+            tweeter_floor_required = true;
+            if req.end_hz <= TWEETER_MIN_SWEEP_HZ {
+                return Err(format!(
+                    "D11 HARD FLOOR: tweeter sweep requires end_hz ({:.1} Hz) > {TWEETER_MIN_SWEEP_HZ:.0} Hz",
+                    req.end_hz
+                ));
+            }
+            if effective_start_hz < TWEETER_MIN_SWEEP_HZ {
+                effective_start_hz = TWEETER_MIN_SWEEP_HZ;
+                tweeter_floor_clamped = true;
+            }
+            safety_note = Some(format!(
+                "D11 HARD FLOOR: tweeter sweep starts at >= {TWEETER_MIN_SWEEP_HZ:.0} Hz (no override)."
+            ));
+        } else if let Some(st) = state {
+            // Multi-way networked capture including a tweeter: verify tweeter HP protection (E-2).
+            for &tw in &active_tweeters {
+                if let Err(err) = check_tweeter_hp_protection(project, st, tw, req.side) {
+                    if req.start_hz < TWEETER_MIN_SWEEP_HZ {
+                        return Err(err);
+                    }
+                    safety_note = Some(format!(
+                        "D11 WARNING: tweeter way '{tw}' has no verified HP protection in state '{}'; permitted only because start_hz ({:.0} Hz) >= {TWEETER_MIN_SWEEP_HZ:.0} Hz.",
+                        st.id, req.start_hz
+                    ));
+                }
+            }
+        }
+    }
+
+    if req.end_hz <= effective_start_hz {
+        return Err(format!(
+            "sweep end_hz ({:.1} Hz) must be greater than effective start_hz ({:.1} Hz)",
+            req.end_hz, effective_start_hz
+        ));
+    }
+
+    Ok(XoCaptureSafetyCheck {
+        tweeter_floor_required,
+        effective_start_hz,
+        tweeter_floor_clamped,
+        safety_note,
+    })
 }
 
 fn compute_effective_polarity(

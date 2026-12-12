@@ -68,6 +68,7 @@ pub fn xo_project_json_schema() -> Value {
                     "required": ["model"],
                     "properties": {
                         "model": { "type": "string", "minLength": 1 },
+                        "role": { "enum": ["woofer", "midrange", "tweeter", "fullrange", null] },
                         "library": { "type": ["string", "null"] },
                         "nominal_impedance_ohm": { "type": "number", "exclusiveMinimum": 0 },
                         "datasheet": {

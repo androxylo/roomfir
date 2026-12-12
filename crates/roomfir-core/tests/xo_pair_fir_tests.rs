@@ -39,6 +39,7 @@ fn make_x12_project(tag: &str) -> (PathBuf, XoProjectStore) {
             w.into(),
             DriverSpec {
                 model: format!("Synth {w}"),
+                role: None,
                 library: None,
                 nominal_impedance_ohm: Some(8.0),
                 datasheet: None,

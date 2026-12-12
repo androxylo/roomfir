@@ -16,19 +16,23 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use roomfir_core::measure::session::SimulatedRoomTransceiver;
+use roomfir_core::measure::session::{AcousticTransceiver, SimulatedRoomTransceiver};
 use roomfir_core::xover::XO_PROJECT_SCHEMA;
-use roomfir_core::xover::capture::{XoCaptureRequest, capture_xo_measurement};
+use roomfir_core::xover::capture::{
+    XoCaptureRequest, capture_xo_measurement, capture_xo_measurement_live, validate_capture_request,
+};
 use roomfir_core::xover::crossover::evaluate_crossover;
 use roomfir_core::xover::null_test::evaluate_null_test;
 use roomfir_core::xover::provenance::now_utc_iso8601;
 use roomfir_core::xover::schema::{
-    AuthorKind, BandPlanSpec, CrossoverPoint, DriverMounting, DriverSpec, MeasurementDefaults,
-    MeasurementKind, MicPosition, Polarity, ProbeSpec, ProjectGoals, Side, SpeakerSpec, TargetGoal,
-    TargetGoalKind, TimingBasis, VerdictPriority, XoCaptureMeta, XoProject,
+    AuthorKind, BandPlanSpec, ChangeOp, CrossoverPoint, DriverMounting, DriverSpec,
+    MeasurementDefaults, MeasurementKind, MicPosition, NetworkItem, Polarity, ProbeSpec,
+    ProjectGoals, Side, SpeakerSpec, TargetGoal, TargetGoalKind, TimingBasis, VerdictPriority,
+    WayRole, XoCaptureMeta, XoProject,
 };
 use roomfir_core::xover::store::XoProjectStore;
 use roomfir_core::xover::units::UnitField;
+use realfft::RealFftPlanner;
 use support::xo_synth::{GoldenScenarios, synthesize_ir};
 
 fn make_temp_project(tag: &str) -> (PathBuf, XoProjectStore) {
@@ -43,6 +47,7 @@ fn make_temp_project(tag: &str) -> (PathBuf, XoProjectStore) {
             w.to_string(),
             DriverSpec {
                 model: format!("Synth {w}"),
+                role: None,
                 library: None,
                 nominal_impedance_ohm: Some(8.0),
                 datasheet: None,
@@ -195,15 +200,56 @@ fn x9_enforces_d11_800hz_tweeter_floor_confirm_playback_clip_guard_and_d5_archiv
         .expect("naked_probe capture should succeed");
     assert_eq!(res_probe.value.measurement.kind, MeasurementKind::NakedProbe);
 
-    // 5. Clipped capture MUST be rejected cleanly
+    // Helper: create a child state with a real 2nd-order tweeter high-pass (~2.2 kHz)
+    let protected_state_id = add_tweeter_hp_state(&store, "S0001", false);
+
+    // 5. Clipped capture MUST be rejected cleanly (using protected state with real tweeter HP)
     let mut sim_clip = SimulatedRoomTransceiver::new(sr, delta.clone(), delta);
     sim_clip.capture_gain = 100.0;
-    let req_sum = base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some("S0001"));
+    let req_sum = base_req(
+        MeasurementKind::Summed,
+        &["woofer", "tweeter"],
+        Some(&protected_state_id),
+    );
     let clip_err = capture_xo_measurement(&store, &req_sum, &mut sim_clip, sr, None, &stop, AuthorKind::Mcp)
         .unwrap_err();
     assert!(clip_err.contains("clipped"), "expected clip rejection, got: {clip_err}");
 
     let _ = fs::remove_dir_all(&root);
+}
+
+fn add_tweeter_hp_state(store: &XoProjectStore, parent: &str, bypassed_short: bool) -> String {
+    let mut blk_json = serde_json::json!({
+        "block": "highpass",
+        "id": "HP",
+        "order": 2,
+        "parts": {
+            "C1": { "C": "6.8uF", "measured": "6.80uF" },
+            "L1": { "L": "0.68mH", "measured": "0.68mH", "dcr": "0.3R" }
+        }
+    });
+    if bypassed_short {
+        blk_json["bypassed"] = serde_json::json!("short");
+    }
+    let block: NetworkItem = serde_json::from_value(blk_json).expect("valid HP block");
+    let res = store
+        .create_state_from_ops(
+            parent,
+            vec![ChangeOp::AddBlock {
+                way: "tweeter".to_string(),
+                after: "start".to_string(),
+                block,
+            }],
+            "add tweeter HP".to_string(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            true,
+            AuthorKind::Cli,
+        )
+        .expect("create_state_from_ops should succeed");
+    res.value.id
 }
 
 #[test]
@@ -249,18 +295,20 @@ fn x9_acoustic_timing_ref_keeps_separate_captures_phase_locked_under_latency_jit
         res.value.measurement.id
     };
 
-    let _m_w = cap_pass(ir_w, 350, base_req(MeasurementKind::DriverSolo, &["woofer"], Some("S0001")));
-    let mut tw_req = base_req(MeasurementKind::DriverSolo, &["tweeter"], Some("S0001"));
+    let st_id = add_tweeter_hp_state(&store, "S0001", false);
+
+    let _m_w = cap_pass(ir_w, 350, base_req(MeasurementKind::DriverSolo, &["woofer"], Some(&st_id)));
+    let mut tw_req = base_req(MeasurementKind::DriverSolo, &["tweeter"], Some(&st_id));
     tw_req.start_hz = 800.0;
     let _m_t = cap_pass(ir_t, 913, tw_req);
-    let _m_s = cap_pass(ir_sum, 621, base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some("S0001")));
-    let mut null_req = base_req(MeasurementKind::NullReverse, &["woofer", "tweeter"], Some("S0001"));
+    let _m_s = cap_pass(ir_sum, 621, base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some(&st_id)));
+    let mut null_req = base_req(MeasurementKind::NullReverse, &["woofer", "tweeter"], Some(&st_id));
     null_req.crossover = Some("X1".to_string());
     null_req.polarity_override.insert("tweeter".to_string(), Polarity::Inverted);
     let m_n = cap_pass(ir_null, 1147, null_req);
 
     // Evaluate crossover directly using the Acoustic timing reference (no delay fit needed!)
-    let xo_eval = evaluate_crossover(&store, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp)
+    let xo_eval = evaluate_crossover(&store, Side::Left, &st_id, "X1", "P1", AuthorKind::Mcp)
         .expect("evaluate_crossover should succeed on acoustic-ref captures");
     assert_eq!(xo_eval.summary.timing_basis, TimingBasis::Acoustic);
     let sum_err = xo_eval
@@ -279,6 +327,275 @@ fn x9_acoustic_timing_ref_keeps_separate_captures_phase_locked_under_latency_jit
         "expected deep LR4 null (< -20 dB), got {:.2} dB",
         null_eval.null_depth_db
     );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Spy transceiver that wraps `SimulatedRoomTransceiver` and records the exact emitted
+/// left/right buffers so tests can verify emitted LF energy directly (R1 / T-6).
+struct SpyTransceiver {
+    inner: SimulatedRoomTransceiver,
+    emitted_left: Vec<f64>,
+    emitted_right: Vec<f64>,
+    play_count: usize,
+}
+
+impl SpyTransceiver {
+    fn new(sr: u32) -> Self {
+        let mut delta = vec![0.0_f64; 1024];
+        delta[64] = 0.25;
+        Self {
+            inner: SimulatedRoomTransceiver::new(sr, delta.clone(), delta),
+            emitted_left: Vec::new(),
+            emitted_right: Vec::new(),
+            play_count: 0,
+        }
+    }
+}
+
+impl AcousticTransceiver for SpyTransceiver {
+    fn capture_rate_hz(&self) -> u32 {
+        self.inner.capture_rate_hz()
+    }
+    fn device_names(&self) -> (String, String) {
+        self.inner.device_names()
+    }
+    fn play_and_capture(
+        &mut self,
+        left: &[f64],
+        right: &[f64],
+        sample_rate_hz: u32,
+        record_duration_s: f64,
+        stop_flag: &AtomicBool,
+    ) -> Result<ap_capture::CapturedAudio, String> {
+        self.play_count += 1;
+        self.emitted_left = left.to_vec();
+        self.emitted_right = right.to_vec();
+        self.inner
+            .play_and_capture(left, right, sample_rate_hz, record_duration_s, stop_flag)
+    }
+}
+
+fn lf_vs_passband_db(samples: &[f64], sr: u32) -> f64 {
+    let n = samples.len().next_power_of_two().max(1024);
+    let mut buf = vec![0.0_f64; n];
+    buf[..samples.len()].copy_from_slice(samples);
+    let mut planner = RealFftPlanner::<f64>::new();
+    let r2c = planner.plan_fft_forward(n);
+    let mut spec = r2c.make_output_vec();
+    r2c.process(&mut buf, &mut spec).unwrap();
+    let df = f64::from(sr) / (n as f64);
+    let mut pb_p = 0.0;
+    let mut pb_n = 0usize;
+    let mut lf_p = 0.0;
+    let mut lf_n = 0usize;
+    for (k, c) in spec.iter().enumerate().skip(1) {
+        let f = (k as f64) * df;
+        let p = c.norm_sqr();
+        if (1500.0..=10_000.0).contains(&f) {
+            pb_p += p;
+            pb_n += 1;
+        } else if (40.0..=650.0).contains(&f) {
+            lf_p += p;
+            lf_n += 1;
+        }
+    }
+    let pb_db = 10.0 * (pb_p / pb_n.max(1) as f64).max(1e-30).log10();
+    let lf_db = 10.0 * (lf_p / lf_n.max(1) as f64).max(1e-30).log10();
+    lf_db - pb_db
+}
+
+#[test]
+fn r1_tweeter_safety_guards_block_all_bypass_vectors() {
+    let (root, store) = make_temp_project("r1_guards");
+    let sr = 48_000u32;
+    let stop = AtomicBool::new(false);
+    let mut spy = SpyTransceiver::new(sr);
+
+    // E-1: multi-way driver_naked and naked_probe MUST be rejected without emitting audio
+    let req_multi_naked = base_req(MeasurementKind::DriverNaked, &["woofer", "tweeter"], None);
+    let err = capture_xo_measurement(&store, &req_multi_naked, &mut spy, sr, None, &stop, AuthorKind::Mcp)
+        .unwrap_err();
+    assert!(err.contains("requires exactly 1 active way"), "E-1 failed: {err}");
+    assert_eq!(spy.play_count, 0, "no audio may be emitted on rejected multi-way naked");
+
+    let mut req_multi_probe = base_req(MeasurementKind::NakedProbe, &["woofer", "tweeter"], None);
+    req_multi_probe.probe = Some(ProbeSpec {
+        r: UnitField::text("10R"),
+        measured: None,
+    });
+    let err = capture_xo_measurement(&store, &req_multi_probe, &mut spy, sr, None, &stop, AuthorKind::Mcp)
+        .unwrap_err();
+    assert!(err.contains("requires exactly 1 active way"), "E-1 probe failed: {err}");
+    assert_eq!(spy.play_count, 0);
+
+    // E-2: Summed & NullReverse on empty-network S0001 MUST be refused for start_hz < 800
+    let req_sum_empty = base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some("S0001"));
+    let err = capture_xo_measurement(&store, &req_sum_empty, &mut spy, sr, None, &stop, AuthorKind::Mcp)
+        .unwrap_err();
+    assert!(err.contains("D11 SAFETY REFUSAL") && err.contains("empty network"), "E-2 empty failed: {err}");
+    assert_eq!(spy.play_count, 0);
+
+    // E-2: Shorted/bypassed tweeter HP MUST also be refused for start_hz < 800
+    let st_shorted = add_tweeter_hp_state(&store, "S0001", true);
+    let req_sum_shorted = base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some(&st_shorted));
+    let err = capture_xo_measurement(&store, &req_sum_shorted, &mut spy, sr, None, &stop, AuthorKind::Mcp)
+        .unwrap_err();
+    assert!(err.contains("D11 SAFETY REFUSAL") && err.contains("insufficient high-pass"), "E-2 shorted failed: {err}");
+    assert_eq!(spy.play_count, 0);
+
+    // E-2: Unprotected state IS allowed if caller explicitly sweeps >= 800 Hz (with safety warning)
+    let mut req_sum_800 = base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some("S0001"));
+    req_sum_800.start_hz = 800.0;
+    let res_800 = capture_xo_measurement(&store, &req_sum_800, &mut spy, sr, None, &stop, AuthorKind::Mcp)
+        .expect("start_hz >= 800 on unprotected state should be allowed with warning");
+    assert!(res_800.warnings.iter().any(|w| w.contains("D11 WARNING")));
+    assert!(lf_vs_passband_db(&spy.emitted_left, sr) < -50.0);
+
+    // B-2: Distortion & OffAxis on tweeter-only MUST clamp to 800 Hz (and emitted buffer has no LF)
+    let st_hp = add_tweeter_hp_state(&store, "S0001", false);
+    for kind in [MeasurementKind::Distortion, MeasurementKind::OffAxis, MeasurementKind::Nearfield] {
+        let mut req = base_req(kind, &["tweeter"], Some(&st_hp));
+        req.start_hz = 20.0;
+        let res = capture_xo_measurement(&store, &req, &mut spy, sr, None, &stop, AuthorKind::Mcp)
+            .unwrap_or_else(|e| panic!("B-2 kind {kind:?} should succeed with 800 Hz clamp: {e}"));
+        assert_eq!(res.value.capture.sweep_start_hz, 800.0, "B-2 kind {kind:?} not clamped");
+        assert!(res.value.capture.tweeter_floor_clamped);
+        let lf_db = lf_vs_passband_db(&spy.emitted_left, sr);
+        assert!(lf_db < -50.0, "B-2 kind {kind:?} emitted LF energy {lf_db:.1} dB!");
+    }
+
+    // E-7 / F-4: Raising max_level_dbfs above -6.0 dBFS MUST be rejected
+    let mut req_loud = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+    req_loud.level_dbfs = 0.0;
+    req_loud.max_level_dbfs = 0.0;
+    let prev_plays = spy.play_count;
+    let err = capture_xo_measurement(&store, &req_loud, &mut spy, sr, None, &stop, AuthorKind::Mcp)
+        .unwrap_err();
+    assert!(err.contains("hardcoded safety ceiling"), "E-7 failed: {err}");
+    assert_eq!(spy.play_count, prev_plays);
+
+    // E-36: end_hz <= 800 Hz on tweeter MUST give a clear D11 error
+    let mut req_bad_end = base_req(MeasurementKind::DriverNaked, &["tweeter"], None);
+    req_bad_end.end_hz = 500.0;
+    let err = capture_xo_measurement(&store, &req_bad_end, &mut spy, sr, None, &stop, AuthorKind::Mcp)
+        .unwrap_err();
+    assert!(err.contains("D11 HARD FLOOR") && err.contains("800"), "E-36 failed: {err}");
+
+    // F-9: capture_xo_measurement_live MUST validate BEFORE opening WASAPI or checking confirm_playback
+    let mut req_bad_pos = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+    req_bad_pos.position = "NO_SUCH_POS".to_string();
+    req_bad_pos.confirm_playback = false;
+    let err = capture_xo_measurement_live(&store, &req_bad_pos, None, None, None, AuthorKind::Mcp)
+        .unwrap_err();
+    assert!(err.contains("unknown measurement position"), "F-9 live validation failed: {err}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn r1_nonstandard_way_names_and_roles_enforce_d11_protection() {
+    let mut root = PathBuf::from(std::env::temp_dir());
+    root.push(format!("roomfir_xo_r1_names_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    // Non-standard reversed order: ways = ["dome", "woofer"] + explicit role test
+    let mut drivers = BTreeMap::new();
+    drivers.insert(
+        "dome".to_string(),
+        DriverSpec {
+            model: "1in Silk Dome".to_string(),
+            role: None, // detected by keyword even though listed first!
+            library: None,
+            nominal_impedance_ohm: Some(8.0),
+            datasheet: None,
+            baffle_position_mm: None,
+            acoustic_depth_mm: None,
+            units: BTreeMap::new(),
+        },
+    );
+    drivers.insert(
+        "woofer".to_string(),
+        DriverSpec {
+            model: "6.5in Cone".to_string(),
+            role: Some(WayRole::Woofer),
+            library: None,
+            nominal_impedance_ohm: Some(8.0),
+            datasheet: None,
+            baffle_position_mm: None,
+            acoustic_depth_mm: None,
+            units: BTreeMap::new(),
+        },
+    );
+    let mut positions = BTreeMap::new();
+    positions.insert(
+        "P1".to_string(),
+        MicPosition {
+            description: Some("1m".to_string()),
+            distance_m: Some(1.0),
+            axis: None,
+            h_deg: Some(0.0),
+            v_deg: Some(0.0),
+            nearfield: false,
+        },
+    );
+    let proj = XoProject {
+        schema: XO_PROJECT_SCHEMA.to_string(),
+        name: "Reversed Ways".to_string(),
+        created: now_utc_iso8601(),
+        description: None,
+        sides: vec![Side::Left],
+        active_state: BTreeMap::new(),
+        champion_state: BTreeMap::new(),
+        speaker: SpeakerSpec {
+            ways: vec!["dome".to_string(), "woofer".to_string()],
+            cabinet: None,
+        },
+        drivers,
+        crossovers: vec![CrossoverPoint {
+            id: "X1".to_string(),
+            between: ["woofer".to_string(), "dome".to_string()],
+            target_hz: 2200.0,
+            tolerance_oct: 0.2,
+            alignment_intent: None,
+            min_null_depth_db: 20.0,
+        }],
+        goals: ProjectGoals {
+            target: TargetGoal {
+                kind: TargetGoalKind::Flat,
+                tilt_db_per_oct: None,
+                curve_file: None,
+                ref_band_hz: [300.0, 3000.0],
+            },
+            tolerance_db: 1.5,
+            priorities: vec![VerdictPriority::NullDepth],
+            distortion_limits: None,
+            pair_match: None,
+        },
+        band_plan: BandPlanSpec::Auto,
+        measurement: MeasurementDefaults {
+            reference_drive_vrms: 2.83,
+            timing_default: TimingBasis::None,
+            mic: None,
+            default_position: Some("P1".to_string()),
+            positions,
+            repeatability: BTreeMap::new(),
+        },
+    };
+
+    // Dome listed first MUST still be clamped to 800 Hz (E-3)
+    let req_dome = base_req(MeasurementKind::DriverNaked, &["dome"], None);
+    let check_dome = validate_capture_request(&proj, None, &req_dome).unwrap();
+    assert!(check_dome.tweeter_floor_required);
+    assert!(check_dome.tweeter_floor_clamped);
+    assert_eq!(check_dome.effective_start_hz, 800.0);
+
+    // Woofer listed last MUST NOT be falsely clamped (B-2)
+    let req_woof = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+    let check_woof = validate_capture_request(&proj, None, &req_woof).unwrap();
+    assert!(!check_woof.tweeter_floor_required);
+    assert_eq!(check_woof.effective_start_hz, 20.0);
 
     let _ = fs::remove_dir_all(&root);
 }

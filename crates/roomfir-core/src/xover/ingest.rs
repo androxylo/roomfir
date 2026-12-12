@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::io::fallback::{ImpedanceCurve, load_fr_txt, load_frd, load_ir_wav, load_zma};
 use crate::io::mdat::load_mdat_entries;
 use crate::io::{CalibrationState, Measurement};
-use crate::xover::TWEETER_MIN_SWEEP_HZ;
+use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way};
 use crate::xover::provenance::{JournalEvent, now_utc_iso8601, sanitize_basename};
 use crate::xover::repo::auto_commit_project;
 use crate::xover::schema::{
@@ -275,13 +275,13 @@ pub fn propose_mapping_from_name(name: &str, project: Option<&XoProject>) -> Pro
     // Kind
     if tokens.iter().any(|&t| t == "null" || t == "rev" || t == "reverse") {
         out.kind = Some(MeasurementKind::NullReverse);
-    } else if tokens.iter().any(|&t| t == "probe") {
+    } else if tokens.contains(&"probe") {
         out.kind = Some(MeasurementKind::NakedProbe);
     } else if tokens.iter().any(|&t| t == "naked" || t == "raw") {
         out.kind = Some(MeasurementKind::DriverNaked);
     } else if tokens.iter().any(|&t| t == "imp" || t == "impedance" || t == "zma") {
         out.kind = Some(MeasurementKind::Impedance);
-    } else if tokens.iter().any(|&t| t == "port") {
+    } else if tokens.contains(&"port") {
         out.kind = Some(MeasurementKind::Port);
     } else if tokens.iter().any(|&t| t == "nf" || t == "nearfield" || t == "nfw") {
         out.kind = Some(MeasurementKind::Nearfield);
@@ -289,11 +289,11 @@ pub fn propose_mapping_from_name(name: &str, project: Option<&XoProject>) -> Pro
         out.kind = Some(MeasurementKind::Distortion);
     } else if tokens.iter().any(|&t| t == "offaxis" || t == "off") {
         out.kind = Some(MeasurementKind::OffAxis);
-    } else if tokens.iter().any(|&t| t == "pair") {
+    } else if tokens.contains(&"pair") {
         out.kind = Some(MeasurementKind::PairSum);
     } else if tokens.iter().any(|&t| t == "sum" || t == "summed" || t == "all") {
         out.kind = Some(MeasurementKind::Summed);
-    } else if tokens.iter().any(|&t| t == "solo") {
+    } else if tokens.contains(&"solo") {
         out.kind = Some(MeasurementKind::DriverSolo);
     }
 
@@ -874,86 +874,117 @@ fn validate_crossover_ref(item: &ImportMappingItem, project: &XoProject) -> Resu
     Ok(())
 }
 
-/// True when `item` drives only the tweeter (top way of a 2- or 3-way) in solo/naked/probe mode (D11).
-pub fn is_tweeter_only_measurement(item: &ImportMappingItem, project: &XoProject) -> bool {
-    if !item.kind.is_single_driver_acoustic() || item.active_ways.len() != 1 {
+/// True when an acoustic measurement drives ONLY tweeter way(s) without any woofer/midrange
+/// (subject to the D11 800 Hz floor across `driver_solo`, `driver_naked`, `naked_probe`,
+/// `distortion`, `off_axis`, `nearfield`, `port`; B-2, E-3).
+pub fn is_tweeter_only_ways(
+    kind: MeasurementKind,
+    active_ways: &[String],
+    project: &XoProject,
+) -> bool {
+    if kind == MeasurementKind::Impedance || active_ways.is_empty() {
         return false;
     }
-    let w = &item.active_ways[0];
-    let is_top_way = project.speaker.ways.len() >= 2
-        && project.speaker.ways.last().map(String::as_str) == Some(w.as_str());
-    is_top_way || w.to_ascii_lowercase().contains("tweet")
+    active_ways.iter().all(|w| is_tweeter_way(project, w))
+}
+
+/// True when `item` drives only the tweeter(s) without any lower way (D11, B-2, E-3).
+pub fn is_tweeter_only_measurement(item: &ImportMappingItem, project: &XoProject) -> bool {
+    is_tweeter_only_ways(item.kind, &item.active_ways, project)
 }
 
 /// True when `meta` is a tweeter-only acoustic measurement subject to D11 800 Hz validity floor.
 pub fn is_meta_tweeter_only(meta: &XoMeasurementMeta, project: &XoProject) -> bool {
-    if !meta.kind.is_single_driver_acoustic() || meta.active_ways.len() != 1 {
-        return false;
-    }
-    let w = &meta.active_ways[0];
-    let is_top_way = project.speaker.ways.len() >= 2
-        && project.speaker.ways.last().map(String::as_str) == Some(w.as_str());
-    is_top_way || w.to_ascii_lowercase().contains("tweet")
+    is_tweeter_only_ways(meta.kind, &meta.active_ways, project)
 }
 
-/// Detect whether an acoustic measurement contains sweep/response energy well below 800 Hz (D11).
+fn percentile_sorted(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return f64::NEG_INFINITY;
+    }
+    let idx = ((sorted.len() - 1) as f64 * p.clamp(0.0, 1.0)).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+/// Detect whether an acoustic measurement contains significant sweep/response energy well below
+/// 800 Hz (D11, B-20).
+///
+/// Uses robust percentiles (90th percentile of 50–650 Hz vs median of 1500–10000 Hz) on FR
+/// curves so single noisy REW bins don't false-trigger, and centers the FFT window around the
+/// IR peak so long pre-delays don't miss the pulse.
 fn has_sub_800hz_energy(m: &Measurement) -> bool {
     // Check FR curve first if present
     if let Some(fr) = &m.fr {
-        let mut pb_sum = 0.0;
-        let mut pb_cnt = 0usize;
-        let mut lf_max = f64::NEG_INFINITY;
+        let mut pb_vals = Vec::new();
+        let mut lf_vals = Vec::new();
         for (&f, &spl) in fr.freqs_hz.iter().zip(fr.spl_db.iter()) {
             if !f.is_finite() || !spl.is_finite() {
                 continue;
             }
             if (1500.0..=10_000.0).contains(&f) {
-                pb_sum += spl;
-                pb_cnt += 1;
-            } else if f < 700.0 && spl > lf_max {
-                lf_max = spl;
+                pb_vals.push(spl);
+            } else if (50.0..=650.0).contains(&f) {
+                lf_vals.push(spl);
             }
         }
-        if pb_cnt > 0 && lf_max.is_finite() {
-            let pb_mean = pb_sum / pb_cnt as f64;
+        if !pb_vals.is_empty() && !lf_vals.is_empty() {
+            pb_vals.sort_by(|a, b| a.total_cmp(b));
+            lf_vals.sort_by(|a, b| a.total_cmp(b));
+            let pb_med = percentile_sorted(&pb_vals, 0.5);
+            let lf_p90 = percentile_sorted(&lf_vals, 0.9);
             // Energy well below 800 Hz within 35 dB of passband indicates a sub-800 Hz sweep
-            return lf_max > pb_mean - 35.0;
+            return lf_p90 > pb_med - 35.0;
         }
-        if fr.freqs_hz.first().copied().unwrap_or(f64::INFINITY) < 700.0 {
+        if pb_vals.is_empty() && fr.freqs_hz.first().copied().unwrap_or(f64::INFINITY) < 700.0 {
             return true;
         }
     }
 
-    // Check IR spectrum if FR absent
-    if let (Some(ir), Some(fs)) = (&m.ir, m.sample_rate_hz) {
+    // Check IR spectrum if FR absent, centering the FFT window on the IR peak (B-20)
+    if let (Some(ir), Some(fs)) = (&m.ir, m.sample_rate_hz)
+        && !ir.is_empty()
+    {
+        let peak_idx = ir
+            .iter()
+            .enumerate()
+            .fold((0usize, -1.0_f64), |(bi, bv), (i, &v)| {
+                let a = v.abs();
+                if a > bv { (i, a) } else { (bi, bv) }
+            })
+            .0;
         let n = ir.len().next_power_of_two().clamp(512, 32768);
+        let win_len = ir.len().min(n);
+        let start = peak_idx
+            .saturating_sub(win_len / 8)
+            .min(ir.len().saturating_sub(win_len));
         let mut buf = vec![0.0; n];
-        let copy_len = ir.len().min(n);
-        buf[..copy_len].copy_from_slice(&ir[..copy_len]);
+        for (i, dst) in buf.iter_mut().take(win_len).enumerate() {
+            let w = 0.5
+                * (1.0 - (2.0 * std::f64::consts::PI * i as f64 / (win_len.saturating_sub(1).max(1) as f64)).cos());
+            *dst = ir[start + i] * w;
+        }
         let mut planner = RealFftPlanner::<f64>::new();
         let r2c = planner.plan_fft_forward(n);
         let mut spec = r2c.make_output_vec();
         if r2c.process(&mut buf, &mut spec).is_ok() {
             let df = fs as f64 / n as f64;
-            let mut pb_p = 0.0;
-            let mut pb_n = 0usize;
-            let mut lf_p = 0.0;
-            let mut lf_n = 0usize;
+            let mut pb_p = Vec::new();
+            let mut lf_p = Vec::new();
             for (k, c) in spec.iter().enumerate().skip(1) {
                 let f = k as f64 * df;
-                let p = c.norm_sqr();
+                let p_db = 10.0 * c.norm_sqr().max(1e-30).log10();
                 if (1500.0..=10_000.0).contains(&f) {
-                    pb_p += p;
-                    pb_n += 1;
-                } else if (40.0..=650.0).contains(&f) {
-                    lf_p += p;
-                    lf_n += 1;
+                    pb_p.push(p_db);
+                } else if (60.0..=650.0).contains(&f) {
+                    lf_p.push(p_db);
                 }
             }
-            if pb_n > 0 && lf_n > 0 {
-                let pb_db = 10.0 * (pb_p / pb_n as f64).max(1e-30).log10();
-                let lf_db = 10.0 * (lf_p / lf_n as f64).max(1e-30).log10();
-                return lf_db > pb_db - 30.0;
+            if !pb_p.is_empty() && !lf_p.is_empty() {
+                pb_p.sort_by(|a, b| a.total_cmp(b));
+                lf_p.sort_by(|a, b| a.total_cmp(b));
+                let pb_med = percentile_sorted(&pb_p, 0.5);
+                let lf_p90 = percentile_sorted(&lf_p, 0.9);
+                return lf_p90 > pb_med - 30.0;
             }
         }
     }
