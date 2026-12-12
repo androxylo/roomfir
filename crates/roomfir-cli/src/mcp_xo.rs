@@ -29,6 +29,9 @@ use roomfir_core::xover::ingest::{
 };
 use roomfir_core::xover::null_test::evaluate_null_test;
 use roomfir_core::xover::pair::evaluate_pair_match;
+use roomfir_core::xover::pair_fir::{
+    PairFirRequest, PairFirTargetMode, design_pair_matching_fir, verify_pair_fir,
+};
 use roomfir_core::xover::plan::{build_measurement_plan, project_status, suggest_next_steps};
 use roomfir_core::xover::problems::{
     load_problems_ledger, reconcile_problems_for_digest, update_problem_status,
@@ -92,6 +95,7 @@ pub const XO_MCP_TOOL_NAMES: &[&str] = &[
     "xo_sensitivity",
     "xo_impedance_estimate",
     "xo_report",
+    "xo_pair_fir",
 ];
 
 pub fn is_xo_tool(name: &str) -> bool {
@@ -142,6 +146,7 @@ pub fn dispatch_xo_tool(
         "xo_sensitivity" => call_xo_sensitivity(args, default_xo_root)?,
         "xo_impedance_estimate" => call_xo_impedance_estimate(args, default_xo_root)?,
         "xo_report" => call_xo_report(args, default_xo_root)?,
+        "xo_pair_fir" => call_xo_pair_fir(args, default_xo_root)?,
         other => return Err(format!("Unknown crossover tool: '{other}'")),
     };
     let text =
@@ -1788,6 +1793,66 @@ fn call_xo_report(args: &Value, default_xo_root: Option<&Path>) -> Result<Value,
     }))
 }
 
+fn call_xo_pair_fir(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
+    let (store, _) = open_from_args(args, default_xo_root)?;
+    if let Some(verify_id) = opt_str(args, "verify_fir_id")? {
+        let pos = opt_str(args, "position")?;
+        let rep = verify_pair_fir(&store, verify_id, pos, AuthorKind::Mcp)?;
+        let summary = rep.summary.clone();
+        return Ok(json!({
+            "summary": summary,
+            "verification": rep,
+        }));
+    }
+
+    let mut req = PairFirRequest::default();
+    req.left_state = opt_str(args, "left_state")?.map(str::to_string);
+    req.right_state = opt_str(args, "right_state")?.map(str::to_string);
+    req.position = opt_str(args, "position")?.map(str::to_string);
+    if let Some(Value::Array(arr)) = args.get("band_hz")
+        && arr.len() == 2
+        && let (Some(lo), Some(hi)) = (arr[0].as_f64(), arr[1].as_f64())
+    {
+        req.band_hz = [lo, hi];
+    }
+    if let Some(cap) = opt_f64(args, "max_correction_db")? {
+        req.max_correction_db = cap;
+    }
+    if let Some(sm) = opt_f64(args, "smoothing_oct")? {
+        req.smoothing_oct = sm;
+    }
+    if let Some(tm) = opt_str(args, "target_mode")? {
+        req.target_mode = match tm {
+            "average" => PairFirTargetMode::Average,
+            "left" => PairFirTargetMode::Left,
+            "right" => PairFirTargetMode::Right,
+            other => {
+                return Err(format!(
+                    "invalid 'target_mode' '{other}' (expected average|left|right)"
+                ));
+            }
+        };
+    }
+    if let Some(lp) = opt_bool(args, "linear_phase")? {
+        req.linear_phase = lp;
+    }
+    if let Some(t) = opt_usize(args, "taps")? {
+        req.taps = t;
+    }
+    if let Some(force) = opt_bool(args, "force_ignore_network_fault")? {
+        req.force_ignore_network_fault = force;
+    }
+
+    let res = design_pair_matching_fir(&store, &req, AuthorKind::Mcp)?;
+    let summary = res.value.summary.clone();
+    Ok(json!({
+        "summary": summary,
+        "fir": res.value,
+        "commit": res.commit,
+        "warnings": res.warnings,
+    }))
+}
+
 // ---------------------------------------------------------------------------
 // Parsing & projection helpers
 // ---------------------------------------------------------------------------
@@ -2573,6 +2638,29 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                     "side": { "type": "string", "enum": ["left", "right"], "default": "left" },
                     "state": { "type": "string" },
                     "out_dir": { "type": "string" }
+                },
+                "required": ["project"]
+            }
+        }),
+        json!({
+            "name": "xo_pair_fir",
+            "description": "Design (or verify via verify_fir_id) final L/R matching FIR convolution filters from converged champions with ±cap, no-boost-into-nulls, gate-floor, and network-fault refusal guards (X12, D12).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "xo_root": { "type": "string" },
+                    "left_state": { "type": "string" },
+                    "right_state": { "type": "string" },
+                    "position": { "type": "string" },
+                    "band_hz": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "max_correction_db": { "type": "number", "default": 3.0 },
+                    "smoothing_oct": { "type": "number" },
+                    "target_mode": { "type": "string", "enum": ["average", "left", "right"], "default": "average" },
+                    "linear_phase": { "type": "boolean", "default": false },
+                    "taps": { "type": "integer", "default": 16384 },
+                    "force_ignore_network_fault": { "type": "boolean", "default": false },
+                    "verify_fir_id": { "type": "string", "description": "Optional FIR ID (e.g. 'F0001') to verify measured fir-tagged summed curves instead of designing a new FIR." }
                 },
                 "required": ["project"]
             }

@@ -15,6 +15,7 @@ pub mod ingest;
 pub mod null_test;
 pub mod ops;
 pub mod pair;
+pub mod pair_fir;
 pub mod plan;
 pub mod problems;
 pub mod provenance;

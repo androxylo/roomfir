@@ -380,6 +380,32 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
     );
     assert_eq!(cap_refused["result"]["isError"], true);
 
+    // 9c. Steps X10-X12 MCP tools (xo_simulate, xo_what_if, xo_sensitivity, xo_impedance_estimate, xo_report, xo_pair_fir)
+    let sim = client.call_tool("xo_simulate", json!({ "project": "test-2way", "state": "S0003" }));
+    assert!(sim["simulation"]["input_impedance"]["z_min_ohm"].as_f64().unwrap() > 1.0);
+
+    let wif = client.call_tool(
+        "xo_what_if",
+        json!({
+            "project": "test-2way",
+            "parent": "S0003",
+            "ops": [{ "op": "set_value", "target": "tweeter.T_R1.R", "to": "4.7R" }]
+        }),
+    );
+    assert!(wif["what_if"]["predicted_bands"].is_array());
+
+    let sens = client.call_tool("xo_sensitivity", json!({ "project": "test-2way", "state": "S0003", "target_metric": "band_mean_db" }));
+    assert!(sens["sensitivity"]["ranked"].is_array());
+
+    let zest = client.call_tool("xo_impedance_estimate", json!({ "project": "test-2way", "side": "left", "way": "woofer" }));
+    assert!(zest["estimate"]["model"]["re_ohm"].as_f64().unwrap() > 1.0);
+
+    let rep = client.call_tool("xo_report", json!({ "project": "test-2way", "side": "left", "state": "S0003" }));
+    assert!(Path::new(rep["report"]["markdown_path"].as_str().unwrap()).is_file());
+
+    let pfir = client.call_tool("xo_pair_fir", json!({ "project": "test-2way", "left_state": "S0003", "right_state": right_state, "taps": 4096 }));
+    assert!(pfir["fir"]["id"].as_str().unwrap().starts_with('F'));
+
     // 10. Prompt `crossover_iteration_step`
     let prompt_resp = client.rpc(
         "prompts/get",

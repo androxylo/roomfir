@@ -28,6 +28,9 @@ use roomfir_core::xover::ingest::{
 };
 use roomfir_core::xover::null_test::evaluate_null_test;
 use roomfir_core::xover::pair::evaluate_pair_match;
+use roomfir_core::xover::pair_fir::{
+    PairFirRequest, PairFirTargetMode, design_pair_matching_fir, verify_pair_fir,
+};
 use roomfir_core::xover::plan::{build_measurement_plan, project_status, suggest_next_steps};
 use roomfir_core::xover::problems::{
     load_problems_ledger, reconcile_problems_for_digest, update_problem_status,
@@ -500,6 +503,32 @@ pub enum XoCommands {
         state: Option<String>,
         #[arg(long)]
         out_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Design (or verify) final L/R matching FIR convolution filters from champions (X12, D12).
+    PairFir {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long)]
+        left_state: Option<String>,
+        #[arg(long)]
+        right_state: Option<String>,
+        #[arg(long)]
+        position: Option<String>,
+        #[arg(long, default_value_t = 3.0)]
+        max_correction_db: f64,
+        #[arg(long, default_value = "average")]
+        target_mode: String,
+        #[arg(long)]
+        linear_phase: bool,
+        #[arg(long)]
+        force_ignore_network_fault: bool,
+        /// Optional FIR ID (`F0001`) to verify measured fir-tagged summed imports instead of designing.
+        #[arg(long)]
+        verify: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1585,6 +1614,62 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 );
             } else {
                 println!("{}", rep.summary);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::PairFir {
+            project,
+            xo_root,
+            left_state,
+            right_state,
+            position,
+            max_correction_db,
+            target_mode,
+            linear_phase,
+            force_ignore_network_fault,
+            verify,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            if let Some(fid) = verify {
+                let rep = verify_pair_fir(&store, &fid, position.as_deref(), AuthorKind::Cli)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&rep)
+                            .map_err(|e| format!("JSON serialize failed: {e}"))?
+                    );
+                } else {
+                    println!("{}", rep.summary);
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let mut req = PairFirRequest::default();
+            req.left_state = left_state;
+            req.right_state = right_state;
+            req.position = position;
+            req.max_correction_db = max_correction_db;
+            req.target_mode = match target_mode.as_str() {
+                "average" => PairFirTargetMode::Average,
+                "left" => PairFirTargetMode::Left,
+                "right" => PairFirTargetMode::Right,
+                other => {
+                    return Err(format!(
+                        "invalid --target-mode '{other}' (expected average|left|right)"
+                    ));
+                }
+            };
+            req.linear_phase = linear_phase;
+            req.force_ignore_network_fault = force_ignore_network_fault;
+            let res = design_pair_matching_fir(&store, &req, AuthorKind::Cli)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!("{}", res.value.summary);
             }
             Ok(ExitCode::SUCCESS)
         }
