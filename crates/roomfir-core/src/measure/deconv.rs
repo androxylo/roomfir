@@ -130,8 +130,9 @@ pub fn deconvolve_sweep(
     let search_lo = expected_zero_lag.saturating_sub(max_neg_lag);
     let search_hi = if n_rec > n_inv {
         let max_full_sweep_lag = n_rec - n_inv;
+        // Accommodate WasapiHardwareTransceiver's 1.2 s DAC warm-up + 0.35 s capture pre-roll + OS jitter.
         let max_plausible_lag = ((0.25 * n_inv as f64).round() as usize)
-            .max((1.25 * fs).round() as usize);
+            .max((2.0 * fs).round() as usize);
         (expected_zero_lag + max_full_sweep_lag.min(max_plausible_lag) + 1).min(conv_len)
     } else {
         conv_len
