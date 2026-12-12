@@ -630,7 +630,9 @@ fn affected_ways(state: &XoState, project: &XoProject) -> BTreeSet<String> {
                 | ChangeOp::RemoveWay { way }
                 | ChangeOp::SetDriver { way, .. } => Some(way.clone()),
             };
-            if let Some(id) = w {
+            if let Some(id) = w
+                && (state.ways.contains_key(&id) || project.speaker.ways.contains(&id))
+            {
                 ways.insert(id);
             }
         }

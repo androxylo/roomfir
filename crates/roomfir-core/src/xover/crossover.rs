@@ -12,15 +12,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::xover::digest::{compute_and_store_digest, load_curves, load_digest, save_digest};
 use crate::xover::ingest::list_measurements;
-use crate::xover::null_test::{driver_center_spacing_m, is_quadrature_alignment};
-use crate::xover::schema::{
-    AuthorKind, CrossoverSummary, CurvesTable, MeasurementKind, Polarity, Side, TimingBasis,
-    XoMeasurementMeta,
+use crate::xover::null_test::{
+    driver_center_spacing_m, effective_xo_is_quadrature, meas_id_num,
 };
-use crate::xover::store::XoProjectStore;
+use crate::xover::schema::{
+    AuthorKind, CrossoverSummary, CurvesTable, FeatureType, MeasurementKind, Polarity, Side,
+    TimingBasis, XoMeasurementMeta,
+};
+use crate::xover::store::{ProjectLock, XoProjectStore};
 use crate::xover::timing_fit::{
-    SPEED_OF_SOUND_M_S, StoredTimingFits, TimingFitResult, fit_relative_delay,
-    geometric_prior_delay_s, load_stored_timing_fits, reconstruct_band_min_phase_rad,
+    SPEED_OF_SOUND_M_S, StoredTimingFits, TimingFitResult, fit_relative_delay_with_fs,
+    geometric_prior_delay_s, load_stored_timing_fits, reconstruct_band_min_phase_rad_with_fs,
     record_timing_fit,
 };
 
@@ -69,7 +71,11 @@ pub fn evaluate_crossover(
     let all = list_measurements(store)?;
     let find_latest = |pred: &dyn Fn(&XoMeasurementMeta) -> bool| -> Option<XoMeasurementMeta> {
         let mut m: Vec<XoMeasurementMeta> = all.iter().filter(|x| pred(x)).cloned().collect();
-        m.sort_by(|a, b| b.id.cmp(&a.id));
+        m.sort_by(|a, b| {
+            meas_id_num(&b.id)
+                .cmp(&meas_id_num(&a.id))
+                .then_with(|| b.id.cmp(&a.id))
+        });
         m.into_iter().next()
     };
 
@@ -97,15 +103,31 @@ pub fn evaluate_crossover(
         format!("missing driver_solo measurement for way '{way_b}' (state={state_id}, pos={position})")
     })?;
 
-    let sum_meta = find_latest(&|m| {
-        m.side == side
-            && m.state.as_deref() == Some(state_id)
-            && m.position == position
-            && ((m.kind == MeasurementKind::PairSum && m.crossover.as_deref() == Some(crossover_id))
-                || (m.kind == MeasurementKind::Summed
-                    && m.active_ways.contains(way_a)
-                    && m.active_ways.contains(way_b)))
-    });
+    let sum_meta = {
+        let mut m: Vec<XoMeasurementMeta> = all
+            .iter()
+            .filter(|m| {
+                m.side == side
+                    && m.state.as_deref() == Some(state_id)
+                    && m.position == position
+                    && ((m.kind == MeasurementKind::PairSum
+                        && m.crossover.as_deref() == Some(crossover_id))
+                        || (m.kind == MeasurementKind::Summed
+                            && m.active_ways.contains(way_a)
+                            && m.active_ways.contains(way_b)))
+            })
+            .cloned()
+            .collect();
+        // Prefer exact pair_sum over full summed, then highest numeric ID (C-18)
+        m.sort_by(|a, b| {
+            let rank = |k: MeasurementKind| if k == MeasurementKind::PairSum { 0 } else { 1 };
+            rank(a.kind)
+                .cmp(&rank(b.kind))
+                .then_with(|| meas_id_num(&b.id).cmp(&meas_id_num(&a.id)))
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        m.into_iter().next()
+    };
 
     let null_meta = find_latest(&|m| {
         m.side == side
@@ -148,18 +170,36 @@ pub fn evaluate_crossover(
     // 1. Acoustic crossover frequency: intersection of solo magnitudes in [fx/3 .. 3*fx]
     let acoustic_xo_hz = find_crossover_intersection(&freqs, &mag_a, &mag_b, &valid_both, xo.target_hz)?;
 
-    // 2. Level at crossover relative to summed reference level (or passband average)
+    let mut warnings = Vec::new();
+
+    // 2. Level at crossover relative to project ref_band_hz excluding the xo notch region (C-16)
+    let ref_band = project.goals.target.ref_band_hz;
     let ref_level = if let Some(ref sc) = sum_curves {
-        let vals: Vec<f64> = sc
+        let vals_excl: Vec<f64> = sc
             .rows
             .iter()
-            .filter(|r| r.valid && (300.0..=3000.0).contains(&r.freq_hz))
+            .filter(|r| {
+                r.valid
+                    && r.freq_hz >= ref_band[0]
+                    && r.freq_hz <= ref_band[1]
+                    && !(r.freq_hz >= acoustic_xo_hz * 0.7 && r.freq_hz <= acoustic_xo_hz * 1.4)
+            })
             .map(|r| r.spl_db_s6)
             .collect();
-        if vals.is_empty() {
-            interp_at_freq(&freqs, &mag_a, acoustic_xo_hz) + 6.0
+        let vals = if vals_excl.len() >= 5 {
+            vals_excl
         } else {
+            sc.rows
+                .iter()
+                .filter(|r| r.valid && r.freq_hz >= ref_band[0] && r.freq_hz <= ref_band[1])
+                .map(|r| r.spl_db_s6)
+                .collect()
+        };
+        if !vals.is_empty() {
             vals.iter().sum::<f64>() / vals.len() as f64
+        } else {
+            let da = load_digest(store, &solo_a.id)?;
+            da.facts.ref_level_db
         }
     } else {
         let da = load_digest(store, &solo_a.id)?;
@@ -167,35 +207,86 @@ pub fn evaluate_crossover(
     };
     let level_at_xo_db = interp_at_freq(&freqs, &mag_a, acoustic_xo_hz) - ref_level;
 
-    // 3. Acoustic slopes (1 to 2 octaves beyond acoustic_xo_hz in stopband direction)
-    let slope_a = measure_slope_db_oct(
+    // 3. Acoustic slopes (1 to 2 octaves beyond acoustic_xo_hz in stopband direction, C-4:
+    //    no hardcoded 800 Hz clamp — intersect with valid bins so 3-way 400 Hz X1 works cleanly)
+    let slope_a = match measure_slope_db_oct_min_span(
         &curves_a,
         acoustic_xo_hz * 2.0,
         (acoustic_xo_hz * 4.0).min(18_000.0),
-    );
-    let slope_b = measure_slope_db_oct(
+        0.35,
+    ) {
+        Some(s) => s,
+        None => {
+            warnings.push(format!(
+                "insufficient valid stopband bins for way '{way_a}' slope above {:.0} Hz",
+                acoustic_xo_hz * 2.0
+            ));
+            0.0
+        }
+    };
+    let slope_b = match measure_slope_db_oct_min_span(
         &curves_b,
-        (acoustic_xo_hz * 0.25).max(800.0),
-        (acoustic_xo_hz * 0.5).max(850.0),
-    );
+        acoustic_xo_hz * 0.25,
+        acoustic_xo_hz * 0.5,
+        0.35,
+    ) {
+        Some(s) => s,
+        None => {
+            warnings.push(format!(
+                "insufficient valid stopband bins for way '{way_b}' slope below {:.0} Hz (check D11 floor or gate)",
+                acoustic_xo_hz * 0.5
+            ));
+            0.0
+        }
+    };
     let slope_symmetry = slope_a.abs() - slope_b.abs();
 
-    // 4. Stopband breakup check on lower driver (max peak in [1.5*xo .. 10 kHz] vs ref_level)
-    let stopband_breakup_db = curves_a
-        .rows
+    // 4. Stopband breakup check on lower driver: genuine detected spectral peaks >= 2*xo
+    //    above the FDW sidelobe floor (C-6: reuses digest's curvature-aware features so a
+    //    monotonic filter skirt or deep stopband sidelobe floor is never reported as breakup)
+    let da_for_breakup = load_digest(store, &solo_a.id)?;
+    let raw_a: Vec<f64> = curves_a.rows.iter().map(|r| r.spl_db).collect();
+    let stopband_breakup_db = da_for_breakup
+        .facts
+        .features
         .iter()
-        .filter(|r| r.valid && r.freq_hz >= acoustic_xo_hz * 1.5 && r.freq_hz <= 10_000.0)
-        .map(|r| r.spl_db - ref_level)
+        .filter(|feat| {
+            feat.feature_type == FeatureType::Peak
+                && feat.f_hz >= acoustic_xo_hz * 2.0
+                && feat.f_hz <= 16_000.0
+                && feat.magnitude_db >= 2.5
+        })
+        .map(|feat| interp_at_freq(&freqs, &raw_a, feat.f_hz) - ref_level)
+        .filter(|&rel_db| rel_db >= -38.0)
         .fold(None, |acc: Option<f64>, v| {
-            Some(acc.map(|m| m.max(v)).unwrap_or(v))
+            Some(acc.map_or(v, |m| m.max(v)))
         });
 
-    // 5. Determine timing basis & relative delay for phase metrics (§6.3, §6.5)
-    let pol_a = state.ways.get(way_a).map(|w| w.polarity).unwrap_or(Polarity::Normal);
-    let pol_b = state.ways.get(way_b).map(|w| w.polarity).unwrap_or(Polarity::Normal);
+    // 5. Determine timing basis & relative delay for phase metrics (§6.3, §6.5, C-3, C-5, C-17)
+    // Prefer effective_polarity recorded on sum_meta when present (respects polarity_override)
+    let pol_a = sum_meta
+        .as_ref()
+        .and_then(|sm| sm.effective_polarity.get(way_a).copied())
+        .or_else(|| state.ways.get(way_a).map(|w| w.polarity))
+        .unwrap_or(Polarity::Normal);
+    let pol_b = sum_meta
+        .as_ref()
+        .and_then(|sm| sm.effective_polarity.get(way_b).copied())
+        .or_else(|| state.ways.get(way_b).map(|w| w.polarity))
+        .unwrap_or(Polarity::Normal);
     let rel_pol = pol_a.xor(pol_b);
 
-    let mut warnings = Vec::new();
+    let driver_fs_a = project
+        .drivers
+        .get(way_a)
+        .and_then(|d| d.datasheet.as_ref())
+        .and_then(|ds| ds.fs_hz);
+    let driver_fs_b = project
+        .drivers
+        .get(way_b)
+        .and_then(|d| d.datasheet.as_ref())
+        .and_then(|ds| ds.fs_hz);
+
     let mut timing_fit_res: Option<TimingFitResult> = None;
 
     let (timing_basis, fitted_tau_s, level_drift_db) =
@@ -207,7 +298,7 @@ pub fn evaluate_crossover(
             let spacing_m = driver_center_spacing_m(&project, way_a, way_b).unwrap_or(0.2);
             let search_half = spacing_m / SPEED_OF_SOUND_M_S + 0.0005;
             let prior = geometric_prior_delay_s(&project, way_a, way_b, position);
-            match fit_relative_delay(
+            match fit_relative_delay_with_fs(
                 &curves_a,
                 &curves_b,
                 sc,
@@ -216,28 +307,52 @@ pub fn evaluate_crossover(
                 xo.target_hz,
                 search_half,
                 prior,
+                driver_fs_a,
+                driver_fs_b,
             ) {
                 Ok(mut fit) => {
-                    let _ = record_timing_fit(store, side, crossover_id, position, state_id, &mut fit);
                     if fit.ambiguous {
+                        // C-5: do not publish guessed Estimated phase metrics or overwrite stored tau
                         warnings.push(
-                            "timing_fit is cycle-ambiguous (add baffle_position_mm/acoustic_depth_mm prior or a null_reverse measurement)".to_string(),
+                            "timing_fit is cycle-ambiguous; phase metrics withheld (add baffle_position_mm/acoustic_depth_mm prior or a null_reverse measurement)".to_string(),
                         );
+                        timing_fit_res = Some(fit);
+                        (TimingBasis::None, None, 0.0)
+                    } else {
+                        let _ = record_timing_fit(
+                            store,
+                            side,
+                            crossover_id,
+                            position,
+                            state_id,
+                            &mut fit,
+                        );
+                        if fit.position_drift_detected {
+                            warnings.push(format!(
+                                "position_drift: fitted tau jumped from {:?} ms to {:.4} ms (> 0.02 ms)",
+                                fit.previous_tau_ms, fit.tau_ms
+                            ));
+                        }
+                        let tau_s = fit.tau_ms * 1e-3;
+                        let g_db = fit.level_drift_db;
+                        timing_fit_res = Some(fit);
+                        (TimingBasis::Estimated, Some(tau_s), g_db)
                     }
-                    if fit.position_drift_detected {
-                        warnings.push(format!(
-                            "position_drift: fitted tau jumped from {:?} ms to {:.4} ms (> 0.02 ms)",
-                            fit.previous_tau_ms, fit.tau_ms
-                        ));
-                    }
-                    let tau_s = fit.tau_ms * 1e-3;
-                    let g_db = fit.level_drift_db;
-                    timing_fit_res = Some(fit);
-                    (TimingBasis::Estimated, Some(tau_s), g_db)
                 }
                 Err(e) => {
-                    warnings.push(format!("timing_fit unavailable: {e}"));
-                    (TimingBasis::None, None, 0.0)
+                    // C-17: fall back to a previously stored unambiguous tau if available
+                    let stored = load_stored_timing_fits(store).unwrap_or_default();
+                    let key = StoredTimingFits::key(side, crossover_id, position);
+                    if let Some(entry) = stored.entries.get(&key) {
+                        warnings.push(format!(
+                            "timing_fit failed ({e}); fell back to stored tau {:.4} ms from {}",
+                            entry.tau_ms, entry.state_id
+                        ));
+                        (TimingBasis::Estimated, Some(entry.tau_ms * 1e-3), 0.0)
+                    } else {
+                        warnings.push(format!("timing_fit unavailable: {e}"));
+                        (TimingBasis::None, None, 0.0)
+                    }
                 }
             }
         } else {
@@ -254,8 +369,8 @@ pub fn evaluate_crossover(
             }
         };
 
-    // 6. Phase difference, tracking bandwidth, and summation error when phase-valid
-    let intended_phase_deg = if is_quadrature_alignment(xo.alignment_intent.as_deref()) {
+    // 6. Phase difference, tracking bandwidth, and summation error when phase-valid (C-9)
+    let intended_phase_deg = if effective_xo_is_quadrature(xo, Some(&state)) {
         90.0
     } else {
         0.0
@@ -269,12 +384,12 @@ pub fn evaluate_crossover(
             let mp_a = if use_measured_phase {
                 Vec::new()
             } else {
-                reconstruct_band_min_phase_rad(&curves_a)
+                reconstruct_band_min_phase_rad_with_fs(&curves_a, driver_fs_a)
             };
             let mp_b = if use_measured_phase {
                 Vec::new()
             } else {
-                reconstruct_band_min_phase_rad(&curves_b)
+                reconstruct_band_min_phase_rad_with_fs(&curves_b, driver_fs_b)
             };
             let mut dphi_deg = vec![0.0; freqs.len()];
             let mut sum_err_sq = Vec::new();
@@ -382,16 +497,18 @@ pub fn evaluate_crossover(
         summation_error_rms_db,
     };
 
-    // Write CrossoverSummary onto the involved measurements' digests (§11 X6)
+    // Write CrossoverSummary onto the involved measurements' digests under ProjectLock (§11 X6, C-25)
+    let _lock = ProjectLock::acquire(store.root())?;
     for mid in [Some(solo_a.id.as_str()), Some(solo_b.id.as_str()), sum_meta.as_ref().map(|m| m.id.as_str())]
         .into_iter()
         .flatten()
     {
         if let Ok(mut d) = load_digest(store, mid) {
             d.crossover_eval = Some(summary.clone());
-            let _ = save_digest(store, &d);
+            save_digest(store, &d)?;
         }
     }
+    drop(_lock);
 
     Ok(CrossoverEvaluation {
         slope_a_label: approx_slope_label(slope_a),
@@ -462,15 +579,24 @@ fn find_crossover_intersection(
     }
 }
 
-fn measure_slope_db_oct(curves: &CurvesTable, f_lo: f64, f_hi: f64) -> f64 {
+fn measure_slope_db_oct_min_span(
+    curves: &CurvesTable,
+    f_lo: f64,
+    f_hi: f64,
+    min_oct_span: f64,
+) -> Option<f64> {
     let pts: Vec<(f64, f64)> = curves
         .rows
         .iter()
-        .filter(|r| r.valid && r.freq_hz >= f_lo && r.freq_hz <= f_hi)
+        .filter(|r| r.valid && r.freq_hz >= f_lo && r.freq_hz <= f_hi && r.spl_db_s6.is_finite())
         .map(|r| (r.freq_hz.log2(), r.spl_db_s6))
         .collect();
-    if pts.len() < 3 {
-        return 0.0;
+    if pts.len() < 8 {
+        return None;
+    }
+    let span_oct = pts.last().unwrap().0 - pts.first().unwrap().0;
+    if span_oct < min_oct_span {
+        return None;
     }
     let mx = pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64;
     let my = pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64;
@@ -480,7 +606,7 @@ fn measure_slope_db_oct(curves: &CurvesTable, f_lo: f64, f_hi: f64) -> f64 {
         num += (x - mx) * (y - my);
         den += (x - mx) * (x - mx);
     }
-    if den > 1e-12 { num / den } else { 0.0 }
+    if den > 1e-12 { Some(num / den) } else { None }
 }
 
 fn interp_at_freq(freqs: &[f64], vals: &[f64], target: f64) -> f64 {

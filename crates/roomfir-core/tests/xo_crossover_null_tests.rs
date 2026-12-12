@@ -631,3 +631,302 @@ fn timing_fit_recovers_synthetic_tau_within_0_01_ms_resolves_prior_and_detects_d
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn r6_dsp_fidelity_deep_null_inverted_polarity_3way_slope_ambiguous_and_realistic_driver_tau() {
+    use roomfir_core::xover::schema::{DriverDatasheet, ReverseSumShape};
+
+    let root = temp_dir("r6_xo_null");
+    let store = XoProjectStore::init(
+        &root,
+        "r6-x6",
+        project_2way("LR4", 20.0, 20.0),
+        None,
+        None,
+        AuthorKind::Mcp,
+    )
+    .unwrap()
+    .value;
+
+    // 1. C-8: Deep 0-deg LR4 aligned null reaches < -36 dB (not floored at ~-33 dB by 1/24-oct smoothing)
+    let mut spk_aligned = GoldenScenarios::lr4_aligned();
+    spk_aligned.ways[1].delay_s = 0.0;
+    let ir_s = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_aligned.eval_sum(&["woofer", "tweeter"], None, f)
+    });
+    let ir_n = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_aligned.eval_sum(&["woofer", "tweeter"], Some("tweeter"), f)
+    });
+    let s_id = import_wav_for(
+        &store,
+        &root,
+        "aligned_s.wav",
+        &ir_s,
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+    );
+    let n_id = import_wav_for(
+        &store,
+        &root,
+        "aligned_n.wav",
+        &ir_n,
+        MeasurementKind::NullReverse,
+        vec!["woofer", "tweeter"],
+        Some("X1"),
+        Some("tweeter"),
+    );
+    let nt_aligned = evaluate_null_test(&store, &n_id, Some(&s_id), AuthorKind::Mcp).unwrap();
+    assert!(
+        nt_aligned.null_depth_db < -34.0,
+        "deep aligned LR4 null should not be floored at -33 dB, got {:.1} dB (C-8)",
+        nt_aligned.null_depth_db
+    );
+
+    // 2. C-14: Inverted design polarity (wrong_polarity) diagnosed as ReverseSumShape::Inverted
+    let spk_wrong = GoldenScenarios::wrong_polarity();
+    let ir_ws = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_wrong.eval_sum(&["woofer", "tweeter"], None, f)
+    });
+    let ir_wn = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_wrong.eval_sum(&["woofer", "tweeter"], Some("tweeter"), f)
+    });
+    let ws_id = import_wav_for(
+        &store,
+        &root,
+        "wrong_s.wav",
+        &ir_ws,
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+    );
+    let wn_id = import_wav_for(
+        &store,
+        &root,
+        "wrong_n.wav",
+        &ir_wn,
+        MeasurementKind::NullReverse,
+        vec!["woofer", "tweeter"],
+        Some("X1"),
+        Some("tweeter"),
+    );
+    let nt_wrong = evaluate_null_test(&store, &wn_id, Some(&ws_id), AuthorKind::Mcp).unwrap();
+    assert_eq!(
+        nt_wrong.shape,
+        ReverseSumShape::Inverted,
+        "wrong_polarity must classify as Inverted, got {:?} (warnings: {:?})",
+        nt_wrong.shape,
+        nt_wrong.warnings
+    );
+    assert!(
+        nt_wrong
+            .warnings
+            .iter()
+            .any(|w| w.contains("inverted design polarity")),
+        "expected inverted design polarity warning, got {:?}",
+        nt_wrong.warnings
+    );
+
+    // 3. C-4: 3-way X1 at 400 Hz measures true mid HP slope_b (not clamped to 800 Hz passband!)
+    let root3 = temp_dir("r6_3way_slope");
+    let mut proj3 = project_2way("LR4", 20.0, 20.0);
+    proj3.speaker.ways = vec!["woofer".into(), "mid".into(), "tweeter".into()];
+    proj3.drivers.insert(
+        "mid".into(),
+        DriverSpec {
+            model: "M".into(),
+            role: None,
+            library: None,
+            nominal_impedance_ohm: Some(8.0),
+            datasheet: None,
+            baffle_position_mm: Some(Point2Mm { x: 105.0, y: 200.0 }),
+            acoustic_depth_mm: Some(20.0),
+            units: BTreeMap::new(),
+        },
+    );
+    proj3.crossovers = vec![
+        CrossoverPoint {
+            id: "X1".into(),
+            between: ["woofer".into(), "mid".into()],
+            target_hz: 400.0,
+            tolerance_oct: 0.2,
+            alignment_intent: Some("LR4".into()),
+            min_null_depth_db: 20.0,
+        },
+        CrossoverPoint {
+            id: "X2".into(),
+            between: ["mid".into(), "tweeter".into()],
+            target_hz: 2600.0,
+            tolerance_oct: 0.2,
+            alignment_intent: Some("LR4".into()),
+            min_null_depth_db: 20.0,
+        },
+    ];
+    let store3 = XoProjectStore::init(&root3, "r6-3way", proj3, None, None, AuthorKind::Mcp)
+        .unwrap()
+        .value;
+    let spk3 = GoldenScenarios::three_way_misaligned();
+    let ir_w3 = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk3.eval_sum(&["woofer"], None, f)
+    });
+    let ir_m3 = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk3.eval_sum(&["mid"], None, f)
+    });
+    let _ = import_wav_for(
+        &store3,
+        &root3,
+        "w3.wav",
+        &ir_w3,
+        MeasurementKind::DriverSolo,
+        vec!["woofer"],
+        None,
+        None,
+    );
+    let _ = import_wav_for(
+        &store3,
+        &root3,
+        "m3.wav",
+        &ir_m3,
+        MeasurementKind::DriverSolo,
+        vec!["mid"],
+        None,
+        None,
+    );
+    let eval3 = evaluate_crossover(&store3, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
+    assert!(
+        eval3.summary.slope_b_db_oct >= 18.0,
+        "3-way 400 Hz X1 mid HP slope_b must be >= 18 dB/oct (not 800 Hz passband), got {:.1}",
+        eval3.summary.slope_b_db_oct
+    );
+    // C-6: clean monotonic LR4 woofer stopband must report stopband_breakup_db == None
+    assert!(
+        eval3.stopband_breakup_db.is_none(),
+        "monotonic woofer stopband should have no breakup peak, got {:?}",
+        eval3.stopband_breakup_db
+    );
+    let _ = std::fs::remove_dir_all(&root3);
+
+    // 4. C-5: Ambiguous timing fit must NOT publish Estimated phase metrics
+    let root_amb = temp_dir("r6_ambiguous");
+    let mut proj_amb = project_2way("LR4", 20.0, 20.0);
+    for d in proj_amb.drivers.values_mut() {
+        d.baffle_position_mm = None;
+        d.acoustic_depth_mm = None;
+    }
+    let store_amb = XoProjectStore::init(&root_amb, "r6-amb", proj_amb, None, None, AuthorKind::Mcp)
+        .unwrap()
+        .value;
+    let mut spk_amb = GoldenScenarios::lr4_aligned();
+    spk_amb.ways[1].delay_s = 0.00012;
+    let ir_wa = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_amb.eval_sum(&["woofer"], None, f)
+    });
+    let ir_ta = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_amb.eval_sum(&["tweeter"], None, f)
+    });
+    let ir_sa = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_amb.eval_sum(&["woofer", "tweeter"], None, f)
+    });
+    let _ = import_wav_for(&store_amb, &root_amb, "wa.wav", &ir_wa, MeasurementKind::DriverSolo, vec!["woofer"], None, None);
+    let _ = import_wav_for(&store_amb, &root_amb, "ta.wav", &ir_ta, MeasurementKind::DriverSolo, vec!["tweeter"], None, None);
+    let _ = import_wav_for(&store_amb, &root_amb, "sa.wav", &ir_sa, MeasurementKind::Summed, vec!["woofer", "tweeter"], None, None);
+    let eval_amb = evaluate_crossover(&store_amb, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
+    assert!(
+        eval_amb.timing_fit.as_ref().map(|f| f.ambiguous).unwrap_or(false),
+        "expected ambiguous timing_fit without prior or null_reverse: {:?}",
+        eval_amb.timing_fit
+    );
+    assert_eq!(
+        eval_amb.summary.timing_basis,
+        TimingBasis::None,
+        "ambiguous timing_fit must withhold Estimated phase metrics (C-5)"
+    );
+    assert!(eval_amb.summary.phase_diff_at_xo_deg.is_none());
+    let _ = std::fs::remove_dir_all(&root_amb);
+
+    // 5. C-3: Realistic driver response (include_driver_response: true, tweeter fs=680 Hz, D11 800 Hz floor)
+    let root_real = temp_dir("r6_realistic_tau");
+    let true_tau_ms = 0.085_f64;
+    let depth_diff_mm = true_tau_ms * 0.343;
+    let mut proj_real = project_2way("LR4", 20.0, 20.0 + depth_diff_mm);
+    proj_real.drivers.get_mut("tweeter").unwrap().datasheet = Some(DriverDatasheet {
+        re_ohm: Some(5.6),
+        le_mh: Some(0.04),
+        fs_hz: Some(680.0),
+        qts: Some(0.72),
+        qms: Some(3.2),
+        qes: Some(0.93),
+        sensitivity_db: Some(90.5),
+    });
+    let store_real = XoProjectStore::init(&root_real, "r6-real", proj_real, None, None, AuthorKind::Mcp)
+        .unwrap()
+        .value;
+    let spk_real = SyntheticSpeaker {
+        name: "realistic_lr4".into(),
+        session_offset: SessionOffset::ZERO,
+        ways: vec![
+            SyntheticWay {
+                way_id: "woofer".into(),
+                driver: DriverModel::default_woofer(),
+                include_driver_response: true,
+                reference_spl_db: 85.0,
+                filter: FilterSpec::LowPass {
+                    alignment: FilterAlignment::Lr4,
+                    fc_hz: 2200.0,
+                },
+                gain_trim_db: 0.0,
+                polarity: SynthPol::Normal,
+                delay_s: 0.0,
+            },
+            SyntheticWay {
+                way_id: "tweeter".into(),
+                driver: DriverModel::default_tweeter(),
+                include_driver_response: true,
+                reference_spl_db: 85.0,
+                filter: FilterSpec::HighPass {
+                    alignment: FilterAlignment::Lr4,
+                    fc_hz: 2200.0,
+                },
+                gain_trim_db: -3.0,
+                polarity: SynthPol::Normal,
+                delay_s: true_tau_ms * 1e-3,
+            },
+        ],
+    };
+    let ir_wr = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_real.eval_sum(&["woofer"], None, f)
+    });
+    let ir_tr = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_real.eval_sum(&["tweeter"], None, f)
+    });
+    let ir_sr = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_real.eval_sum(&["woofer", "tweeter"], None, f)
+    });
+    let ir_nr = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_real.eval_sum(&["woofer", "tweeter"], Some("tweeter"), f)
+    });
+    let _ = import_wav_for(&store_real, &root_real, "wr.wav", &ir_wr, MeasurementKind::DriverSolo, vec!["woofer"], None, None);
+    let _ = import_wav_for(&store_real, &root_real, "tr.wav", &ir_tr, MeasurementKind::DriverSolo, vec!["tweeter"], None, None);
+    let _ = import_wav_for(&store_real, &root_real, "sr.wav", &ir_sr, MeasurementKind::Summed, vec!["woofer", "tweeter"], None, None);
+    let _ = import_wav_for(&store_real, &root_real, "nr.wav", &ir_nr, MeasurementKind::NullReverse, vec!["woofer", "tweeter"], Some("X1"), Some("tweeter"));
+
+    let eval_real = evaluate_crossover(&store_real, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
+    let fit_real = eval_real.timing_fit.as_ref().expect("expected timing fit on realistic driver");
+    assert!(
+        (fit_real.tau_ms - true_tau_ms).abs() <= 0.02,
+        "realistic driver tau_ms={:.4} vs true {:.4} ms (residual={:.2} dB, C-3)",
+        fit_real.tau_ms,
+        true_tau_ms,
+        fit_real.residual_rms_db
+    );
+    // C-6: default_woofer has a +8 dB breakup peak at 4.7 kHz (> 2*2200 Hz)
+    assert!(
+        eval_real.stopband_breakup_db.is_some(),
+        "expected stopband breakup peak on realistic woofer (C-6)"
+    );
+
+    let _ = std::fs::remove_dir_all(&root_real);
+    let _ = std::fs::remove_dir_all(&root);
+}

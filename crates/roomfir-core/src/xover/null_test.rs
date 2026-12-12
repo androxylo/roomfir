@@ -5,13 +5,14 @@
 //! alignment-dependent interpretation (§6.4).
 
 use crate::analysis::smoothing::smooth_fractional_octave;
+use crate::xover::bands::derive_band_plan;
 use crate::xover::digest::{compute_and_store_digest, load_curves, load_digest, save_digest};
 use crate::xover::ingest::{list_measurements, load_measurement_meta};
 use crate::xover::schema::{
-    AuthorKind, BandVerdict, CurvesTable, MeasurementKind, NullTestSummary, ReverseSumShape, Side,
-    XoMeasurementMeta, XoProject,
+    AuthorKind, BandVerdict, CrossoverPoint, CurvesTable, MeasurementKind, NullTestSummary,
+    ReverseSumShape, Side, XoMeasurementMeta, XoProject, XoState,
 };
-use crate::xover::store::XoProjectStore;
+use crate::xover::store::{ProjectLock, XoProjectStore};
 
 /// Evaluate a reverse-polarity null measurement (`null_reverse`), automatically pairing it with
 /// a matching `summed`/`pair_sum` (`S`) if present, updating its digest, and returning the
@@ -59,10 +60,16 @@ pub fn evaluate_null_test(
         None => (None, None),
     };
 
-    let mut summary = compute_null_metrics(
+    let state: Option<XoState> = null_meta
+        .state
+        .as_deref()
+        .and_then(|sid| store.load_state(sid).ok());
+
+    let mut summary = compute_null_metrics_with_state(
         &null_curves,
         sum_curves_opt.as_ref(),
         xo,
+        state.as_ref(),
         &null_meta,
         sum_meta.as_ref(),
         &project,
@@ -70,7 +77,8 @@ pub fn evaluate_null_test(
     )?;
     summary.paired_sum = paired_sum_id;
 
-    // Persist into the null measurement's digest and update its xo band evaluation
+    // Persist into the null measurement's digest under ProjectLock (C-25)
+    let _lock = ProjectLock::acquire(store.root())?;
     let mut updated = load_digest(store, null_measurement_id)?;
     updated.null_test = Some(summary.clone());
     let target_band_name = format!("xo:{xo_id}");
@@ -98,6 +106,11 @@ pub fn evaluate_null_test(
             "Quadrature crossover {} (BW odd-order): N-S at {:.0} Hz = {:.1} dB (expected ~0 dB; no deep null expected).",
             xo_id, summary.null_freq_hz, summary.null_depth_db
         )
+    } else if summary.shape == ReverseSumShape::Inverted {
+        format!(
+            "Inverted design polarity suspected on {}: design sum S cancels deeply while reverse-polarity N sums (N-S = {:+.1} dB at {:.0} Hz).",
+            xo_id, summary.null_depth_db, summary.null_freq_hz
+        )
     } else {
         format!(
             "Reverse null at {:.0} Hz ({:+.2} oct vs {:.0} Hz target), {:.1} dB deep (~{:.1} deg equiv phase error, shape {:?}).",
@@ -110,6 +123,7 @@ pub fn evaluate_null_test(
         )
     };
     save_digest(store, &updated)?;
+    drop(_lock);
 
     Ok(summary)
 }
@@ -134,19 +148,47 @@ pub fn find_paired_sum(
                             .all(|w| m.active_ways.contains(w))))
         })
         .collect();
-    // Prefer exact pair_sum over summed, then most recent ID
+    // Prefer exact pair_sum over summed, then highest numeric ID (C-18)
     candidates.sort_by(|a, b| {
         let rank = |k: MeasurementKind| if k == MeasurementKind::PairSum { 0 } else { 1 };
-        rank(a.kind).cmp(&rank(b.kind)).then_with(|| b.id.cmp(&a.id))
+        rank(a.kind)
+            .cmp(&rank(b.kind))
+            .then_with(|| meas_id_num(&b.id).cmp(&meas_id_num(&a.id)))
+            .then_with(|| b.id.cmp(&a.id))
     });
     Ok(candidates.into_iter().next())
 }
 
-/// Core null-test math operating on 1/24-oct smoothed curves within `[fx/2 .. 2*fx]` (§6.4).
+/// Core null-test math operating on 1/24-oct smoothed curves (for robust location/shape) and
+/// unsmoothed 1/48-oct ratio at the minimum (for exact deep-null depth without smoothing floor)
+/// within the crossover's band-plan window (§6.4, C-8, C-9, C-14, C-18).
 pub fn compute_null_metrics(
     null_curves: &CurvesTable,
     sum_curves: Option<&CurvesTable>,
-    xo: &crate::xover::schema::CrossoverPoint,
+    xo: &CrossoverPoint,
+    null_meta: &XoMeasurementMeta,
+    sum_meta: Option<&XoMeasurementMeta>,
+    project: &XoProject,
+    gate_valid_above_hz: f64,
+) -> Result<NullTestSummary, String> {
+    compute_null_metrics_with_state(
+        null_curves,
+        sum_curves,
+        xo,
+        None,
+        null_meta,
+        sum_meta,
+        project,
+        gate_valid_above_hz,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_null_metrics_with_state(
+    null_curves: &CurvesTable,
+    sum_curves: Option<&CurvesTable>,
+    xo: &CrossoverPoint,
+    state: Option<&XoState>,
     null_meta: &XoMeasurementMeta,
     sum_meta: Option<&XoMeasurementMeta>,
     project: &XoProject,
@@ -156,20 +198,35 @@ pub fn compute_null_metrics(
     let n_raw: Vec<f64> = null_curves.rows.iter().map(|r| r.spl_db).collect();
     let n_s24 = smooth_fractional_octave(&freqs, &n_raw, 1.0 / 24.0)?;
 
-    let s_s24 = match sum_curves {
+    let (s_raw_opt, s_s24) = match sum_curves {
         Some(sc) if sc.rows.len() == null_curves.rows.len() => {
             let s_raw: Vec<f64> = sc.rows.iter().map(|r| r.spl_db).collect();
-            Some(smooth_fractional_octave(&freqs, &s_raw, 1.0 / 24.0)?)
+            let s_sm = smooth_fractional_octave(&freqs, &s_raw, 1.0 / 24.0)?;
+            (Some(s_raw), Some(s_sm))
         }
-        _ => None,
+        _ => (None, None),
     };
 
-    let xo_lo = xo.target_hz * 0.5;
-    let xo_hi = xo.target_hz * 2.0;
+    // Derive crossover band range from the project band plan when present (C-18)
+    let bands = derive_band_plan(project);
+    let target_band_name = format!("xo:{}", xo.id);
+    let [xo_lo, xo_hi] = bands
+        .iter()
+        .find(|b| b.name == target_band_name)
+        .map(|b| b.range_hz)
+        .unwrap_or([xo.target_hz * 0.5, xo.target_hz * 2.0]);
+
+    // AND valid masks of null_curves and sum_curves when paired (C-18)
     let idxs: Vec<usize> = freqs
         .iter()
         .enumerate()
-        .filter(|&(i, &f)| null_curves.rows[i].valid && f >= xo_lo && f <= xo_hi)
+        .filter(|&(i, &f)| {
+            let s_valid = sum_curves
+                .and_then(|sc| sc.rows.get(i))
+                .map(|r| r.valid)
+                .unwrap_or(true);
+            null_curves.rows[i].valid && s_valid && f >= xo_lo && f <= xo_hi
+        })
         .map(|(i, _)| i)
         .collect();
     if idxs.len() < 5 {
@@ -179,35 +236,62 @@ pub fn compute_null_metrics(
         ));
     }
 
-    // Difference curve: N_dB - S_dB (or N_dB relative to its own band edge reference if no S)
-    let diff_db: Vec<f64> = if let Some(ref s) = s_s24 {
-        (0..freqs.len()).map(|i| n_s24[i] - s[i]).collect()
+    // Difference curves:
+    // - diff_s24 for robust location, width, shape, and inverted-polarity detection
+    // - diff_raw (unsmoothed 1/48-oct N_dB - S_dB) for exact depth at deep nulls (C-8)
+    let (diff_db, diff_raw_db): (Vec<f64>, Vec<f64>) = if let (Some(s_sm), Some(s_r)) =
+        (s_s24.as_ref(), s_raw_opt.as_ref())
+    {
+        (
+            (0..freqs.len()).map(|i| n_s24[i] - s_sm[i]).collect(),
+            (0..freqs.len()).map(|i| n_raw[i] - s_r[i]).collect(),
+        )
     } else {
         // Fallback reference: median of N at band edges
-        let edge_ref = 0.5 * (n_s24[idxs[0]] + n_s24[*idxs.last().unwrap()]);
-        (0..freqs.len()).map(|i| n_s24[i] - edge_ref).collect()
+        let edge_ref_s = 0.5 * (n_s24[idxs[0]] + n_s24[*idxs.last().unwrap()]);
+        let edge_ref_r = 0.5 * (n_raw[idxs[0]] + n_raw[*idxs.last().unwrap()]);
+        (
+            (0..freqs.len()).map(|i| n_s24[i] - edge_ref_s).collect(),
+            (0..freqs.len()).map(|i| n_raw[i] - edge_ref_r).collect(),
+        )
     };
 
-    let quadrature_expected = is_quadrature_alignment(xo.alignment_intent.as_deref());
+    let quadrature_expected = effective_xo_is_quadrature(xo, state);
     let is_custom = xo
         .alignment_intent
         .as_deref()
         .map(|s| s.eq_ignore_ascii_case("custom"))
         .unwrap_or(false);
 
-    // Find global minimum of diff_db in the xo band
+    // Locate global minimum on 1/24-oct smoothed diff_db (robust against isolated noise notches)
     let (min_pos, &min_idx) = idxs
         .iter()
         .enumerate()
         .min_by(|(_, a), (_, b)| diff_db[**a].total_cmp(&diff_db[**b]))
         .unwrap();
 
-    // Parabolic sub-bin refinement when interior
-    let (null_freq_hz, null_depth_db) = if min_pos > 0 && min_pos + 1 < idxs.len() {
-        let i = min_idx;
-        let y0 = diff_db[i - 1];
-        let y1 = diff_db[i];
-        let y2 = diff_db[i + 1];
+    // Evaluate exact depth on unsmoothed diff_raw_db around min_idx (±2 bins) so deep LR4 nulls
+    // are not floored at ~-33 dB by separate 1/24-oct power smoothing of N and S (C-8).
+    let win_lo = min_pos.saturating_sub(2);
+    let win_hi = (min_pos + 2).min(idxs.len() - 1);
+    let best_raw_pos = (win_lo..=win_hi)
+        .min_by(|&a, &b| diff_raw_db[idxs[a]].total_cmp(&diff_raw_db[idxs[b]]))
+        .unwrap_or(min_pos);
+    let raw_idx = idxs[best_raw_pos];
+
+    // Parabolic sub-bin refinement on diff_raw_db (or diff_db if quadrature/shallow)
+    let use_raw_curve = s_raw_opt.is_some() && diff_raw_db[raw_idx] < diff_db[min_idx] - 0.1;
+    let (ref_pos, ref_idx, ref_curve) = if use_raw_curve {
+        (best_raw_pos, raw_idx, &diff_raw_db)
+    } else {
+        (min_pos, min_idx, &diff_db)
+    };
+
+    let (null_freq_hz, null_depth_db) = if ref_pos > 0 && ref_pos + 1 < idxs.len() {
+        let i = ref_idx;
+        let y0 = ref_curve[i - 1];
+        let y1 = ref_curve[i];
+        let y2 = ref_curve[i + 1];
         let denom = y0 - 2.0 * y1 + y2;
         if denom > 1e-12 {
             let delta = (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5);
@@ -215,10 +299,30 @@ pub fn compute_null_metrics(
             let d_ref = y1 - 0.25 * (y0 - y2) * delta;
             (f_ref, d_ref)
         } else {
-            (freqs[i], diff_db[i])
+            (freqs[i], ref_curve[i])
         }
     } else {
-        (freqs[min_idx], diff_db[min_idx])
+        (freqs[ref_idx], ref_curve[ref_idx])
+    };
+
+    // Detect inverted design polarity: design sum S cancels deeply relative to reverse N (C-14)
+    let mut inverted_polarity_warning: Option<String> = None;
+    let inverted_design = if let Some(ref s_sm) = s_s24 {
+        let min_s_minus_n = idxs
+            .iter()
+            .map(|&i| s_sm[i] - n_s24[i])
+            .fold(f64::INFINITY, f64::min);
+        if min_s_minus_n <= -12.0 && null_depth_db > -6.0 {
+            inverted_polarity_warning = Some(format!(
+                "inverted design polarity suspected: design sum S cancels by {:.1} dB relative to reverse-polarity N (flip one way's polarity)",
+                min_s_minus_n
+            ));
+            true
+        } else {
+            false
+        }
+    } else {
+        false
     };
 
     // Contiguous width where diff_db <= -10 dB around min_idx
@@ -239,11 +343,19 @@ pub fn compute_null_metrics(
     let null_offset_oct = (null_freq_hz / xo.target_hz).log2();
 
     // Invert r = 1 formula: |N|/|S| = tan(Δφ/2) => Δφ = 2 * atan(10^(depth/20))
-    let ratio = 10.0_f64.powf(null_depth_db.min(0.0) / 20.0);
-    let equiv_phase_error_deg = 2.0 * ratio.atan().to_degrees();
+    let equiv_phase_error_deg = if inverted_design {
+        180.0
+    } else {
+        let ratio = 10.0_f64.powf(null_depth_db.min(0.0) / 20.0);
+        2.0 * ratio.atan().to_degrees()
+    };
 
-    // Shape classification (check for double minimum first)
-    let shape = classify_null_shape(&idxs, &diff_db, null_depth_db, null_width_oct);
+    // Shape classification (check inverted polarity & double minimum first)
+    let shape = if inverted_design {
+        ReverseSumShape::Inverted
+    } else {
+        classify_null_shape(&idxs, &diff_db, null_depth_db, null_width_oct)
+    };
 
     // Alignment-dependent pass/fail
     let meets_target = if is_custom {
@@ -266,6 +378,9 @@ pub fn compute_null_metrics(
 
     // Practical requirements checks (§6.4)
     let mut warnings = Vec::new();
+    if let Some(inv_w) = inverted_polarity_warning {
+        warnings.push(inv_w);
+    }
     if let Some(pos) = project.measurement.positions.get(&null_meta.position) {
         if let Some(dist_m) = pos.distance_m {
             let spacing_m = driver_center_spacing_m(project, &xo.between[0], &xo.between[1]);
@@ -336,6 +451,37 @@ pub fn is_quadrature_alignment(intent: Option<&str>) -> bool {
     let lower = s.to_ascii_lowercase();
     let head = lower.split('@').next().unwrap_or(&lower).trim();
     head == "bw1" || head == "bw3" || head == "butterworth1" || head == "butterworth3"
+}
+
+/// Resolve whether a crossover expects quadrature (~90°) phase by checking both `xo.alignment_intent`
+/// and way-level `state.ways[w].alignment_intent` (ignoring way-level `@fc` intents targeting a
+/// different crossover point > 0.7 oct away, C-9).
+pub fn effective_xo_is_quadrature(xo: &CrossoverPoint, state: Option<&XoState>) -> bool {
+    if is_quadrature_alignment(xo.alignment_intent.as_deref()) {
+        return true;
+    }
+    if let Some(st) = state {
+        for way_id in &xo.between {
+            if let Some(intent) = st.ways.get(way_id).and_then(|w| w.alignment_intent.as_deref()) {
+                if let Some((_, fc_str)) = intent.split_once('@')
+                    && let Ok(fc) = crate::xover::units::parse_frequency(fc_str)
+                    && (fc / xo.target_hz).log2().abs() > 0.7
+                {
+                    continue;
+                }
+                if is_quadrature_alignment(Some(intent)) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn meas_id_num(id: &str) -> u64 {
+    id.trim_start_matches(|c: char| !c.is_ascii_digit())
+        .parse::<u64>()
+        .unwrap_or(0)
 }
 
 fn classify_null_shape(
@@ -410,6 +556,10 @@ pub fn find_latest_null_measurement(
                 && m.position == position
         })
         .collect();
-    matches.sort_by(|a, b| b.id.cmp(&a.id));
+    matches.sort_by(|a, b| {
+        meas_id_num(&b.id)
+            .cmp(&meas_id_num(&a.id))
+            .then_with(|| b.id.cmp(&a.id))
+    });
     Ok(matches.into_iter().next())
 }

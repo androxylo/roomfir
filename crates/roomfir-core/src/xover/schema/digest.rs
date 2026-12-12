@@ -172,6 +172,7 @@ pub enum ReverseSumShape {
     DeepWide,
     Shallow,
     Double,
+    Inverted,
     None,
 }
 

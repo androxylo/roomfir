@@ -448,3 +448,225 @@ fn digest_staleness_determinism_naked_d11_repeatability_and_size_budget() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn r6_feature_finder_no_rolloff_or_mirror_artifacts_clipping_refresh_and_auto_repeatability() {
+    use roomfir_core::xover::digest::{RefreshScope, load_digest, refresh_digests};
+    use roomfir_core::xover::null_test::evaluate_null_test;
+    use roomfir_core::xover::schema::Polarity;
+
+    let grid = digest_freq_grid();
+    let freqs = &grid.freqs_hz;
+    let valid = vec![true; freqs.len()];
+
+    // C-2: Clean LR4 LP (2200 Hz) and clean LR4 HP (2200 Hz, tweeter valid >= 800 Hz) must yield 0 features
+    let lr4_lp: Vec<f64> = freqs
+        .iter()
+        .map(|&f| {
+            let u = f / 2200.0;
+            85.0 + 20.0 * (1.0 / (1.0 + u.powi(4))).max(1e-6).log10()
+        })
+        .collect();
+    let feats_lp = find_spectral_features(freqs, &lr4_lp, &valid);
+    assert!(
+        feats_lp.is_empty(),
+        "clean LR4 LP rolloff must produce 0 fake features, got: {feats_lp:?}"
+    );
+
+    let lr4_hp: Vec<f64> = freqs
+        .iter()
+        .map(|&f| {
+            let u = f / 2200.0;
+            85.0 + 20.0 * (u.powi(4) / (1.0 + u.powi(4))).max(1e-6).log10()
+        })
+        .collect();
+    let valid_tw: Vec<bool> = freqs.iter().map(|&f| f >= 800.0 && f <= 20_000.0).collect();
+    let feats_hp = find_spectral_features(freqs, &lr4_hp, &valid_tw);
+    assert!(
+        feats_hp.is_empty(),
+        "clean LR4 HP rolloff (with 800 Hz floor) must produce 0 fake features, got: {feats_hp:?}"
+    );
+
+    // C-2: Strong +8 dB Q=8 peak must NOT create flanking mirror dips
+    let g_lin = 10.0_f64.powf(8.0 / 20.0);
+    let spl_pk: Vec<f64> = freqs
+        .iter()
+        .map(|&f| {
+            let s = Complex64::new(0.0, f / 4700.0);
+            let s2 = s * s;
+            let num = s2 + s * (g_lin / 8.0) + Complex64::new(1.0, 0.0);
+            let den = s2 + s * (1.0 / 8.0) + Complex64::new(1.0, 0.0);
+            85.0 + 20.0 * (num / den).norm().log10()
+        })
+        .collect();
+    let feats_pk = find_spectral_features(freqs, &spl_pk, &valid);
+    assert_eq!(
+        feats_pk.len(),
+        1,
+        "single +8 dB peak must produce exactly 1 feature (no mirror dips), got: {feats_pk:?}"
+    );
+    assert_eq!(feats_pk[0].feature_type, FeatureType::Peak);
+
+    // Project store tests for C-7, C-10, C-11, C-13, C-15
+    let root = temp_dir("r6_digest");
+    let store = XoProjectStore::init(
+        &root,
+        "r6-proj",
+        sample_project_2way(),
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+
+    // C-10: Normalized 1.0-peak IR (single peak sample at 1.0) must NOT be flagged as clipped
+    let spk = GoldenScenarios::lr4_aligned();
+    let mut ir_norm = synthesize_ir(48_000, 8192, 256, true, |f| {
+        spk.eval_sum(&["woofer", "tweeter"], None, f)
+    });
+    let pk = ir_norm.iter().fold(0.0_f64, |a, &x| a.max(x.abs()));
+    for s in &mut ir_norm {
+        *s /= pk;
+    }
+    let wav_norm = root.join("norm.wav");
+    write_mono_f32_wav(&wav_norm, 48_000, &ir_norm).unwrap();
+
+    // Flat-topped clipped IR (5 consecutive 1.0 samples) MUST be flagged as clipped
+    let mut ir_clip = ir_norm.clone();
+    for s in ir_clip.iter_mut().skip(254).take(5) {
+        *s = 1.0;
+    }
+    let wav_clip = root.join("clip.wav");
+    write_mono_f32_wav(&wav_clip, 48_000, &ir_clip).unwrap();
+
+    let base_map = ImportMappingItem {
+        rew_index: 0,
+        side: Side::Left,
+        state: Some("S0001".into()),
+        session: Some("SE0001".into()),
+        kind: MeasurementKind::Summed,
+        active_ways: vec!["woofer".into(), "tweeter".into()],
+        inactive_handling: InactiveHandling::Disconnected,
+        polarity_override: BTreeMap::new(),
+        crossover: None,
+        position: "P1".into(),
+        angle: None,
+        drive: None,
+        timing: None,
+        gating: None,
+        mounting: None,
+        probe: None,
+        fir: None,
+        conditions: None,
+        repeat_of: None,
+    };
+    let m_norm = import_measurements(&store, &wav_norm, &[base_map.clone()], AuthorKind::Mcp)
+        .unwrap()
+        .value[0]
+        .id
+        .clone();
+    let m_clip = import_measurements(&store, &wav_clip, &[base_map.clone()], AuthorKind::Mcp)
+        .unwrap()
+        .value[0]
+        .id
+        .clone();
+
+    let d_norm = compute_and_store_digest(&store, &m_norm, false, AuthorKind::Mcp)
+        .unwrap()
+        .digest;
+    assert_eq!(
+        d_norm.quality.clipped_samples, 0,
+        "normalized single-peak 1.0 IR must not be flagged as clipped (C-10)"
+    );
+
+    // C-15: pure minimum-phase impulse has ~0 excess GD in tweeter/air bands (no 37 us Nyquist cliff lag)
+    let ir_flat = synthesize_ir(48_000, 8192, 256, true, |_f| Complex64::new(1.0, 0.0));
+    let wav_flat = root.join("flat_mp.wav");
+    write_mono_f32_wav(&wav_flat, 48_000, &ir_flat).unwrap();
+    let m_flat = import_measurements(&store, &wav_flat, &[base_map.clone()], AuthorKind::Mcp)
+        .unwrap()
+        .value[0]
+        .id
+        .clone();
+    let d_flat = compute_and_store_digest(&store, &m_flat, false, AuthorKind::Mcp)
+        .unwrap()
+        .digest;
+    if let Some(&egd_tw) = d_flat.facts.phase.excess_gd_ms_by_band.get("B4") {
+        assert!(
+            egd_tw.abs() < 0.01,
+            "pure minimum-phase IR excess GD in tweeter band must not suffer 37 us Nyquist cliff lag: {egd_tw:.4} ms"
+        );
+    }
+
+    let d_clip = compute_and_store_digest(&store, &m_clip, false, AuthorKind::Mcp)
+        .unwrap()
+        .digest;
+    assert!(
+        d_clip.quality.clipped_samples >= 5,
+        "flat-topped clipped IR must report >= 5 clipped samples, got {}",
+        d_clip.quality.clipped_samples
+    );
+
+    // C-13: repeat_of automatically updates project.yaml measurement.repeatability on digest compute
+    let mut rep_map = base_map.clone();
+    rep_map.repeat_of = Some(m_norm.clone());
+    let m_rep = import_measurements(&store, &wav_norm, &[rep_map], AuthorKind::Mcp)
+        .unwrap()
+        .value[0]
+        .id
+        .clone();
+    let _ = compute_and_store_digest(&store, &m_rep, false, AuthorKind::Mcp).unwrap();
+    let proj_rep = store.load_project().unwrap();
+    assert!(
+        proj_rep
+            .measurement
+            .repeatability
+            .get(&Side::Left)
+            .and_then(|m| m.get("P1"))
+            .and_then(|e| e.static_sigma_db)
+            .is_some(),
+        "repeat_of must auto-record repeatability baseline (C-13)"
+    );
+
+    // C-7: refresh_digests(All) must preserve existing null_test
+    let ir_null = synthesize_ir(48_000, 8192, 256, true, |f| {
+        spk.eval_sum(&["woofer", "tweeter"], Some("tweeter"), f)
+    });
+    let wav_null = root.join("null.wav");
+    write_mono_f32_wav(&wav_null, 48_000, &ir_null).unwrap();
+    let mut null_map = base_map;
+    null_map.kind = MeasurementKind::NullReverse;
+    null_map.crossover = Some("X1".into());
+    null_map
+        .polarity_override
+        .insert("tweeter".into(), Polarity::Inverted);
+    let m_null = import_measurements(&store, &wav_null, &[null_map], AuthorKind::Mcp)
+        .unwrap()
+        .value[0]
+        .id
+        .clone();
+    let _ = evaluate_null_test(&store, &m_null, Some(&m_norm), AuthorKind::Mcp).unwrap();
+    assert!(load_digest(&store, &m_null).unwrap().null_test.is_some());
+    let _ = refresh_digests(&store, RefreshScope::All, AuthorKind::Mcp).unwrap();
+    assert!(
+        load_digest(&store, &m_null).unwrap().null_test.is_some(),
+        "refresh_digests(All) must preserve existing null_test (C-7)"
+    );
+
+    // C-11: changing goals.target.ref_band_hz invalidates cached facts (FactsStale)
+    let mut proj = store.load_project().unwrap();
+    proj.goals.target.ref_band_hz = [500.0, 2000.0];
+    std::fs::write(
+        store.root().join("project.yaml"),
+        serde_yaml::to_string(&proj).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        digest_staleness(&store, &m_norm).unwrap(),
+        DigestStaleness::FactsStale,
+        "changing ref_band_hz must trigger FactsStale (C-11)"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
