@@ -245,6 +245,20 @@ pub struct XoCaptureMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_recording_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xo_detail_start_hz: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xo_detail_end_hz: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xo_detail_duration_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xo_detail_snr_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xo_detail_agreement_rms_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xo_detail_recording_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xo_detail_recording_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acoustic_ref_channel: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log: Vec<String>,

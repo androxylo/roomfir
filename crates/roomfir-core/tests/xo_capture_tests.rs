@@ -150,6 +150,8 @@ fn base_req(kind: MeasurementKind, ways: &[&str], state: Option<&str>) -> XoCapt
         excitation_channel: None,
         confirm_playback: true,
         mic_angle_deg: Some(0.0),
+        xo_detail_sweep: false,
+        xo_detail_duration_s: 4.0,
     }
 }
 
@@ -750,6 +752,69 @@ fn r7_chirp_fractional_delay_phase_rotation_absent_ref_and_discontinuity_guards(
     assert!(
         disc_err.contains("discontinuity"),
         "expected discontinuity rejection (E-8), got: {disc_err}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn two_pass_xo_detail_sweep_splices_cleanly_and_archives_both_recordings() {
+    let (root, store) = make_temp_project("xo_detail");
+    let sr = 48_000u32;
+    let sc = GoldenScenarios::lr4_aligned();
+    let mut ir_w = synthesize_ir(sr, 8_192, 512, false, |f| sc.eval_solo("woofer", f));
+    let peak = ir_w.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs())).max(1e-9);
+    for v in &mut ir_w {
+        *v *= 0.25 / peak;
+    }
+    let mut tx = SimulatedRoomTransceiver::new(sr, ir_w.clone(), ir_w);
+
+    let mut req = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+    req.xo_detail_sweep = true;
+    req.xo_detail_duration_s = 1.5;
+    req.duration_s = 0.8;
+
+    let stop = AtomicBool::new(false);
+    let res = capture_xo_measurement(&store, &req, &mut tx, sr, None, &stop, AuthorKind::Cli)
+        .expect("two-pass xo_detail capture should succeed")
+        .value;
+
+    // Project target_hz=2200 -> xo_lo = 550 Hz, xo_hi = 8800 Hz
+    assert_eq!(res.capture.xo_detail_start_hz, Some(550.0));
+    assert_eq!(res.capture.xo_detail_end_hz, Some(8800.0));
+    assert_eq!(res.capture.xo_detail_duration_s, Some(1.5));
+    let rms = res
+        .capture
+        .xo_detail_agreement_rms_db
+        .expect("agreement rms should be recorded");
+    assert!(
+        rms < 0.25,
+        "expected tight Pass 1 vs Pass 2 agreement on synthetic IR, got {rms:.3} dB"
+    );
+    let rec1 = res.capture.full_recording_file.as_ref().expect("pass1 raw");
+    let rec2 = res
+        .capture
+        .xo_detail_recording_file
+        .as_ref()
+        .expect("pass2 raw");
+    assert_ne!(rec1, rec2, "Pass 1 and Pass 2 raw recordings must both be archived");
+    assert!(store.root().join(rec1).is_file());
+    assert!(store.root().join(rec2).is_file());
+
+    // D11 tweeter safety: xo_detail Pass 2 on a naked tweeter must also respect >= 800 Hz floor
+    let mut tw_req = base_req(MeasurementKind::DriverNaked, &["tweeter"], None);
+    tw_req.start_hz = 20.0;
+    tw_req.xo_detail_sweep = true;
+    tw_req.xo_detail_duration_s = 1.2;
+    tw_req.duration_s = 0.6;
+    let tw_res = capture_xo_measurement(&store, &tw_req, &mut tx, sr, None, &stop, AuthorKind::Cli)
+        .expect("tweeter two-pass capture should succeed")
+        .value;
+    assert!(tw_res.capture.tweeter_floor_clamped);
+    assert!(
+        tw_res.capture.xo_detail_start_hz.unwrap_or(0.0) >= 800.0,
+        "D11: Pass 2 tweeter sweep must also stay >= 800 Hz, got {:?}",
+        tw_res.capture.xo_detail_start_hz
     );
 
     let _ = fs::remove_dir_all(&root);

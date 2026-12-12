@@ -262,9 +262,18 @@ pub fn run_git_with_timeout(
         .ok_or_else(|| "git executable not found on PATH or standard Git install paths".to_string())?;
 
     let mut cmd = Command::new(&git);
-    cmd.current_dir(cwd)
-        .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath="])
-        .args(args)
+    cmd.current_dir(cwd).args(["-c", "core.fsmonitor=false"]);
+    // Disable arbitrary repo hooks on local git operations without breaking Git LFS:
+    // - On `push`, leave hooks active so Git LFS's `pre-push` uploads binary objects.
+    // - On other ops, point `core.hooksPath` to the OS null device (`NUL` / `/dev/null`) rather
+    //   than empty string `""` (empty string causes `git-lfs` to drop hook scripts in repo root).
+    if args.first().copied() != Some("push") {
+        #[cfg(windows)]
+        cmd.args(["-c", "core.hooksPath=NUL"]);
+        #[cfg(not(windows))]
+        cmd.args(["-c", "core.hooksPath=/dev/null"]);
+    }
+    cmd.args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")

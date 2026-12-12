@@ -13,9 +13,9 @@ use roomfir_core::xover::XO_PROJECT_SCHEMA;
 use roomfir_core::xover::bands::derive_band_plan;
 use roomfir_core::xover::capture::{
     DEFAULT_XO_CAPTURE_DURATION_S, DEFAULT_XO_CAPTURE_END_HZ, DEFAULT_XO_CAPTURE_LEVEL_DBFS,
-    DEFAULT_XO_CAPTURE_START_HZ, DEFAULT_XO_PLAYBACK_GAIN_DB, HARD_MAX_XO_LEVEL_DBFS,
-    XoCaptureRequest, build_capture_wiring_prompt, capture_xo_measurement_live,
-    validate_capture_request,
+    DEFAULT_XO_CAPTURE_START_HZ, DEFAULT_XO_DETAIL_DURATION_S, DEFAULT_XO_PLAYBACK_GAIN_DB,
+    HARD_MAX_XO_LEVEL_DBFS, XoCaptureRequest, build_capture_wiring_prompt,
+    capture_xo_measurement_live, validate_capture_request,
 };
 use roomfir_core::xover::compare::{compare_measurements, evaluate_iteration_verdict};
 use roomfir_core::xover::crossover::evaluate_crossover;
@@ -272,6 +272,12 @@ pub enum XoCommands {
         cal: Option<PathBuf>,
         #[arg(long)]
         mic_angle: Option<f64>,
+        /// Skip the second detailed crossover-region sweep (default: run both broadband + detailed XO pass).
+        #[arg(long)]
+        no_xo_detail: bool,
+        /// Duration in seconds for the detailed crossover-region sweep (default 4.0 s).
+        #[arg(long, default_value_t = DEFAULT_XO_DETAIL_DURATION_S)]
+        xo_detail_duration_s: f64,
         /// Print bench wiring prompt without playing audio.
         #[arg(long)]
         plan_only: bool,
@@ -1072,6 +1078,8 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             mic,
             cal,
             mic_angle,
+            no_xo_detail,
+            xo_detail_duration_s,
             plan_only,
             confirm_playback,
             json,
@@ -1154,6 +1162,8 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 excitation_channel: None,
                 confirm_playback,
                 mic_angle_deg: mic_angle,
+                xo_detail_sweep: !no_xo_detail,
+                xo_detail_duration_s,
             };
             if plan_only {
                 let st_obj = match resolved_state.as_deref() {

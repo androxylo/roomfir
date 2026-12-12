@@ -13,9 +13,9 @@ use roomfir_core::xover::bands::derive_band_plan;
 use roomfir_core::xover::blocks::expand_state;
 use roomfir_core::xover::capture::{
     DEFAULT_XO_CAPTURE_DURATION_S, DEFAULT_XO_CAPTURE_END_HZ, DEFAULT_XO_CAPTURE_LEVEL_DBFS,
-    DEFAULT_XO_CAPTURE_START_HZ, DEFAULT_XO_PLAYBACK_GAIN_DB, HARD_MAX_XO_LEVEL_DBFS,
-    XoCaptureRequest, build_capture_wiring_prompt, capture_xo_measurement_live,
-    validate_capture_request,
+    DEFAULT_XO_CAPTURE_START_HZ, DEFAULT_XO_DETAIL_DURATION_S, DEFAULT_XO_PLAYBACK_GAIN_DB,
+    HARD_MAX_XO_LEVEL_DBFS, XoCaptureRequest, build_capture_wiring_prompt,
+    capture_xo_measurement_live, validate_capture_request,
 };
 use roomfir_core::xover::compare::{compare_measurements, evaluate_iteration_verdict};
 use roomfir_core::xover::crossover::evaluate_crossover;
@@ -1186,6 +1186,9 @@ fn call_xo_measurement_capture(
         excitation_channel: None,
         confirm_playback: opt_bool(args, "confirm_playback")?.unwrap_or(false),
         mic_angle_deg: opt_f64(args, "mic_angle_deg")?,
+        xo_detail_sweep: opt_bool(args, "xo_detail_sweep")?.unwrap_or(true),
+        xo_detail_duration_s: opt_f64(args, "xo_detail_duration_s")?
+            .unwrap_or(DEFAULT_XO_DETAIL_DURATION_S),
     };
 
     if opt_bool(args, "plan_only")?.unwrap_or(false) {
@@ -2522,6 +2525,8 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                     "mic_filter": { "type": "string" },
                     "cal_path": { "type": "string" },
                     "mic_angle_deg": { "type": "number" },
+                    "xo_detail_sweep": { "type": "boolean", "default": true, "description": "Automatically repeat with a higher-resolution crossover-region sweep and splice into the composite IR (respects D11 >= 800 Hz tweeter floor)." },
+                    "xo_detail_duration_s": { "type": "number", "default": DEFAULT_XO_DETAIL_DURATION_S, "description": "Duration in seconds of the detailed crossover-region sweep." },
                     "plan_only": { "type": "boolean", "default": false },
                     "confirm_playback": { "type": "boolean", "default": false }
                 },
@@ -3068,7 +3073,7 @@ const XO_PLAYBOOK_MD: &str = r#"# RoomFIR Passive Crossover AI-Agent Playbook
 
 ## Iterative Loop
 1. **Initialize:** `xo_repo_init` (once) -> `xo_project_init` -> `xo_session_start(side="left")`.
-2. **Establish Baseline & Repeatability:** Follow `xo_measurement_plan(side="left")` (naked control + solos + summed + reverse-null + one repeat sweep). Capture directly via `xo_measurement_capture` (preview first with `plan_only=true`, then `confirm_playback=true`, optionally with `acoustic_timing_ref=true`) or import REW exports via `xo_measurement_import` (digests compute immediately).
+2. **Establish Baseline & Repeatability:** Follow `xo_measurement_plan(side="left")` (naked control + solos + summed + reverse-null + one repeat sweep). Capture directly via `xo_measurement_capture` (preview first with `plan_only=true`, then `confirm_playback=true`, optionally with `acoustic_timing_ref=true`; by default `xo_detail_sweep=true` automatically runs a second high-resolution 4 s sweep across the crossover band and splices it into the composite IR for maximum accuracy) or import REW exports via `xo_measurement_import` (digests compute immediately).
 3. **Characterize Drivers & Simulate (X10):** Fit parametric driver impedance `Z(f)` from naked + series-probe + solo ratios via `xo_impedance_estimate`, inspect whole-speaker `Z_in`, EPDR, and resistor power stress via `xo_simulate`, and rank the highest-leverage parts with `xo_sensitivity`.
 4. **Inspect & Prioritize:** Run `xo_project_status`, `xo_problems`, `xo_null_test`, `xo_crossover_evaluate`, and `xo_suggest_next`.
 5. **Predict Before Soldering & Make ONE Change:** Preview candidate `ChangeOp`s with `xo_what_if` (checks predicted band deltas, null depth/freq, and `Z_min`) BEFORE soldering. Then call `xo_state_create` with a single physical `ChangeOp`, explicit `hypothesis`, and `expected` deltas. Echo the returned `describe_text` to the human for soldering.

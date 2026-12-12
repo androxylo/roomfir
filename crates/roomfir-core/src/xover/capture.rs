@@ -46,6 +46,7 @@ use crate::xover::store::{ProjectLock, StoreMutation, XoProjectStore, atomic_wri
 pub const DEFAULT_XO_CAPTURE_START_HZ: f64 = 20.0;
 pub const DEFAULT_XO_CAPTURE_END_HZ: f64 = 20_000.0;
 pub const DEFAULT_XO_CAPTURE_DURATION_S: f64 = 2.0;
+pub const DEFAULT_XO_DETAIL_DURATION_S: f64 = 4.0;
 pub const DEFAULT_XO_CAPTURE_LEVEL_DBFS: f64 = -12.0;
 pub const DEFAULT_XO_MAX_LEVEL_DBFS: f64 = -6.0;
 /// Hard non-overridable ceiling on sweep level in dBFS (E-7 / F-4).
@@ -110,6 +111,21 @@ pub struct XoCaptureRequest {
     /// Optional microphone calibration orientation angle (e.g. `0.0` for 1 m on-axis).
     #[serde(default)]
     pub mic_angle_deg: Option<f64>,
+    /// When `true` (default), automatically follow the broadband sweep with a second high-density
+    /// sweep spanning the crossover region (`[min_xo/4 .. max_xo*4]`, respecting D11 `>= 800 Hz`
+    /// for tweeters) and seamlessly splice it into the composite IR for maximum accuracy.
+    #[serde(default = "default_xo_detail_sweep")]
+    pub xo_detail_sweep: bool,
+    /// Duration in seconds of the detailed crossover-region sweep (default `4.0` s).
+    #[serde(default = "default_xo_detail_duration_s")]
+    pub xo_detail_duration_s: f64,
+}
+
+fn default_xo_detail_sweep() -> bool {
+    true
+}
+fn default_xo_detail_duration_s() -> f64 {
+    DEFAULT_XO_DETAIL_DURATION_S
 }
 
 fn default_start_hz() -> f64 {
@@ -166,7 +182,7 @@ pub fn build_capture_wiring_prompt(
         None
     };
     let side_str = req.side.as_str();
-    let prompt = match req.kind {
+    let mut prompt = match req.kind {
         MeasurementKind::DriverNaked => format!(
             "Side {side_str}, pos {}: wire {} directly to amp (no crossover network); disconnect other drivers.",
             req.position,
@@ -218,6 +234,25 @@ pub fn build_capture_wiring_prompt(
             req.state.as_deref().unwrap_or("-")
         ),
     };
+    if req.xo_detail_sweep {
+        let eff_start = if is_tw {
+            req.start_hz.max(TWEETER_MIN_SWEEP_HZ)
+        } else {
+            req.start_hz
+        };
+        if let Some((xo_lo, xo_hi)) = compute_xo_detail_band(
+            project,
+            eff_start,
+            req.end_hz,
+            req.duration_s,
+            req.xo_detail_duration_s,
+        ) {
+            prompt.push_str(&format!(
+                " Two-pass capture: Pass 1 broadband ({:.0}-{:.0} Hz, {:.1}s) + Pass 2 detailed XO sweep ({:.0}-{:.0} Hz, {:.1}s).",
+                eff_start, req.end_hz, req.duration_s, xo_lo, xo_hi, req.xo_detail_duration_s
+            ));
+        }
+    }
     (prompt, safety)
 }
 
@@ -302,256 +337,106 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     }
 
     let capture_rate_hz = transceiver.capture_rate_hz();
+    let effective_end_hz = req.end_hz.min(0.45 * f64::from(capture_rate_hz));
     let sweep_cfg = SweepConfig {
         sample_rate_hz: capture_rate_hz,
         start_hz: effective_start_hz,
-        end_hz: req.end_hz.min(0.45 * f64::from(capture_rate_hz)),
+        end_hz: effective_end_hz,
         duration_s: req.duration_s,
         level_dbfs: req.level_dbfs,
     };
-    let sweep = generate_exponential_sweep(sweep_cfg)?;
-    let gain = db_to_mag(req.playback_gain_db);
-    let sweep_scaled: Vec<f64> = sweep.samples.iter().map(|&s| s * gain).collect();
-
-    // 2. Assemble stereo excitation buffers at capture_rate_hz (with optional opposite-channel
-    //    acoustic timing reference chirp), then resample to render_rate_hz if needed.
     let meas_side = req.excitation_channel.unwrap_or(req.side);
     let meas_chan = match meas_side {
         Side::Left => ExcitationChannel::Left,
         Side::Right => ExcitationChannel::Right,
     };
 
-    let chirp_len = (0.080 * f64::from(capture_rate_hz)).round() as usize;
-    let gap_len = (0.250 * f64::from(capture_rate_hz)).round() as usize;
-    let tail_len = (0.600 * f64::from(capture_rate_hz)).round() as usize;
-    let post_gap_len = (0.250 * f64::from(capture_rate_hz)).round() as usize;
-
-    let (ref_chirp, sweep_offset_samples, post_chirp_offset_samples, left_cap, right_cap) =
-        if req.acoustic_timing_ref {
-            let chirp = generate_ref_chirp(capture_rate_hz, chirp_len, db_to_mag(req.level_dbfs) * gain);
-            let sweep_offset = chirp_len + gap_len;
-            // Place a second identical reference chirp after the sweep + post_gap so USB mic / DAC
-            // clock drift (ppm) can be measured and compensated before deconvolution (E-6).
-            let post_chirp_offset = sweep_offset + sweep_scaled.len() + post_gap_len;
-            let total = (post_chirp_offset + chirp_len + gap_len)
-                .max(sweep_offset + sweep_scaled.len() + tail_len);
-            let mut l = vec![0.0_f64; total];
-            let mut r = vec![0.0_f64; total];
-            match meas_chan {
-                ExcitationChannel::Left => {
-                    r[..chirp_len].copy_from_slice(&chirp);
-                    r[post_chirp_offset..post_chirp_offset + chirp_len].copy_from_slice(&chirp);
-                    l[sweep_offset..sweep_offset + sweep_scaled.len()].copy_from_slice(&sweep_scaled);
-                }
-                ExcitationChannel::Right => {
-                    l[..chirp_len].copy_from_slice(&chirp);
-                    l[post_chirp_offset..post_chirp_offset + chirp_len].copy_from_slice(&chirp);
-                    r[sweep_offset..sweep_offset + sweep_scaled.len()].copy_from_slice(&sweep_scaled);
-                }
-                ExcitationChannel::Both => unreachable!(),
-            }
-            (Some(chirp), sweep_offset, Some(post_chirp_offset), l, r)
-        } else {
-            let total = sweep_scaled.len() + tail_len;
-            let mut l = vec![0.0_f64; total];
-            let mut r = vec![0.0_f64; total];
-            match meas_chan {
-                ExcitationChannel::Left => l[..sweep_scaled.len()].copy_from_slice(&sweep_scaled),
-                ExcitationChannel::Right => r[..sweep_scaled.len()].copy_from_slice(&sweep_scaled),
-                ExcitationChannel::Both => unreachable!(),
-            }
-            (None, 0usize, None, l, r)
-        };
-
-    let left_render = if render_rate_hz == capture_rate_hz {
-        left_cap
-    } else {
-        resample_windowed_sinc(&left_cap, f64::from(render_rate_hz) / f64::from(capture_rate_hz))
-    };
-    let right_render = if render_rate_hz == capture_rate_hz {
-        right_cap
-    } else {
-        resample_windowed_sinc(&right_cap, f64::from(render_rate_hz) / f64::from(capture_rate_hz))
-    };
-
-    // 3. Play & capture via transceiver.
+    // Pass 1: full broadband capture & deconvolution.
     let started_utc = now_utc_iso8601();
-    let record_duration_s = (left_render.len() as f64 / f64::from(render_rate_hz)) + 0.5;
-    let captured = transceiver.play_and_capture(
-        &left_render,
-        &right_render,
+    let pass1 = run_single_capture_pass(
+        sweep_cfg,
+        req.playback_gain_db,
+        req.acoustic_timing_ref,
+        meas_chan,
+        transceiver,
         render_rate_hz,
-        record_duration_s,
         stop_flag,
+        "pass1(broadband)",
     )?;
+    let mut ir = pass1.ir;
+    let deconv_snr_db = pass1.snr_db;
+    let broadband_thd_pct = pass1.broadband_thd_percent;
+    let timing_basis = pass1.timing_basis;
+    let acoustic_ref_channel = pass1.acoustic_ref_channel;
+    let estimated_clock_drift_ppm = pass1.estimated_clock_drift_ppm;
+    let mut capture_log = pass1.log;
+    let mut total_clipped = pass1.clipped_samples;
+
+    // Pass 2 (optional, default on): detailed crossover-region sweep for maximum accuracy & SNR.
+    let mut xo_detail_meta: Option<(f64, f64, f64, f64, f64, String, String)> = None;
+    if req.xo_detail_sweep
+        && let Some((xo_lo, xo_hi)) = compute_xo_detail_band(
+            &project,
+            effective_start_hz,
+            effective_end_hz,
+            req.duration_s,
+            req.xo_detail_duration_s,
+        )
+    {
+        let xo_cfg = SweepConfig {
+            sample_rate_hz: capture_rate_hz,
+            start_hz: xo_lo,
+            end_hz: xo_hi,
+            duration_s: req.xo_detail_duration_s,
+            level_dbfs: req.level_dbfs,
+        };
+        let pass2 = run_single_capture_pass(
+            xo_cfg,
+            req.playback_gain_db,
+            req.acoustic_timing_ref,
+            meas_chan,
+            transceiver,
+            render_rate_hz,
+            stop_flag,
+            "pass2(xo-detail)",
+        )?;
+        total_clipped += pass2.clipped_samples;
+        capture_log.extend(pass2.log);
+
+        let locked_timing = timing_basis == TimingBasis::Acoustic;
+        let (spliced_ir, agreement_rms_db, align_shift_samples) = splice_xo_detail_ir(
+            &ir,
+            &pass2.ir,
+            capture_rate_hz,
+            xo_lo,
+            xo_hi,
+            locked_timing,
+        )?;
+        ir = spliced_ir;
+        capture_log.push(format!(
+            "xo-detail splice [{xo_lo:.0}-{xo_hi:.0} Hz, {:.1}s]: pass2 snr={:.1} dB, pass1-vs-pass2 rms={:.2} dB, align_shift={:+.3} samples",
+            req.xo_detail_duration_s, pass2.snr_db, agreement_rms_db, align_shift_samples
+        ));
+        if agreement_rms_db > 1.5 {
+            warnings.push(format!(
+                "Pass 1 (broadband) and Pass 2 (xo-detail {xo_lo:.0}-{xo_hi:.0} Hz) differed by {agreement_rms_db:.2} dB RMS; check bench stability or background noise"
+            ));
+        }
+
+        let xo_rec_wav = encode_mono_f32_wav_bytes(capture_rate_hz, &pass2.raw_samples);
+        let (xo_rec_sha, xo_rec_rel, mut lfs_wxo) = store.store_raw_bytes(&xo_rec_wav, "wav")?;
+        warnings.append(&mut lfs_wxo);
+        xo_detail_meta = Some((
+            xo_lo,
+            xo_hi,
+            req.xo_detail_duration_s,
+            pass2.snr_db,
+            (agreement_rms_db * 100.0).round() / 100.0,
+            xo_rec_rel,
+            xo_rec_sha,
+        ));
+    }
     let finished_utc = now_utc_iso8601();
-
-    if captured.clipped_samples > 0 || captured.peak_abs >= 0.9999 {
-        return Err(format!(
-            "capture clipped ({} sample(s), peak_abs={:.4}); lower sweep level or mic gain and retry",
-            captured.clipped_samples, captured.peak_abs
-        ));
-    }
-    if captured.discontinuities > 0 {
-        return Err(format!(
-            "capture had {} audio buffer discontinuity/dropout(s); retry capture for clean IR/phase (E-8)",
-            captured.discontinuities
-        ));
-    }
-
-    // 4. Deconvolve IR (with fixed-reference alignment when acoustic_timing_ref is enabled).
-    let mut capture_log = Vec::new();
-    let ir_len = ((0.5 * f64::from(capture_rate_hz)).round() as usize).clamp(8_192, 32_768);
-    let pre_delay_samples = 2_048usize;
-
-    let (
-        mut ir,
-        deconv_snr_db,
-        broadband_thd_pct,
-        timing_basis,
-        acoustic_ref_channel,
-        estimated_clock_drift_ppm,
-    ) = if let Some(ref chirp) = ref_chirp {
-        // E-10: search strictly within [0 .. sweep_offset_samples] (accommodates up to 250 ms
-        // round-trip latency since chirp is 80 ms and gap is 250 ms, while guaranteeing zero
-        // overlap with the measured sweep!).
-        let search_end = captured.samples.len().min(sweep_offset_samples);
-        let (t_ref_exact, chirp_snr_db) =
-            detect_chirp_arrival_samples(&captured.samples[..search_end], chirp)?;
-        capture_log.push(format!(
-            "acoustic timing reference chirp detected at {:.3} samples ({:.3} ms, envelope SNR={:.1} dB)",
-            t_ref_exact,
-            1000.0 * t_ref_exact / f64::from(capture_rate_hz),
-            chirp_snr_db
-        ));
-
-        // E-6: detect post-sweep second chirp to estimate & compensate USB mic / DAC clock drift (ppm)
-        let mut drift_ppm_opt: Option<f64> = None;
-        let mut rec_aligned_buf: Option<Vec<f64>> = None;
-        if let Some(post_off) = post_chirp_offset_samples {
-            let expected_post = t_ref_exact + post_off as f64;
-            let margin = (0.08 * f64::from(capture_rate_hz)) as usize;
-            let w_start = (expected_post.floor() as isize - margin as isize).max(0) as usize;
-            let w_end = (expected_post.ceil() as usize + chirp.len() + margin)
-                .min(captured.samples.len());
-            if w_end > w_start + chirp.len()
-                && let Ok((rel_post, post_snr)) =
-                    detect_chirp_arrival_samples(&captured.samples[w_start..w_end], chirp)
-            {
-                let t_ref_2 = w_start as f64 + rel_post;
-                let obs_delta = t_ref_2 - t_ref_exact;
-                let exp_delta = post_off as f64;
-                let ppm = ((obs_delta - exp_delta) / exp_delta) * 1e6;
-                if ppm.is_finite() && ppm.abs() <= 500.0 {
-                    let ppm_round = (ppm * 100.0).round() / 100.0;
-                    drift_ppm_opt = Some(ppm_round);
-                    capture_log.push(format!(
-                        "post-sweep reference chirp detected (SNR={post_snr:.1} dB); estimated clock drift = {ppm_round:+.2} ppm"
-                    ));
-                    if ppm.abs() > 1.0 {
-                        // Resample recording from t_ref_exact onward by exp_delta / obs_delta so
-                        // t_ref_1 stays at sample 0 and every sweep frequency aligns to the nominal clock!
-                        let ratio = exp_delta / obs_delta;
-                        let start_idx = (t_ref_exact.floor() as isize)
-                            .saturating_sub(pre_delay_samples as isize)
-                            .max(0) as usize;
-                        let slice_len = captured.samples.len() - start_idx;
-                        let resampled = resample_windowed_sinc(
-                            &captured.samples[start_idx..start_idx + slice_len],
-                            ratio,
-                        );
-                        // New t_ref inside resampled buffer is (t_ref_exact - start_idx) * ratio
-                        let new_t_ref = (t_ref_exact - start_idx as f64) * ratio;
-                        rec_aligned_buf = Some(resampled);
-                        // Store new_t_ref via a local shadow below
-                        let _ = new_t_ref;
-                    }
-                }
-            }
-        }
-
-        let (work_samples, work_t_ref): (&[f64], f64) = if let (Some(buf), Some(ppm)) =
-            (&rec_aligned_buf, drift_ppm_opt)
-        {
-            let ratio = 1.0 / (1.0 + ppm * 1e-6);
-            let start_idx = (t_ref_exact.floor() as isize)
-                .saturating_sub(pre_delay_samples as isize)
-                .max(0) as usize;
-            (buf.as_slice(), (t_ref_exact - start_idx as f64) * ratio)
-        } else {
-            (captured.samples.as_slice(), t_ref_exact)
-        };
-
-        // Full linear deconvolution of the sweep segment so t=0 is strictly locked to work_t_ref!
-        let rec_sweep_start = (work_t_ref.floor() as isize + sweep_offset_samples as isize)
-            .saturating_sub(pre_delay_samples as isize)
-            .max(0) as usize;
-        // Truncate right before the post-sweep chirp so it does not pollute the sweep tail
-        let rec_sweep_end = post_chirp_offset_samples
-            .map(|po| {
-                let before_post = (work_t_ref.floor() as usize + po).saturating_sub(64);
-                work_samples.len().min(before_post)
-            })
-            .unwrap_or(work_samples.len());
-        let rec_slice = if rec_sweep_end > rec_sweep_start + sweep.samples.len() {
-            &work_samples[rec_sweep_start..rec_sweep_end]
-        } else {
-            &work_samples[rec_sweep_start..]
-        };
-        let deconv = deconvolve_sweep(rec_slice, &sweep, 0.5)?;
-        let full_conv = linear_convolve_f64(rec_slice, &sweep.inverse_filter)?;
-
-        // In `full_conv`, a delta at `rec_slice[idx]` appears at `idx + (sweep.len() - 1)`.
-        let origin_exact = (work_t_ref + sweep_offset_samples as f64)
-            - (rec_sweep_start as f64)
-            + (sweep.samples.len() as f64 - 1.0);
-        let origin_int = origin_exact.round() as isize;
-        let frac_samples = origin_exact - (origin_int as f64);
-
-        let mut ir_locked = vec![0.0_f64; ir_len];
-        for (k, dst) in ir_locked.iter_mut().enumerate() {
-            let src_idx = origin_int - (pre_delay_samples as isize) + (k as isize);
-            if src_idx >= 0 && (src_idx as usize) < full_conv.len() {
-                *dst = full_conv[src_idx as usize];
-            }
-        }
-        // Remove the sub-sample residual (`frac_samples`) via exact FFT phase shift.
-        let ir_aligned = fractional_shift_ir(&ir_locked, -frac_samples)?;
-        let ref_ch_name = match meas_chan {
-            ExcitationChannel::Left => "right",
-            ExcitationChannel::Right => "left",
-            ExcitationChannel::Both => "none",
-        };
-        (
-            ir_aligned,
-            deconv.distortion.snr_db,
-            deconv.distortion.broadband_thd_percent,
-            TimingBasis::Acoustic,
-            Some(ref_ch_name.to_string()),
-            drift_ppm_opt,
-        )
-    } else {
-        let deconv = deconvolve_sweep(&captured.samples, &sweep, 0.5)?;
-        capture_log.push(format!(
-            "peak-aligned deconvolution (no timing ref): lag={:.2} ms, snr={:.1} dB",
-            deconv.lag_ms, deconv.distortion.snr_db
-        ));
-        (
-            deconv.ir,
-            deconv.distortion.snr_db,
-            deconv.distortion.broadband_thd_percent,
-            TimingBasis::None,
-            None,
-            None,
-        )
-    };
-
-    // Undo playback gain shift so captured IR level is normalized consistently across runs.
-    if gain > 0.0 {
-        for s in &mut ir {
-            *s /= gain;
-        }
-    }
 
     // Apply optional microphone calibration in the IR domain (zero double-cal).
     let cal_applied = if let Some(cal) = mic_cal {
@@ -562,7 +447,7 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     };
 
     // 5. Store full mic recording + deconvolved IR WAV in content-addressed raw/ (D5).
-    let raw_rec_wav = encode_mono_f32_wav_bytes(capture_rate_hz, &captured.samples);
+    let raw_rec_wav = encode_mono_f32_wav_bytes(capture_rate_hz, &pass1.raw_samples);
     let (raw_rec_sha, raw_rec_rel, mut lfs_w1) = store.store_raw_bytes(&raw_rec_wav, "wav")?;
     warnings.append(&mut lfs_w1);
 
@@ -633,6 +518,27 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
         warnings: warnings.clone(),
     };
 
+    let (
+        xo_detail_start_hz,
+        xo_detail_end_hz,
+        xo_detail_duration_s,
+        xo_detail_snr_db,
+        xo_detail_agreement_rms_db,
+        xo_detail_recording_file,
+        xo_detail_recording_sha256,
+    ) = match xo_detail_meta {
+        Some((lo, hi, dur, snr, rms, f, sha)) => (
+            Some(lo),
+            Some(hi),
+            Some(dur),
+            Some(snr),
+            Some(rms),
+            Some(f),
+            Some(sha),
+        ),
+        None => (None, None, None, None, None, None, None),
+    };
+
     let capture_meta = XoCaptureMeta {
         schema: XO_CAPTURE_SCHEMA.to_string(),
         measurement_id: meas_id.clone(),
@@ -648,11 +554,18 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
         sweep_level_dbfs: sweep_cfg.level_dbfs,
         playback_gain_db: req.playback_gain_db,
         tweeter_floor_clamped,
-        clipped_samples: captured.clipped_samples,
+        clipped_samples: total_clipped,
         snr_db: deconv_snr_db,
         estimated_clock_drift_ppm,
         full_recording_file: Some(raw_rec_rel),
         full_recording_sha256: Some(raw_rec_sha),
+        xo_detail_start_hz,
+        xo_detail_end_hz,
+        xo_detail_duration_s,
+        xo_detail_snr_db,
+        xo_detail_agreement_rms_db,
+        xo_detail_recording_file,
+        xo_detail_recording_sha256,
         acoustic_ref_channel,
         log: capture_log,
     };
@@ -907,6 +820,15 @@ pub fn validate_capture_request(
         return Err(format!(
             "sweep duration_s ({}) must be finite and > 0 s",
             req.duration_s
+        ));
+    }
+    if req.xo_detail_sweep
+        && (!req.xo_detail_duration_s.is_finite()
+            || !(0.2..=60.0).contains(&req.xo_detail_duration_s))
+    {
+        return Err(format!(
+            "xo_detail_duration_s ({}) must be finite and in [0.2, 60.0] s",
+            req.xo_detail_duration_s
         ));
     }
 
@@ -1293,4 +1215,454 @@ pub fn encode_mono_f32_wav_bytes(sample_rate_hz: u32, samples: &[f64]) -> Vec<u8
         buf.extend_from_slice(&(s as f32).to_le_bytes());
     }
     buf
+}
+
+struct SinglePassCapture {
+    ir: Vec<f64>,
+    raw_samples: Vec<f64>,
+    clipped_samples: usize,
+    snr_db: f64,
+    broadband_thd_percent: f64,
+    timing_basis: TimingBasis,
+    acoustic_ref_channel: Option<String>,
+    estimated_clock_drift_ppm: Option<f64>,
+    log: Vec<String>,
+}
+
+/// Compute the detailed crossover-region sweep band `[xo_lo, xo_hi]` from the project's
+/// crossover targets, respecting `effective_start_hz` (including the D11 800 Hz tweeter floor).
+/// Returns `None` if the project has no crossovers or the broadband sweep is already at least as
+/// focused and long as the detail pass.
+pub fn compute_xo_detail_band(
+    project: &XoProject,
+    effective_start_hz: f64,
+    effective_end_hz: f64,
+    broadband_duration_s: f64,
+    detail_duration_s: f64,
+) -> Option<(f64, f64)> {
+    if project.crossovers.is_empty() {
+        return None;
+    }
+    let min_xo = project
+        .crossovers
+        .iter()
+        .map(|c| c.target_hz)
+        .fold(f64::INFINITY, f64::min);
+    let max_xo = project
+        .crossovers
+        .iter()
+        .map(|c| c.target_hz)
+        .fold(0.0_f64, f64::max);
+    if !min_xo.is_finite() || !max_xo.is_finite() || max_xo <= 0.0 {
+        return None;
+    }
+    let xo_lo = (min_xo / 4.0).clamp(300.0, 1_000.0).max(effective_start_hz);
+    let xo_hi = (max_xo * 4.0).clamp(8_000.0, 18_000.0).min(effective_end_hz);
+    if xo_hi < xo_lo * 2.0 {
+        return None;
+    }
+    let already_focused = xo_lo <= effective_start_hz * 1.15
+        && xo_hi >= effective_end_hz * 0.90
+        && detail_duration_s <= broadband_duration_s;
+    if already_focused {
+        return None;
+    }
+    Some((xo_lo.round(), xo_hi.round()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_single_capture_pass<T: AcousticTransceiver>(
+    sweep_cfg: SweepConfig,
+    playback_gain_db: f64,
+    acoustic_timing_ref: bool,
+    meas_chan: ExcitationChannel,
+    transceiver: &mut T,
+    render_rate_hz: u32,
+    stop_flag: &AtomicBool,
+    label: &str,
+) -> Result<SinglePassCapture, String> {
+    let capture_rate_hz = sweep_cfg.sample_rate_hz;
+    let sweep = generate_exponential_sweep(sweep_cfg)?;
+    let gain = db_to_mag(playback_gain_db);
+    let sweep_scaled: Vec<f64> = sweep.samples.iter().map(|&s| s * gain).collect();
+
+    let chirp_len = (0.080 * f64::from(capture_rate_hz)).round() as usize;
+    let gap_len = (0.250 * f64::from(capture_rate_hz)).round() as usize;
+    let tail_len = (0.600 * f64::from(capture_rate_hz)).round() as usize;
+    let post_gap_len = (0.250 * f64::from(capture_rate_hz)).round() as usize;
+
+    let (ref_chirp, sweep_offset_samples, post_chirp_offset_samples, left_cap, right_cap) =
+        if acoustic_timing_ref {
+            let chirp =
+                generate_ref_chirp(capture_rate_hz, chirp_len, db_to_mag(sweep_cfg.level_dbfs) * gain);
+            let sweep_offset = chirp_len + gap_len;
+            let post_chirp_offset = sweep_offset + sweep_scaled.len() + post_gap_len;
+            let total = (post_chirp_offset + chirp_len + gap_len)
+                .max(sweep_offset + sweep_scaled.len() + tail_len);
+            let mut l = vec![0.0_f64; total];
+            let mut r = vec![0.0_f64; total];
+            match meas_chan {
+                ExcitationChannel::Left => {
+                    r[..chirp_len].copy_from_slice(&chirp);
+                    r[post_chirp_offset..post_chirp_offset + chirp_len].copy_from_slice(&chirp);
+                    l[sweep_offset..sweep_offset + sweep_scaled.len()].copy_from_slice(&sweep_scaled);
+                }
+                ExcitationChannel::Right => {
+                    l[..chirp_len].copy_from_slice(&chirp);
+                    l[post_chirp_offset..post_chirp_offset + chirp_len].copy_from_slice(&chirp);
+                    r[sweep_offset..sweep_offset + sweep_scaled.len()].copy_from_slice(&sweep_scaled);
+                }
+                ExcitationChannel::Both => unreachable!(),
+            }
+            (Some(chirp), sweep_offset, Some(post_chirp_offset), l, r)
+        } else {
+            let total = sweep_scaled.len() + tail_len;
+            let mut l = vec![0.0_f64; total];
+            let mut r = vec![0.0_f64; total];
+            match meas_chan {
+                ExcitationChannel::Left => l[..sweep_scaled.len()].copy_from_slice(&sweep_scaled),
+                ExcitationChannel::Right => r[..sweep_scaled.len()].copy_from_slice(&sweep_scaled),
+                ExcitationChannel::Both => unreachable!(),
+            }
+            (None, 0usize, None, l, r)
+        };
+
+    let left_render = if render_rate_hz == capture_rate_hz {
+        left_cap
+    } else {
+        resample_windowed_sinc(&left_cap, f64::from(render_rate_hz) / f64::from(capture_rate_hz))
+    };
+    let right_render = if render_rate_hz == capture_rate_hz {
+        right_cap
+    } else {
+        resample_windowed_sinc(&right_cap, f64::from(render_rate_hz) / f64::from(capture_rate_hz))
+    };
+
+    let record_duration_s = (left_render.len() as f64 / f64::from(render_rate_hz)) + 0.5;
+    let captured = transceiver.play_and_capture(
+        &left_render,
+        &right_render,
+        render_rate_hz,
+        record_duration_s,
+        stop_flag,
+    )?;
+
+    if captured.clipped_samples > 0 || captured.peak_abs >= 0.9999 {
+        return Err(format!(
+            "{label}: capture clipped ({} sample(s), peak_abs={:.4}); lower sweep level or mic gain and retry",
+            captured.clipped_samples, captured.peak_abs
+        ));
+    }
+    if captured.discontinuities > 0 {
+        return Err(format!(
+            "{label}: capture had {} audio buffer discontinuity/dropout(s); retry capture for clean IR/phase (E-8)",
+            captured.discontinuities
+        ));
+    }
+
+    let mut log = Vec::new();
+    let ir_len = ((0.5 * f64::from(capture_rate_hz)).round() as usize).clamp(8_192, 32_768);
+    let pre_delay_samples = 2_048usize;
+
+    let (mut ir, snr_db, broadband_thd_percent, timing_basis, acoustic_ref_channel, estimated_clock_drift_ppm) =
+        if let Some(ref chirp) = ref_chirp {
+            let search_end = captured.samples.len().min(sweep_offset_samples);
+            let (t_ref_exact, chirp_snr_db) =
+                detect_chirp_arrival_samples(&captured.samples[..search_end], chirp)?;
+            log.push(format!(
+                "{label}: acoustic timing reference chirp detected at {:.3} samples ({:.3} ms, envelope SNR={:.1} dB)",
+                t_ref_exact,
+                1000.0 * t_ref_exact / f64::from(capture_rate_hz),
+                chirp_snr_db
+            ));
+
+            let mut drift_ppm_opt: Option<f64> = None;
+            let mut rec_aligned_buf: Option<Vec<f64>> = None;
+            if let Some(post_off) = post_chirp_offset_samples {
+                let expected_post = t_ref_exact + post_off as f64;
+                let margin = (0.08 * f64::from(capture_rate_hz)) as usize;
+                let w_start = (expected_post.floor() as isize - margin as isize).max(0) as usize;
+                let w_end = (expected_post.ceil() as usize + chirp.len() + margin)
+                    .min(captured.samples.len());
+                if w_end > w_start + chirp.len()
+                    && let Ok((rel_post, post_snr)) =
+                        detect_chirp_arrival_samples(&captured.samples[w_start..w_end], chirp)
+                {
+                    let t_ref_2 = w_start as f64 + rel_post;
+                    let obs_delta = t_ref_2 - t_ref_exact;
+                    let exp_delta = post_off as f64;
+                    let ppm = ((obs_delta - exp_delta) / exp_delta) * 1e6;
+                    if ppm.is_finite() && ppm.abs() <= 500.0 {
+                        let ppm_round = (ppm * 100.0).round() / 100.0;
+                        drift_ppm_opt = Some(ppm_round);
+                        log.push(format!(
+                            "{label}: post-sweep reference chirp detected (SNR={post_snr:.1} dB); estimated clock drift = {ppm_round:+.2} ppm"
+                        ));
+                        if ppm.abs() > 1.0 {
+                            let ratio = exp_delta / obs_delta;
+                            let start_idx = (t_ref_exact.floor() as isize)
+                                .saturating_sub(pre_delay_samples as isize)
+                                .max(0) as usize;
+                            let slice_len = captured.samples.len() - start_idx;
+                            let resampled = resample_windowed_sinc(
+                                &captured.samples[start_idx..start_idx + slice_len],
+                                ratio,
+                            );
+                            rec_aligned_buf = Some(resampled);
+                        }
+                    }
+                }
+            }
+
+            let (work_samples, work_t_ref): (&[f64], f64) =
+                if let (Some(buf), Some(ppm)) = (&rec_aligned_buf, drift_ppm_opt) {
+                    let ratio = 1.0 / (1.0 + ppm * 1e-6);
+                    let start_idx = (t_ref_exact.floor() as isize)
+                        .saturating_sub(pre_delay_samples as isize)
+                        .max(0) as usize;
+                    (buf.as_slice(), (t_ref_exact - start_idx as f64) * ratio)
+                } else {
+                    (captured.samples.as_slice(), t_ref_exact)
+                };
+
+            let rec_sweep_start = (work_t_ref.floor() as isize + sweep_offset_samples as isize)
+                .saturating_sub(pre_delay_samples as isize)
+                .max(0) as usize;
+            let rec_sweep_end = post_chirp_offset_samples
+                .map(|po| {
+                    let before_post = (work_t_ref.floor() as usize + po).saturating_sub(64);
+                    work_samples.len().min(before_post)
+                })
+                .unwrap_or(work_samples.len());
+            let rec_slice = if rec_sweep_end > rec_sweep_start + sweep.samples.len() {
+                &work_samples[rec_sweep_start..rec_sweep_end]
+            } else {
+                &work_samples[rec_sweep_start..]
+            };
+            let deconv = deconvolve_sweep(rec_slice, &sweep, 0.5)?;
+            let full_conv = linear_convolve_f64(rec_slice, &sweep.inverse_filter)?;
+
+            let origin_exact = (work_t_ref + sweep_offset_samples as f64)
+                - (rec_sweep_start as f64)
+                + (sweep.samples.len() as f64 - 1.0);
+            let origin_int = origin_exact.round() as isize;
+            let frac_samples = origin_exact - (origin_int as f64);
+
+            let mut ir_locked = vec![0.0_f64; ir_len];
+            for (k, dst) in ir_locked.iter_mut().enumerate() {
+                let src_idx = origin_int - (pre_delay_samples as isize) + (k as isize);
+                if src_idx >= 0 && (src_idx as usize) < full_conv.len() {
+                    *dst = full_conv[src_idx as usize];
+                }
+            }
+            let ir_aligned = fractional_shift_ir(&ir_locked, -frac_samples)?;
+            let ref_ch_name = match meas_chan {
+                ExcitationChannel::Left => "right",
+                ExcitationChannel::Right => "left",
+                ExcitationChannel::Both => "none",
+            };
+            (
+                ir_aligned,
+                deconv.distortion.snr_db,
+                deconv.distortion.broadband_thd_percent,
+                TimingBasis::Acoustic,
+                Some(ref_ch_name.to_string()),
+                drift_ppm_opt,
+            )
+        } else {
+            let deconv = deconvolve_sweep(&captured.samples, &sweep, 0.5)?;
+            log.push(format!(
+                "{label}: peak-aligned deconvolution (no timing ref): lag={:.2} ms, snr={:.1} dB",
+                deconv.lag_ms, deconv.distortion.snr_db
+            ));
+            (
+                deconv.ir,
+                deconv.distortion.snr_db,
+                deconv.distortion.broadband_thd_percent,
+                TimingBasis::None,
+                None,
+                None,
+            )
+        };
+
+    if gain > 0.0 {
+        for s in &mut ir {
+            *s /= gain;
+        }
+    }
+
+    Ok(SinglePassCapture {
+        ir,
+        raw_samples: captured.samples,
+        clipped_samples: captured.clipped_samples,
+        snr_db,
+        broadband_thd_percent,
+        timing_basis,
+        acoustic_ref_channel,
+        estimated_clock_drift_ppm,
+        log,
+    })
+}
+
+/// Phase- and time-align Pass 2 (`ir_xo`, detailed crossover-region sweep) onto Pass 1 (`ir_wide`,
+/// broadband sweep) and smoothly splice `ir_xo` across `[xo_lo .. xo_hi]` with raised-cosine
+/// spectral crossfades. Returns `(composite_ir, pass1_vs_pass2_rms_db, align_shift_samples)`.
+fn splice_xo_detail_ir(
+    ir_wide: &[f64],
+    ir_xo: &[f64],
+    sample_rate_hz: u32,
+    xo_lo: f64,
+    xo_hi: f64,
+    locked_timing: bool,
+) -> Result<(Vec<f64>, f64, f64), String> {
+    let out_len = ir_wide.len().max(ir_xo.len());
+    if out_len == 0 {
+        return Err("cannot splice empty impulse responses".to_string());
+    }
+    let fft_len = (out_len * 2).next_power_of_two().max(1024);
+    let mut planner = RealFftPlanner::<f64>::new();
+    let r2c = planner.plan_fft_forward(fft_len);
+    let c2r = planner.plan_fft_inverse(fft_len);
+
+    let mut buf_w = vec![0.0_f64; fft_len];
+    let mut buf_x = vec![0.0_f64; fft_len];
+    buf_w[..ir_wide.len()].copy_from_slice(ir_wide);
+    buf_x[..ir_xo.len()].copy_from_slice(ir_xo);
+
+    let mut spec_w = r2c.make_output_vec();
+    let mut spec_x = r2c.make_output_vec();
+    r2c.process(&mut buf_w, &mut spec_w)
+        .map_err(|e| format!("splice wide FFT failed: {e}"))?;
+    r2c.process(&mut buf_x, &mut spec_x)
+        .map_err(|e| format!("splice xo FFT failed: {e}"))?;
+
+    let bin_hz = f64::from(sample_rate_hz) / (fft_len as f64);
+    let f_in_lo = (xo_lo * 1.25).min(xo_hi * 0.6);
+    let f_in_hi = (xo_hi * 0.80).max(f_in_lo * 1.1);
+
+    // Sub-sample time alignment via band-limited cross-correlation when not already timing-locked.
+    let align_shift_samples = if locked_timing {
+        0.0
+    } else {
+        let mut xspec = vec![Complex64::new(0.0, 0.0); spec_w.len()];
+        for (k, dst) in xspec.iter_mut().enumerate() {
+            let f = k as f64 * bin_hz;
+            if f >= f_in_lo && f <= f_in_hi {
+                *dst = spec_w[k] * spec_x[k].conj();
+            }
+        }
+        xspec[0].im = 0.0;
+        if let Some(last) = xspec.last_mut() {
+            last.im = 0.0;
+        }
+        let mut xcorr = vec![0.0_f64; fft_len];
+        c2r.process(&mut xspec, &mut xcorr)
+            .map_err(|e| format!("splice xcorr IFFT failed: {e}"))?;
+
+        let max_lag = ((0.005 * f64::from(sample_rate_hz)).round() as usize).min(fft_len / 4);
+        let mut best_lag: isize = 0;
+        let mut best_val = f64::NEG_INFINITY;
+        for lag in -(max_lag as isize)..=(max_lag as isize) {
+            let idx = (lag.rem_euclid(fft_len as isize)) as usize;
+            if xcorr[idx] > best_val {
+                best_val = xcorr[idx];
+                best_lag = lag;
+            }
+        }
+        let idx_m = ((best_lag - 1).rem_euclid(fft_len as isize)) as usize;
+        let idx_0 = (best_lag.rem_euclid(fft_len as isize)) as usize;
+        let idx_p = ((best_lag + 1).rem_euclid(fft_len as isize)) as usize;
+        let denom = xcorr[idx_m] - 2.0 * xcorr[idx_0] + xcorr[idx_p];
+        let frac = if denom.abs() > 1e-18 {
+            (0.5 * (xcorr[idx_m] - xcorr[idx_p]) / denom).clamp(-0.5, 0.5)
+        } else {
+            0.0
+        };
+        best_lag as f64 + frac
+    };
+
+    if align_shift_samples.abs() > 1e-9 {
+        let n_f = fft_len as f64;
+        for (k, bin) in spec_x.iter_mut().enumerate() {
+            let angle = -2.0 * PI * (k as f64) * align_shift_samples / n_f;
+            let rot = Complex64::new(angle.cos(), angle.sin());
+            *bin *= rot;
+        }
+        spec_x[0].im = 0.0;
+        if let Some(last) = spec_x.last_mut() {
+            last.im = 0.0;
+        }
+    }
+
+    // Measure Pass 1 vs Pass 2 RMS dB agreement across the clean interior band.
+    let peak_in = spec_w
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| {
+            let f = *k as f64 * bin_hz;
+            f >= f_in_lo && f <= f_in_hi
+        })
+        .map(|(_, c)| c.norm())
+        .fold(0.0_f64, f64::max);
+    let floor_mag = peak_in * db_to_mag(-35.0);
+    let mut sq_sum = 0.0_f64;
+    let mut cnt = 0usize;
+    for k in 1..spec_w.len() - 1 {
+        let f = k as f64 * bin_hz;
+        if f >= f_in_lo && f <= f_in_hi {
+            let mw = spec_w[k].norm();
+            let mx = spec_x[k].norm();
+            if mw >= floor_mag && mx >= floor_mag * 0.1 {
+                let d_db = 20.0 * (mx / mw).log10();
+                if d_db.is_finite() {
+                    sq_sum += d_db * d_db;
+                    cnt += 1;
+                }
+            }
+        }
+    }
+    let agreement_rms_db = if cnt > 0 {
+        (sq_sum / cnt as f64).sqrt()
+    } else {
+        0.0
+    };
+
+    // Smooth raised-cosine spectral splice:
+    //   f <= lo_a: 100% wide
+    //   lo_a..lo_b: cosine fade wide -> xo
+    //   lo_b..hi_a: 100% xo (detailed high-SNR crossover region)
+    //   hi_a..hi_b: cosine fade xo -> wide
+    //   f >= hi_b: 100% wide
+    let lo_a = xo_lo * 1.10;
+    let lo_b = (xo_lo * 1.35).min(xo_hi * 0.65);
+    let hi_a = (xo_hi * 0.78).max(lo_b * 1.05);
+    let hi_b = xo_hi * 0.92;
+
+    let mut blended = vec![Complex64::new(0.0, 0.0); spec_w.len()];
+    for k in 0..spec_w.len() {
+        let f = k as f64 * bin_hz;
+        let w_xo = if f <= lo_a || f >= hi_b {
+            0.0
+        } else if f < lo_b {
+            let u = ((f - lo_a) / (lo_b - lo_a).max(1e-6)).clamp(0.0, 1.0);
+            0.5 * (1.0 - (PI * u).cos())
+        } else if f <= hi_a {
+            1.0
+        } else {
+            let u = ((f - hi_a) / (hi_b - hi_a).max(1e-6)).clamp(0.0, 1.0);
+            0.5 * (1.0 + (PI * u).cos())
+        };
+        blended[k] = spec_w[k] * (1.0 - w_xo) + spec_x[k] * w_xo;
+    }
+    blended[0].im = 0.0;
+    if let Some(last) = blended.last_mut() {
+        last.im = 0.0;
+    }
+
+    let mut out_buf = vec![0.0_f64; fft_len];
+    c2r.process(&mut blended, &mut out_buf)
+        .map_err(|e| format!("splice composite IFFT failed: {e}"))?;
+    let inv_n = 1.0 / (fft_len as f64);
+    let composite: Vec<f64> = out_buf[..out_len].iter().map(|&v| v * inv_n).collect();
+    Ok((composite, agreement_rms_db, align_shift_samples))
 }
