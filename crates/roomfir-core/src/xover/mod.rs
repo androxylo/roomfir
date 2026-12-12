@@ -5,6 +5,7 @@
 
 pub mod bands;
 pub mod blocks;
+pub mod capture;
 pub mod compare;
 pub mod crossover;
 pub mod describe;

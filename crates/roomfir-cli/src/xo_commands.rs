@@ -8,8 +8,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand, ValueEnum};
+use roomfir_core::io::cal::MicCalibration;
 use roomfir_core::xover::XO_PROJECT_SCHEMA;
 use roomfir_core::xover::bands::derive_band_plan;
+use roomfir_core::xover::capture::{
+    DEFAULT_XO_CAPTURE_DURATION_S, DEFAULT_XO_CAPTURE_END_HZ, DEFAULT_XO_CAPTURE_LEVEL_DBFS,
+    DEFAULT_XO_CAPTURE_START_HZ, DEFAULT_XO_PLAYBACK_GAIN_DB, XoCaptureRequest,
+    build_capture_wiring_prompt, capture_xo_measurement_live,
+};
 use roomfir_core::xover::compare::{compare_measurements, evaluate_iteration_verdict};
 use roomfir_core::xover::crossover::evaluate_crossover;
 use roomfir_core::xover::describe::describe_state;
@@ -200,6 +206,56 @@ pub enum XoCommands {
         /// JSON array of ImportMappingItem objects.
         #[arg(long)]
         mappings_json: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Live single-channel crossover measurement capture (requires --confirm-playback; enforces D11 800 Hz tweeter floor).
+    Capture {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        xo_root: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        side: CliSide,
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long)]
+        session: Option<String>,
+        /// Measurement kind (summed, driver_solo, null_reverse, driver_naked, naked_probe, ...).
+        #[arg(long)]
+        kind: String,
+        /// Comma-separated active ways (e.g. `woofer,tweeter` or `tweeter`).
+        #[arg(long)]
+        ways: String,
+        #[arg(long)]
+        crossover: Option<String>,
+        #[arg(long, default_value = "P1")]
+        position: String,
+        #[arg(long, default_value_t = DEFAULT_XO_CAPTURE_START_HZ)]
+        start_hz: f64,
+        #[arg(long, default_value_t = DEFAULT_XO_CAPTURE_END_HZ)]
+        end_hz: f64,
+        #[arg(long, default_value_t = DEFAULT_XO_CAPTURE_DURATION_S)]
+        duration_s: f64,
+        #[arg(long, allow_hyphen_values = true, default_value_t = DEFAULT_XO_CAPTURE_LEVEL_DBFS)]
+        level_dbfs: f64,
+        /// Enable REW-style opposite-channel acoustic timing reference chirp.
+        #[arg(long)]
+        acoustic_timing_ref: bool,
+        #[arg(long)]
+        dac: Option<String>,
+        #[arg(long)]
+        mic: Option<String>,
+        #[arg(long)]
+        cal: Option<PathBuf>,
+        #[arg(long)]
+        mic_angle: Option<f64>,
+        /// Print bench wiring prompt without playing audio.
+        #[arg(long)]
+        plan_only: bool,
+        /// Explicitly authorize live WASAPI audio playback.
+        #[arg(long)]
+        confirm_playback: bool,
         #[arg(long)]
         json: bool,
     },
@@ -859,6 +915,126 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 );
             } else {
                 println!("Imported {} measurement(s).", res.value.len());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        XoCommands::Capture {
+            project,
+            xo_root,
+            side,
+            state,
+            session,
+            kind,
+            ways,
+            crossover,
+            position,
+            start_hz,
+            end_hz,
+            duration_s,
+            level_dbfs,
+            acoustic_timing_ref,
+            dac,
+            mic,
+            cal,
+            mic_angle,
+            plan_only,
+            confirm_playback,
+            json,
+        } => {
+            let store = open_store(&project, xo_root.as_deref())?;
+            let proj = store.load_project()?;
+            let kind_val: MeasurementKind =
+                serde_json::from_value(serde_json::Value::String(kind.clone()))
+                    .map_err(|_| format!("invalid --kind '{kind}'"))?;
+            let active_ways: Vec<String> = ways
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let s_side: Side = side.into();
+            let resolved_state = state.or_else(|| {
+                if !kind_val.is_networkless() {
+                    proj.active_state.get(&s_side).cloned().flatten()
+                } else {
+                    None
+                }
+            });
+            let req = XoCaptureRequest {
+                side: s_side,
+                state: resolved_state.clone(),
+                session,
+                kind: kind_val,
+                active_ways,
+                inactive_handling: Default::default(),
+                polarity_override: BTreeMap::new(),
+                crossover,
+                position,
+                angle: None,
+                mounting: None,
+                probe: None,
+                fir: None,
+                repeat_of: None,
+                conditions: None,
+                start_hz,
+                end_hz,
+                duration_s,
+                level_dbfs,
+                max_level_dbfs: -6.0,
+                playback_gain_db: DEFAULT_XO_PLAYBACK_GAIN_DB,
+                acoustic_timing_ref,
+                excitation_channel: None,
+                confirm_playback,
+                mic_angle_deg: mic_angle,
+            };
+            if plan_only {
+                let st_obj = resolved_state
+                    .as_deref()
+                    .and_then(|sid| store.load_state(sid).ok());
+                let (prompt, safety) = build_capture_wiring_prompt(&proj, st_obj.as_ref(), &req);
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "wiring_prompt": prompt,
+                            "safety_note": safety,
+                            "confirm_playback_required": true
+                        }))
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                    );
+                } else {
+                    println!("{prompt}");
+                    if let Some(s) = safety {
+                        println!("[SAFETY] {s}");
+                    }
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let cal_opt = match cal {
+                Some(p) => Some(MicCalibration::load(&p)?),
+                None => None,
+            };
+            let res = capture_xo_measurement_live(
+                &store,
+                &req,
+                dac.as_deref(),
+                mic.as_deref(),
+                cal_opt.as_ref(),
+                AuthorKind::Cli,
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res)
+                        .map_err(|e| format!("JSON serialize failed: {e}"))?
+                );
+            } else {
+                println!(
+                    "Captured {} ({:?}, SNR={:.1} dB, start={:.0} Hz)",
+                    res.value.measurement.id,
+                    res.value.measurement.kind,
+                    res.value.capture.snr_db,
+                    res.value.capture.sweep_start_hz
+                );
             }
             Ok(ExitCode::SUCCESS)
         }

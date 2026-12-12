@@ -628,6 +628,16 @@ fn compute_acoustic_facts_and_curves(
 
             let spec = compute_fdw_spectrum(ir, fs, arrival.peak_index, grid, &fdw_cfg)?;
             let phase_an = analyze_direct_phase(ir, fs, arrival, grid)?;
+            let mut measured_phase_rad = phase_an.measured_phase_rad;
+            if meta.timing.reference == TimingBasis::Acoustic {
+                // Preserve exact inter-measurement arrival timing relative to a shared origin
+                // instead of zeroing each measurement on its own impulse peak (X9 / §6.3).
+                let ref_sample = 2_048.0_f64;
+                let delta_s = (arrival.fractional_peak_index - ref_sample) / f64::from(fs);
+                for (i, &f) in grid.freqs_hz.iter().enumerate() {
+                    measured_phase_rad[i] -= 2.0 * std::f64::consts::PI * f * delta_s;
+                }
+            }
 
             if let Ok(decay) = analyze_decay(ir, fs, arrival.peak_index, grid, &DecayConfig::default()) {
                 for pk in decay.peaks.into_iter().take(8) {
@@ -653,7 +663,7 @@ fn compute_acoustic_facts_and_curves(
 
             (
                 spec.mag_db,
-                phase_an.measured_phase_rad,
+                measured_phase_rad,
                 phase_an.min_phase_rad,
                 phase_an.excess_gd_ms,
                 20.0_f64,

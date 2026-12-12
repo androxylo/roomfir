@@ -7,9 +7,15 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use roomfir_core::io::cal::MicCalibration;
 use roomfir_core::xover::XO_PROJECT_SCHEMA;
 use roomfir_core::xover::bands::derive_band_plan;
 use roomfir_core::xover::blocks::expand_state;
+use roomfir_core::xover::capture::{
+    DEFAULT_XO_CAPTURE_DURATION_S, DEFAULT_XO_CAPTURE_END_HZ, DEFAULT_XO_CAPTURE_LEVEL_DBFS,
+    DEFAULT_XO_CAPTURE_START_HZ, DEFAULT_XO_PLAYBACK_GAIN_DB, XoCaptureRequest,
+    build_capture_wiring_prompt, capture_xo_measurement_live,
+};
 use roomfir_core::xover::compare::{compare_measurements, evaluate_iteration_verdict};
 use roomfir_core::xover::crossover::evaluate_crossover;
 use roomfir_core::xover::describe::describe_state;
@@ -61,6 +67,7 @@ pub const XO_MCP_TOOL_NAMES: &[&str] = &[
     "xo_state_mirror",
     "xo_measurement_list_source",
     "xo_measurement_import",
+    "xo_measurement_capture",
     "xo_measurement_list",
     "xo_measurement_digest",
     "xo_measurement_curves",
@@ -105,6 +112,7 @@ pub fn dispatch_xo_tool(
         "xo_state_mirror" => call_xo_state_mirror(args, default_xo_root)?,
         "xo_measurement_list_source" => call_xo_measurement_list_source(args, default_xo_root)?,
         "xo_measurement_import" => call_xo_measurement_import(args, default_xo_root)?,
+        "xo_measurement_capture" => call_xo_measurement_capture(args, default_xo_root)?,
         "xo_measurement_list" => call_xo_measurement_list(args, default_xo_root)?,
         "xo_measurement_digest" => call_xo_measurement_digest(args, default_xo_root)?,
         "xo_measurement_curves" => call_xo_measurement_curves(args, default_xo_root)?,
@@ -965,6 +973,116 @@ fn call_xo_measurement_import(
         "imported": digest_summaries,
         "commit": imported.commit,
         "warnings": all_warnings,
+    }))
+}
+
+fn call_xo_measurement_capture(
+    args: &Value,
+    default_xo_root: Option<&Path>,
+) -> Result<Value, String> {
+    let (store, _) = open_from_args(args, default_xo_root)?;
+    let proj = store.load_project()?;
+    let side = require_side(args)?;
+    let kind = opt_measurement_kind(args, "kind")?
+        .ok_or_else(|| "missing required parameter 'kind'".to_string())?;
+    let active_ways = opt_string_array(args, "active_ways")?
+        .ok_or_else(|| "missing required string array 'active_ways'".to_string())?;
+    let position = resolve_position(args, &proj);
+    let state = opt_str(args, "state")?.map(str::to_string).or_else(|| {
+        if !kind.is_networkless() {
+            proj.active_state.get(&side).cloned().flatten()
+        } else {
+            None
+        }
+    });
+    let polarity_override: BTreeMap<String, roomfir_core::xover::schema::Polarity> =
+        match args.get("polarity_override") {
+            Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                .map_err(|e| format!("invalid 'polarity_override': {e}"))?,
+            _ => BTreeMap::new(),
+        };
+    let probe = match args.get("probe") {
+        Some(v) if !v.is_null() => {
+            Some(serde_json::from_value(v.clone()).map_err(|e| format!("invalid 'probe': {e}"))?)
+        }
+        _ => None,
+    };
+    let mounting = match args.get("mounting") {
+        Some(v) if !v.is_null() => Some(
+            serde_json::from_value(v.clone()).map_err(|e| format!("invalid 'mounting': {e}"))?,
+        ),
+        _ => None,
+    };
+
+    let req = XoCaptureRequest {
+        side,
+        state: state.clone(),
+        session: opt_str(args, "session")?.map(str::to_string),
+        kind,
+        active_ways,
+        inactive_handling: Default::default(),
+        polarity_override,
+        crossover: opt_str(args, "crossover")?.map(str::to_string),
+        position,
+        angle: None,
+        mounting,
+        probe,
+        fir: opt_str(args, "fir")?.map(str::to_string),
+        repeat_of: opt_str(args, "repeat_of")?.map(str::to_string),
+        conditions: None,
+        start_hz: opt_f64(args, "start_hz")?.unwrap_or(DEFAULT_XO_CAPTURE_START_HZ),
+        end_hz: opt_f64(args, "end_hz")?.unwrap_or(DEFAULT_XO_CAPTURE_END_HZ),
+        duration_s: opt_f64(args, "duration_s")?.unwrap_or(DEFAULT_XO_CAPTURE_DURATION_S),
+        level_dbfs: opt_f64(args, "level_dbfs")?.unwrap_or(DEFAULT_XO_CAPTURE_LEVEL_DBFS),
+        max_level_dbfs: opt_f64(args, "max_level_dbfs")?.unwrap_or(-6.0),
+        playback_gain_db: opt_f64(args, "playback_gain_db")?.unwrap_or(DEFAULT_XO_PLAYBACK_GAIN_DB),
+        acoustic_timing_ref: opt_bool(args, "acoustic_timing_ref")?.unwrap_or(false),
+        excitation_channel: None,
+        confirm_playback: opt_bool(args, "confirm_playback")?.unwrap_or(false),
+        mic_angle_deg: opt_f64(args, "mic_angle_deg")?,
+    };
+
+    if opt_bool(args, "plan_only")?.unwrap_or(false) {
+        let st_obj = state.as_deref().and_then(|sid| store.load_state(sid).ok());
+        let (prompt, safety) = build_capture_wiring_prompt(&proj, st_obj.as_ref(), &req);
+        return Ok(json!({
+            "summary": format!("Bench wiring prompt ready (no audio played): {prompt}"),
+            "wiring_prompt": prompt,
+            "safety_note": safety,
+            "confirm_playback_required": true,
+        }));
+    }
+
+    let cal_opt = match opt_path(args, "cal_path")? {
+        Some(p) => Some(MicCalibration::load(&p)?),
+        None => None,
+    };
+    let dac_filter = opt_str(args, "dac_filter")?;
+    let mic_filter = opt_str(args, "mic_filter")?;
+    let res = capture_xo_measurement_live(
+        &store,
+        &req,
+        dac_filter,
+        mic_filter,
+        cal_opt.as_ref(),
+        AuthorKind::Mcp,
+    )?;
+    let summary = format!(
+        "Captured {} ({}, {:?}, pos={}): ref={:.1} dB, SNR={:.1} dB, start={:.0} Hz (tweeter_clamped={}).",
+        res.value.measurement.id,
+        res.value.measurement.side.as_str(),
+        res.value.measurement.kind,
+        res.value.measurement.position,
+        res.value.ref_level_db,
+        res.value.capture.snr_db,
+        res.value.capture.sweep_start_hz,
+        res.value.capture.tweeter_floor_clamped
+    );
+    Ok(json!({
+        "summary": summary,
+        "result": res.value,
+        "commit": res.commit,
+        "warnings": res.warnings,
     }))
 }
 
@@ -1956,6 +2074,39 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                     "mappings": { "type": "array", "items": { "type": "object" }, "minItems": 1 }
                 },
                 "required": ["project", "path", "mappings"]
+            }
+        }),
+        json!({
+            "name": "xo_measurement_capture",
+            "description": "Live single-channel crossover measurement capture via WASAPI Exclusive DAC + UMIK microphone (requires confirm_playback=true; enforces D11 hardcoded 800 Hz tweeter floor and stores full mic recording + capture.yaml + digest; supports optional opposite-channel acoustic timing ref chirp).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "xo_root": { "type": "string" },
+                    "side": { "type": "string", "enum": ["left", "right"] },
+                    "state": { "type": "string" },
+                    "session": { "type": "string" },
+                    "kind": { "type": "string" },
+                    "active_ways": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    "crossover": { "type": "string" },
+                    "polarity_override": { "type": "object" },
+                    "position": { "type": "string" },
+                    "mounting": { "type": "string" },
+                    "probe": { "type": "object" },
+                    "start_hz": { "type": "number", "default": DEFAULT_XO_CAPTURE_START_HZ },
+                    "end_hz": { "type": "number", "default": DEFAULT_XO_CAPTURE_END_HZ },
+                    "duration_s": { "type": "number", "default": DEFAULT_XO_CAPTURE_DURATION_S },
+                    "level_dbfs": { "type": "number", "default": DEFAULT_XO_CAPTURE_LEVEL_DBFS },
+                    "acoustic_timing_ref": { "type": "boolean", "default": false },
+                    "dac_filter": { "type": "string" },
+                    "mic_filter": { "type": "string" },
+                    "cal_path": { "type": "string" },
+                    "mic_angle_deg": { "type": "number" },
+                    "plan_only": { "type": "boolean", "default": false },
+                    "confirm_playback": { "type": "boolean", "default": false }
+                },
+                "required": ["project", "side", "kind", "active_ways"]
             }
         }),
         json!({

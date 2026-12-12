@@ -351,6 +351,35 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
     let pair = client.call_tool("xo_pair_match", json!({ "project": "test-2way", "position": "P1" }));
     assert!(pair["pair_match"]["bands"].is_array());
 
+    // 9b. Step X9 xo_measurement_capture (plan_only succeeds with wiring prompt; confirm_playback=false refuses live audio)
+    let cap_plan = client.call_tool(
+        "xo_measurement_capture",
+        json!({
+            "project": "test-2way",
+            "side": "left",
+            "kind": "driver_solo",
+            "active_ways": ["tweeter"],
+            "position": "P1",
+            "plan_only": true
+        }),
+    );
+    assert!(cap_plan["safety_note"].as_str().unwrap().contains("800 Hz"));
+    let cap_refused = client.rpc(
+        "tools/call",
+        json!({
+            "name": "xo_measurement_capture",
+            "arguments": {
+                "project": "test-2way",
+                "side": "left",
+                "kind": "summed",
+                "active_ways": ["woofer", "tweeter"],
+                "position": "P1",
+                "confirm_playback": false
+            }
+        }),
+    );
+    assert_eq!(cap_refused["result"]["isError"], true);
+
     // 10. Prompt `crossover_iteration_step`
     let prompt_resp = client.rpc(
         "prompts/get",
