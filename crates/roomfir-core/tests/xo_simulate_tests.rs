@@ -783,3 +783,343 @@ fn x10_impedance_estimation_hits_5pct_z_and_3pct_fs_targets_and_what_if_within_0
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn r7_epdr_open_series_per_leaf_power_lr2_impedance_cross_session_and_tweeter_prior() {
+    use roomfir_core::xover::impedance_fit::load_impedance_estimate;
+    use roomfir_core::xover::schema::state::{SeriesElement, ShuntElement};
+    use roomfir_core::xover::schema::BypassMode;
+    use roomfir_core::xover::simulate::benjamin_epdr_ohm;
+
+    // 1. E-21: Exact Benjamin (1994) EPDR ratios at 0, 30, 45, 60 deg
+    let z = 8.0_f64;
+    assert!((benjamin_epdr_ohm(z, 0.0_f64.to_radians()) / z - 1.000).abs() < 0.002);
+    assert!((benjamin_epdr_ohm(z, 30.0_f64.to_radians()) / z - 0.471).abs() < 0.003);
+    assert!((benjamin_epdr_ohm(z, 45.0_f64.to_radians()) / z - 0.354).abs() < 0.003);
+    assert!((benjamin_epdr_ohm(z, 60.0_f64.to_radians()) / z - 0.278).abs() < 0.003);
+
+    // 2. E-22: Shunt 10R followed by OpenSeries must report Z_in = 10R (NOT 1e12R!)
+    let open_after_shunt = WaySpec {
+        driver: "woofer".into(),
+        polarity: Polarity::Normal,
+        alignment_intent: None,
+        network: vec![
+            NetworkItem::Shunt(ShuntElement {
+                id: Some("SH1".into()),
+                shunt: part_r("10R"),
+                intent: None,
+                bypassed: None,
+            }),
+            NetworkItem::Series(SeriesElement {
+                id: Some("SER_OPEN".into()),
+                series: part_r("3R"),
+                intent: None,
+                bypassed: Some(BypassMode::Open),
+            }),
+        ],
+    };
+    let exp_open = expand_way("woofer", &open_after_shunt).unwrap();
+    let (t_open, zin_open) =
+        eval_expanded_way_at_freq(&exp_open, 1000.0, Complex64::new(8.0, 0.0)).unwrap();
+    assert!(t_open.norm() < 1e-9);
+    assert!(
+        (zin_open.re - 10.0).abs() < 1e-6 && zin_open.im.abs() < 1e-6,
+        "E-22: OpenSeries after 10R shunt must see Z_in=10 Ohm, got {zin_open}"
+    );
+
+    // 3. E-33: Unknown netlist node must return Err instead of silently grounding
+    let bad_netlist = WaySpec {
+        driver: "tweeter".into(),
+        polarity: Polarity::Normal,
+        alignment_intent: None,
+        network: vec![NetworkItem::Netlist(NetlistWrapper {
+            netlist: NetlistSpec {
+                id: "BAD_NL".into(),
+                nodes: vec!["in".into(), "out".into(), "gnd".into()],
+                parts: vec![NetlistPart {
+                    id: "R1".into(),
+                    between: ["in".into(), "typo_node".into()],
+                    spec: PartSpec {
+                        r: Some(UnitField::text("8R")),
+                        ..PartSpec::default()
+                    },
+                }],
+                intent: None,
+                bypassed: None,
+            },
+        })],
+    };
+    let exp_bad_nl = expand_way("tweeter", &bad_netlist).unwrap();
+    let nl_err = eval_expanded_way_at_freq(&exp_bad_nl, 1000.0, Complex64::new(8.0, 0.0)).unwrap_err();
+    assert!(nl_err.contains("typo_node"), "E-33: expected undeclared node error, got: {nl_err}");
+
+    // 4. E-23: Per-leaf resistor power rating (L-pad series=2W, shunt=10W -> series MUST flag over_rating!)
+    let woofer_true = DriverModel::default_woofer();
+    let (root, store) = make_x10_project("r7_sim", &woofer_true);
+    let lpad_rated = BlockSpec {
+        block: BlockKind::Lpad,
+        id: "PAD".into(),
+        order: None,
+        topology: None,
+        role: None,
+        kind: None,
+        target: None,
+        target_hz: None,
+        target_db: None,
+        mode: None,
+        alignment_intent: None,
+        intent: None,
+        bypassed: None,
+        parts: BTreeMap::from([
+            (
+                "series".into(),
+                ImpedanceExpr::Part(PartSpec {
+                    r: Some(UnitField::text("4R")),
+                    power_w: Some(2.0),
+                    ..PartSpec::default()
+                }),
+            ),
+            (
+                "shunt".into(),
+                ImpedanceExpr::Part(PartSpec {
+                    r: Some(UnitField::text("8R")),
+                    power_w: Some(10.0),
+                    ..PartSpec::default()
+                }),
+            ),
+        ]),
+    };
+    let st_pad = store
+        .create_state_from_ops(
+            "S0001",
+            vec![ChangeOp::AddBlock {
+                way: "tweeter".into(),
+                after: "start".into(),
+                block: NetworkItem::Block(lpad_rated),
+            }],
+            "Add L-pad with 2W series / 10W shunt".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            true,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+    // At 12 Vrms into ~8 Ohm, series 4R drops ~6 Vrms -> P = 36 / 4 = 9 W (> 2 W rating!)
+    let sim_pad = simulate_state(&store, &st_pad.id, Some(12.0)).unwrap();
+    let ser_stress = sim_pad
+        .part_stress
+        .iter()
+        .find(|s| s.way == "tweeter" && s.source_id.contains("series"))
+        .expect("expected per-leaf PAD.series stress entry");
+    assert_eq!(ser_stress.rated_power_w, Some(2.0), "E-23: series must keep its own 2W rating");
+    assert!(ser_stress.over_rating, "E-23: 9W on 2W series resistor must flag over_rating=true");
+
+    // 5. E-17: 0 observations must NOT persist a fake zest.yaml to disk
+    let empty_est = estimate_driver_impedance(&store, Side::Left, "woofer", Some("P1"), AuthorKind::Cli)
+        .unwrap()
+        .value;
+    assert_eq!(empty_est.observations_count, 0);
+    assert!(
+        load_impedance_estimate(&store, Side::Left, "woofer").unwrap().is_none(),
+        "E-17: 0-observation prior-only estimate must NOT persist zest.yaml"
+    );
+
+    // 6. E-13 (LR-2 lossy semi-inductance) & E-14 (cross-session +0.8 dB probe offset) & E-15 (tweeter fs prior_dominated)
+    let lr2_truth = DriverImpedanceModel {
+        re_ohm: 5.80,
+        le_mh: 0.25,
+        r2_ohm: 6.0,
+        l2_mh: 0.90,
+        res_ohm: 47.6,
+        fs_hz: 42.0,
+        qms: 3.5,
+    };
+    let freqs: Vec<f64> = (0..260)
+        .map(|i| 20.0 * (20_000.0 / 20.0_f64).powf(i as f64 / 259.0))
+        .collect();
+    let naked_w: Vec<Complex64> = freqs.iter().map(|&f| woofer_true.acoustic_response(f)).collect();
+
+    let import_fr_local = |name: &str, resp: &[Complex64], seed: u64, item: ImportMappingItem| {
+        let p = root.join(name);
+        write_synth_fr_txt(&p, &freqs, resp, seed, 0.12);
+        import_measurements(&store, &p, &[item], AuthorKind::Cli).unwrap()
+    };
+
+    // Session SE0001 naked woofer
+    import_fr_local(
+        "lr2_w_naked.txt",
+        &naked_w,
+        11,
+        ImportMappingItem {
+            rew_index: 0,
+            side: Side::Left,
+            state: None,
+            session: Some("SE0001".into()),
+            kind: MeasurementKind::DriverNaked,
+            active_ways: vec!["woofer".into()],
+            inactive_handling: Default::default(),
+            polarity_override: BTreeMap::new(),
+            crossover: None,
+            position: "P1".into(),
+            angle: None,
+            drive: None,
+            timing: None,
+            gating: None,
+            mounting: Some(DriverMounting::InCabinet),
+            probe: None,
+            fir: None,
+            conditions: None,
+            repeat_of: None,
+        },
+    );
+
+    // Session SE0002 cross-session probes (+0.8 dB session level offset!) against LR-2 truth
+    let gain_off = 10.0_f64.powf(0.8 / 20.0);
+    for (idx, (r_val, label)) in [(4.7_f64, "4.7R"), (10.0, "10R"), (22.0, "22R")].iter().enumerate() {
+        let probe_resp: Vec<Complex64> = freqs
+            .iter()
+            .zip(naked_w.iter())
+            .map(|(&f, &d)| {
+                let z = lr2_truth.eval(f);
+                let r = Complex64::new(*r_val, 0.0);
+                d * (z / (z + r)) * gain_off
+            })
+            .collect();
+        import_fr_local(
+            &format!("lr2_w_probe_{idx}.txt"),
+            &probe_resp,
+            21 + idx as u64,
+            ImportMappingItem {
+                rew_index: 0,
+                side: Side::Left,
+                state: None,
+                session: Some("SE0002".into()),
+                kind: MeasurementKind::NakedProbe,
+                active_ways: vec!["woofer".into()],
+                inactive_handling: Default::default(),
+                polarity_override: BTreeMap::new(),
+                crossover: None,
+                position: "P1".into(),
+                angle: None,
+                drive: None,
+                timing: None,
+                gating: None,
+                mounting: Some(DriverMounting::InCabinet),
+                probe: Some(ProbeSpec {
+                    r: UnitField::text(*label),
+                    measured: None,
+                }),
+                fir: None,
+                conditions: None,
+                repeat_of: None,
+            },
+        );
+    }
+
+    let est_lr2 = estimate_driver_impedance(&store, Side::Left, "woofer", Some("P1"), AuthorKind::Cli)
+        .unwrap()
+        .value;
+    let re_err_pct = ((est_lr2.model.re_ohm - lr2_truth.re_ohm) / lr2_truth.re_ohm).abs() * 100.0;
+    let mut max_z_err_pct = 0.0_f64;
+    for &f in &[100.0, 236.0, 500.0, 1000.0, 2200.0, 5000.0, 10_000.0] {
+        let z_true = lr2_truth.eval(f).norm();
+        let z_est = est_lr2.model.eval(f).norm();
+        let pct = ((z_est - z_true) / z_true).abs() * 100.0;
+        if pct > max_z_err_pct {
+            max_z_err_pct = pct;
+        }
+    }
+    assert!(
+        re_err_pct < 8.0 && max_z_err_pct < 10.0,
+        "E-13/E-14: LR-2 + cross-session +0.8 dB offset must stay accurate: Re={:.2} (err {:.1}%), max|Z|err={:.1}% (model={:?})",
+        est_lr2.model.re_ohm,
+        re_err_pct,
+        max_z_err_pct,
+        est_lr2.model
+    );
+
+    // E-15: Tweeter swept >= 800 Hz (D11) with fs=680 Hz must flag fs_hz as prior_dominated!
+    let tw_true = DriverModel::default_tweeter();
+    let naked_t: Vec<Complex64> = freqs.iter().map(|&f| tw_true.acoustic_response(f)).collect();
+    let probe_t: Vec<Complex64> = freqs
+        .iter()
+        .zip(naked_t.iter())
+        .map(|(&f, &d)| {
+            let z = tw_true.impedance(f);
+            d * (z / (z + Complex64::new(10.0, 0.0)))
+        })
+        .collect();
+    import_fr_local(
+        "tw_naked.txt",
+        &naked_t,
+        51,
+        ImportMappingItem {
+            rew_index: 0,
+            side: Side::Left,
+            state: None,
+            session: Some("SE0001".into()),
+            kind: MeasurementKind::DriverNaked,
+            active_ways: vec!["tweeter".into()],
+            inactive_handling: Default::default(),
+            polarity_override: BTreeMap::new(),
+            crossover: None,
+            position: "P1".into(),
+            angle: None,
+            drive: None,
+            timing: None,
+            gating: None,
+            mounting: Some(DriverMounting::InCabinet),
+            probe: None,
+            fir: None,
+            conditions: None,
+            repeat_of: None,
+        },
+    );
+    import_fr_local(
+        "tw_probe.txt",
+        &probe_t,
+        52,
+        ImportMappingItem {
+            rew_index: 0,
+            side: Side::Left,
+            state: None,
+            session: Some("SE0001".into()),
+            kind: MeasurementKind::NakedProbe,
+            active_ways: vec!["tweeter".into()],
+            inactive_handling: Default::default(),
+            polarity_override: BTreeMap::new(),
+            crossover: None,
+            position: "P1".into(),
+            angle: None,
+            drive: None,
+            timing: None,
+            gating: None,
+            mounting: Some(DriverMounting::InCabinet),
+            probe: Some(ProbeSpec {
+                r: UnitField::text("10R"),
+                measured: None,
+            }),
+            fir: None,
+            conditions: None,
+            repeat_of: None,
+        },
+    );
+    let est_tw = estimate_driver_impedance(&store, Side::Left, "tweeter", Some("P1"), AuthorKind::Cli)
+        .unwrap()
+        .value;
+    let fs_param = est_tw
+        .params
+        .iter()
+        .find(|p| p.name == "fs_hz")
+        .expect("expected fs_hz param");
+    assert!(
+        fs_param.prior_dominated,
+        "E-15: tweeter fs ({:.1} Hz) unobserved below 800 Hz floor MUST be prior_dominated=true: {fs_param:?}",
+        fs_param.value
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

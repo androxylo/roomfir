@@ -14,8 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub use ap_capture::CapturedAudio;
 use ap_capture::{
-    CaptureSource, CapturedAudio, WasapiCaptureSource, enumerate_wasapi_capture_devices,
+    CaptureSource, WasapiCaptureSource, enumerate_wasapi_capture_devices,
 };
 use ap_core::buffer::{InterleavedInt32Buffer, StereoF64Buffer};
 use ap_core::format::{DacWireFormat, StreamSpec};

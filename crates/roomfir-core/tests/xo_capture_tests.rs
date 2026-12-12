@@ -599,3 +599,158 @@ fn r1_nonstandard_way_names_and_roles_enforce_d11_protection() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn r7_chirp_fractional_delay_phase_rotation_absent_ref_and_discontinuity_guards() {
+    use realfft::num_complex::Complex64;
+    use std::f64::consts::PI;
+
+    let (root, store) = make_temp_project("r7_chirp");
+    let sr = 48_000u32;
+    let stop = AtomicBool::new(false);
+
+    let spk = GoldenScenarios::lr4_aligned();
+    let mut ir_w = synthesize_ir(sr, 8_192, 512, false, |f| spk.eval_solo("woofer", f));
+    let mut ir_t = synthesize_ir(sr, 8_192, 512, false, |f| spk.eval_solo("tweeter", f));
+    let peak = ir_w
+        .iter()
+        .chain(ir_t.iter())
+        .fold(0.0_f64, |acc, &v| acc.max(v.abs()))
+        .max(1e-9);
+    let scale = 0.2 / peak;
+    for v in &mut ir_w {
+        *v *= scale;
+    }
+    for v in &mut ir_t {
+        *v *= scale;
+    }
+    let ir_sum: Vec<f64> = ir_w.iter().zip(ir_t.iter()).map(|(a, b)| a + b).collect();
+
+    // E-4: Reference speaker with exact 200.5-sample fractional delay AND 90-degree phase shift
+    // (the exact worst-case that caused +/- 2.65 sample carrier-lobe jumps before Hilbert envelope!)
+    let mut ir_ref_frac = vec![0.0_f64; 1024];
+    for (n, dst) in ir_ref_frac.iter_mut().enumerate() {
+        let x = n as f64 - 200.5;
+        if x.abs() < 32.0 {
+            let win = 0.5 * (1.0 + (PI * x / 32.0).cos());
+            let sinc = if x.abs() < 1e-12 {
+                1.0
+            } else {
+                (PI * x).sin() / (PI * x)
+            };
+            *dst = 0.8 * win * sinc;
+        }
+    }
+    // Apply a 90-deg Hilbert phase rotation to ir_ref_frac for the tweeter capture to test phase invariance
+    let ir_ref_90 = {
+        let mut planner = RealFftPlanner::<f64>::new();
+        let n_fft = 1024usize;
+        let r2c = planner.plan_fft_forward(n_fft);
+        let c2r = planner.plan_fft_inverse(n_fft);
+        let mut buf = ir_ref_frac.clone();
+        let mut spec = r2c.make_output_vec();
+        r2c.process(&mut buf, &mut spec).unwrap();
+        let last = spec.len() - 1;
+        for (k, bin) in spec.iter_mut().enumerate() {
+            if k > 0 && k < last {
+                *bin *= Complex64::new(0.0, 1.0);
+            }
+        }
+        let mut out = vec![0.0_f64; n_fft];
+        c2r.process(&mut spec, &mut out).unwrap();
+        for v in &mut out {
+            *v /= n_fft as f64;
+        }
+        out
+    };
+
+    let st_id = add_tweeter_hp_state(&store, "S0001", false);
+
+    // Capture woofer with 200.5-sample ref, tweeter with 200.5-sample + 90-deg shifted ref, sum with 200.5-sample ref
+    let mut req_w = base_req(MeasurementKind::DriverSolo, &["woofer"], Some(&st_id));
+    req_w.acoustic_timing_ref = true;
+    let mut sim_w = SimulatedRoomTransceiver::new(sr, ir_w, ir_ref_frac.clone());
+    sim_w.loop_latency_samples = 407;
+    let res_w = capture_xo_measurement(&store, &req_w, &mut sim_w, sr, None, &stop, AuthorKind::Mcp)
+        .expect("fractional-delay woofer capture must succeed");
+    // E-6: post-sweep second chirp estimates ~0 ppm clock drift on zero-drift sim
+    let ppm = res_w
+        .value
+        .capture
+        .estimated_clock_drift_ppm
+        .expect("estimated_clock_drift_ppm must be populated (E-6)");
+    assert!(ppm.abs() < 2.0, "expected ~0 ppm drift on ideal sim, got {ppm:.2} ppm");
+
+    let mut req_t = base_req(MeasurementKind::DriverSolo, &["tweeter"], Some(&st_id));
+    req_t.start_hz = 800.0;
+    req_t.acoustic_timing_ref = true;
+    let mut sim_t = SimulatedRoomTransceiver::new(sr, ir_t, ir_ref_90);
+    sim_t.loop_latency_samples = 819;
+    capture_xo_measurement(&store, &req_t, &mut sim_t, sr, None, &stop, AuthorKind::Mcp)
+        .expect("90-deg phase-rotated fractional-delay tweeter capture must succeed");
+
+    let mut req_s = base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some(&st_id));
+    req_s.acoustic_timing_ref = true;
+    let mut sim_s = SimulatedRoomTransceiver::new(sr, ir_sum, ir_ref_frac);
+    sim_s.loop_latency_samples = 523;
+    capture_xo_measurement(&store, &req_s, &mut sim_s, sr, None, &stop, AuthorKind::Mcp)
+        .expect("sum capture must succeed");
+
+    let xo_eval = evaluate_crossover(&store, Side::Left, &st_id, "X1", "P1", AuthorKind::Mcp).unwrap();
+    let sum_err = xo_eval.summary.summation_error_rms_db.unwrap();
+    assert!(
+        sum_err < 0.3,
+        "E-4 Hilbert envelope chirp must stay phase-locked under 0.5-sample fractional delay + 90-deg phase shift (got {sum_err:.3} dB >= 0.3 dB)"
+    );
+
+    // E-5: Disconnected / silent opposite reference speaker MUST fail with a clear diagnostic error
+    let silent_ref = vec![0.0_f64; 1024];
+    let mut delta = vec![0.0_f64; 1024];
+    delta[64] = 0.25;
+    let mut sim_silent = SimulatedRoomTransceiver::new(sr, delta.clone(), silent_ref);
+    let mut req_absent = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+    req_absent.mounting = Some(DriverMounting::InCabinet);
+    req_absent.acoustic_timing_ref = true;
+    let absent_err = capture_xo_measurement(&store, &req_absent, &mut sim_silent, sr, None, &stop, AuthorKind::Mcp)
+        .unwrap_err();
+    assert!(
+        absent_err.contains("reference chirp not detected"),
+        "expected clear missing-chirp error (E-5), got: {absent_err}"
+    );
+
+    // E-8: Discontinuity guard rejects captures when transceiver reports dropped buffers
+    struct DiscontinuityTransceiver(SimulatedRoomTransceiver);
+    impl AcousticTransceiver for DiscontinuityTransceiver {
+        fn capture_rate_hz(&self) -> u32 {
+            self.0.capture_rate_hz()
+        }
+        fn device_names(&self) -> (String, String) {
+            self.0.device_names()
+        }
+        fn play_and_capture(
+            &mut self,
+            left: &[f64],
+            right: &[f64],
+            render_rate_hz: u32,
+            record_duration_s: f64,
+            stop_flag: &AtomicBool,
+        ) -> Result<roomfir_core::measure::session::CapturedAudio, String> {
+            let mut c = self
+                .0
+                .play_and_capture(left, right, render_rate_hz, record_duration_s, stop_flag)?;
+            c.discontinuities = 2;
+            Ok(c)
+        }
+    }
+    let mut disc_tx = DiscontinuityTransceiver(SimulatedRoomTransceiver::new(sr, delta.clone(), delta));
+    let mut req_disc = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+    req_disc.mounting = Some(DriverMounting::InCabinet);
+    let disc_err = capture_xo_measurement(&store, &req_disc, &mut disc_tx, sr, None, &stop, AuthorKind::Mcp)
+        .unwrap_err();
+    assert!(
+        disc_err.contains("discontinuity"),
+        "expected discontinuity rejection (E-8), got: {disc_err}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

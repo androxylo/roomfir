@@ -324,46 +324,54 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     let chirp_len = (0.080 * f64::from(capture_rate_hz)).round() as usize;
     let gap_len = (0.250 * f64::from(capture_rate_hz)).round() as usize;
     let tail_len = (0.600 * f64::from(capture_rate_hz)).round() as usize;
+    let post_gap_len = (0.250 * f64::from(capture_rate_hz)).round() as usize;
 
-    let (ref_chirp, sweep_offset_samples, left_cap, right_cap) = if req.acoustic_timing_ref {
-        let chirp = generate_ref_chirp(capture_rate_hz, chirp_len, db_to_mag(req.level_dbfs) * gain);
-        let sweep_offset = chirp_len + gap_len;
-        let total = sweep_offset + sweep_scaled.len() + tail_len;
-        let mut l = vec![0.0_f64; total];
-        let mut r = vec![0.0_f64; total];
-        match meas_chan {
-            ExcitationChannel::Left => {
-                r[..chirp_len].copy_from_slice(&chirp);
-                l[sweep_offset..sweep_offset + sweep_scaled.len()].copy_from_slice(&sweep_scaled);
+    let (ref_chirp, sweep_offset_samples, post_chirp_offset_samples, left_cap, right_cap) =
+        if req.acoustic_timing_ref {
+            let chirp = generate_ref_chirp(capture_rate_hz, chirp_len, db_to_mag(req.level_dbfs) * gain);
+            let sweep_offset = chirp_len + gap_len;
+            // Place a second identical reference chirp after the sweep + post_gap so USB mic / DAC
+            // clock drift (ppm) can be measured and compensated before deconvolution (E-6).
+            let post_chirp_offset = sweep_offset + sweep_scaled.len() + post_gap_len;
+            let total = (post_chirp_offset + chirp_len + gap_len)
+                .max(sweep_offset + sweep_scaled.len() + tail_len);
+            let mut l = vec![0.0_f64; total];
+            let mut r = vec![0.0_f64; total];
+            match meas_chan {
+                ExcitationChannel::Left => {
+                    r[..chirp_len].copy_from_slice(&chirp);
+                    r[post_chirp_offset..post_chirp_offset + chirp_len].copy_from_slice(&chirp);
+                    l[sweep_offset..sweep_offset + sweep_scaled.len()].copy_from_slice(&sweep_scaled);
+                }
+                ExcitationChannel::Right => {
+                    l[..chirp_len].copy_from_slice(&chirp);
+                    l[post_chirp_offset..post_chirp_offset + chirp_len].copy_from_slice(&chirp);
+                    r[sweep_offset..sweep_offset + sweep_scaled.len()].copy_from_slice(&sweep_scaled);
+                }
+                ExcitationChannel::Both => unreachable!(),
             }
-            ExcitationChannel::Right => {
-                l[..chirp_len].copy_from_slice(&chirp);
-                r[sweep_offset..sweep_offset + sweep_scaled.len()].copy_from_slice(&sweep_scaled);
+            (Some(chirp), sweep_offset, Some(post_chirp_offset), l, r)
+        } else {
+            let total = sweep_scaled.len() + tail_len;
+            let mut l = vec![0.0_f64; total];
+            let mut r = vec![0.0_f64; total];
+            match meas_chan {
+                ExcitationChannel::Left => l[..sweep_scaled.len()].copy_from_slice(&sweep_scaled),
+                ExcitationChannel::Right => r[..sweep_scaled.len()].copy_from_slice(&sweep_scaled),
+                ExcitationChannel::Both => unreachable!(),
             }
-            ExcitationChannel::Both => unreachable!(),
-        }
-        (Some(chirp), sweep_offset, l, r)
-    } else {
-        let total = sweep_scaled.len() + tail_len;
-        let mut l = vec![0.0_f64; total];
-        let mut r = vec![0.0_f64; total];
-        match meas_chan {
-            ExcitationChannel::Left => l[..sweep_scaled.len()].copy_from_slice(&sweep_scaled),
-            ExcitationChannel::Right => r[..sweep_scaled.len()].copy_from_slice(&sweep_scaled),
-            ExcitationChannel::Both => unreachable!(),
-        }
-        (None, 0usize, l, r)
-    };
+            (None, 0usize, None, l, r)
+        };
 
     let left_render = if render_rate_hz == capture_rate_hz {
         left_cap
     } else {
-        resample_linear(&left_cap, capture_rate_hz, render_rate_hz)
+        resample_windowed_sinc(&left_cap, f64::from(render_rate_hz) / f64::from(capture_rate_hz))
     };
     let right_render = if render_rate_hz == capture_rate_hz {
         right_cap
     } else {
-        resample_linear(&right_cap, capture_rate_hz, render_rate_hz)
+        resample_windowed_sinc(&right_cap, f64::from(render_rate_hz) / f64::from(capture_rate_hz))
     };
 
     // 3. Play & capture via transceiver.
@@ -384,75 +392,159 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
             captured.clipped_samples, captured.peak_abs
         ));
     }
+    if captured.discontinuities > 0 {
+        return Err(format!(
+            "capture had {} audio buffer discontinuity/dropout(s); retry capture for clean IR/phase (E-8)",
+            captured.discontinuities
+        ));
+    }
 
     // 4. Deconvolve IR (with fixed-reference alignment when acoustic_timing_ref is enabled).
     let mut capture_log = Vec::new();
     let ir_len = ((0.5 * f64::from(capture_rate_hz)).round() as usize).clamp(8_192, 32_768);
     let pre_delay_samples = 2_048usize;
 
-    let (mut ir, deconv_snr_db, broadband_thd_pct, timing_basis, acoustic_ref_channel) =
-        if let Some(ref chirp) = ref_chirp {
-            let search_end = (captured.samples.len())
-                .min(sweep_offset_samples + (0.5 * f64::from(capture_rate_hz)) as usize);
-            let t_ref_exact = detect_chirp_arrival_samples(&captured.samples[..search_end], chirp)?;
-            capture_log.push(format!(
-                "acoustic timing reference chirp detected at {:.3} samples ({:.3} ms)",
-                t_ref_exact,
-                1000.0 * t_ref_exact / f64::from(capture_rate_hz)
-            ));
+    let (
+        mut ir,
+        deconv_snr_db,
+        broadband_thd_pct,
+        timing_basis,
+        acoustic_ref_channel,
+        estimated_clock_drift_ppm,
+    ) = if let Some(ref chirp) = ref_chirp {
+        // E-10: search strictly within [0 .. sweep_offset_samples] (accommodates up to 250 ms
+        // round-trip latency since chirp is 80 ms and gap is 250 ms, while guaranteeing zero
+        // overlap with the measured sweep!).
+        let search_end = captured.samples.len().min(sweep_offset_samples);
+        let (t_ref_exact, chirp_snr_db) =
+            detect_chirp_arrival_samples(&captured.samples[..search_end], chirp)?;
+        capture_log.push(format!(
+            "acoustic timing reference chirp detected at {:.3} samples ({:.3} ms, envelope SNR={:.1} dB)",
+            t_ref_exact,
+            1000.0 * t_ref_exact / f64::from(capture_rate_hz),
+            chirp_snr_db
+        ));
 
-            // Full linear deconvolution of the sweep segment so t=0 is strictly locked to t_ref_exact!
-            let rec_sweep_start = (t_ref_exact.floor() as isize + sweep_offset_samples as isize)
-                .saturating_sub(pre_delay_samples as isize)
-                .max(0) as usize;
-            let rec_slice = &captured.samples[rec_sweep_start..];
-            let deconv = deconvolve_sweep(rec_slice, &sweep, 0.5)?;
-            let full_conv = linear_convolve_f64(rec_slice, &sweep.inverse_filter)?;
-
-            // In `full_conv`, a delta at `rec_slice[idx]` appears at `idx + (sweep.len() - 1)`.
-            // The exact sweep start relative to `rec_slice[0]` is:
-            // `delta_start = (t_ref_exact + sweep_offset_samples) - rec_sweep_start`.
-            let origin_exact = (t_ref_exact + sweep_offset_samples as f64)
-                - (rec_sweep_start as f64)
-                + (sweep.samples.len() as f64 - 1.0);
-            let origin_int = origin_exact.round() as isize;
-            let frac_samples = origin_exact - (origin_int as f64);
-
-            let mut ir_locked = vec![0.0_f64; ir_len];
-            for (k, dst) in ir_locked.iter_mut().enumerate() {
-                let src_idx = origin_int - (pre_delay_samples as isize) + (k as isize);
-                if src_idx >= 0 && (src_idx as usize) < full_conv.len() {
-                    *dst = full_conv[src_idx as usize];
+        // E-6: detect post-sweep second chirp to estimate & compensate USB mic / DAC clock drift (ppm)
+        let mut drift_ppm_opt: Option<f64> = None;
+        let mut rec_aligned_buf: Option<Vec<f64>> = None;
+        if let Some(post_off) = post_chirp_offset_samples {
+            let expected_post = t_ref_exact + post_off as f64;
+            let margin = (0.08 * f64::from(capture_rate_hz)) as usize;
+            let w_start = (expected_post.floor() as isize - margin as isize).max(0) as usize;
+            let w_end = (expected_post.ceil() as usize + chirp.len() + margin)
+                .min(captured.samples.len());
+            if w_end > w_start + chirp.len()
+                && let Ok((rel_post, post_snr)) =
+                    detect_chirp_arrival_samples(&captured.samples[w_start..w_end], chirp)
+            {
+                let t_ref_2 = w_start as f64 + rel_post;
+                let obs_delta = t_ref_2 - t_ref_exact;
+                let exp_delta = post_off as f64;
+                let ppm = ((obs_delta - exp_delta) / exp_delta) * 1e6;
+                if ppm.is_finite() && ppm.abs() <= 500.0 {
+                    let ppm_round = (ppm * 100.0).round() / 100.0;
+                    drift_ppm_opt = Some(ppm_round);
+                    capture_log.push(format!(
+                        "post-sweep reference chirp detected (SNR={post_snr:.1} dB); estimated clock drift = {ppm_round:+.2} ppm"
+                    ));
+                    if ppm.abs() > 1.0 {
+                        // Resample recording from t_ref_exact onward by exp_delta / obs_delta so
+                        // t_ref_1 stays at sample 0 and every sweep frequency aligns to the nominal clock!
+                        let ratio = exp_delta / obs_delta;
+                        let start_idx = (t_ref_exact.floor() as isize)
+                            .saturating_sub(pre_delay_samples as isize)
+                            .max(0) as usize;
+                        let slice_len = captured.samples.len() - start_idx;
+                        let resampled = resample_windowed_sinc(
+                            &captured.samples[start_idx..start_idx + slice_len],
+                            ratio,
+                        );
+                        // New t_ref inside resampled buffer is (t_ref_exact - start_idx) * ratio
+                        let new_t_ref = (t_ref_exact - start_idx as f64) * ratio;
+                        rec_aligned_buf = Some(resampled);
+                        // Store new_t_ref via a local shadow below
+                        let _ = new_t_ref;
+                    }
                 }
             }
-            // Remove the sub-sample residual (`frac_samples`) so phase matches to < 0.001 ms.
-            let ir_aligned = fractional_shift_ir(&ir_locked, -frac_samples)?;
-            let ref_ch_name = match meas_chan {
-                ExcitationChannel::Left => "right",
-                ExcitationChannel::Right => "left",
-                ExcitationChannel::Both => "none",
-            };
-            (
-                ir_aligned,
-                deconv.distortion.snr_db,
-                deconv.distortion.broadband_thd_percent,
-                TimingBasis::Acoustic,
-                Some(ref_ch_name.to_string()),
-            )
+        }
+
+        let (work_samples, work_t_ref): (&[f64], f64) = if let (Some(buf), Some(ppm)) =
+            (&rec_aligned_buf, drift_ppm_opt)
+        {
+            let ratio = 1.0 / (1.0 + ppm * 1e-6);
+            let start_idx = (t_ref_exact.floor() as isize)
+                .saturating_sub(pre_delay_samples as isize)
+                .max(0) as usize;
+            (buf.as_slice(), (t_ref_exact - start_idx as f64) * ratio)
         } else {
-            let deconv = deconvolve_sweep(&captured.samples, &sweep, 0.5)?;
-            capture_log.push(format!(
-                "peak-aligned deconvolution (no timing ref): lag={:.2} ms, snr={:.1} dB",
-                deconv.lag_ms, deconv.distortion.snr_db
-            ));
-            (
-                deconv.ir,
-                deconv.distortion.snr_db,
-                deconv.distortion.broadband_thd_percent,
-                TimingBasis::None,
-                None,
-            )
+            (captured.samples.as_slice(), t_ref_exact)
         };
+
+        // Full linear deconvolution of the sweep segment so t=0 is strictly locked to work_t_ref!
+        let rec_sweep_start = (work_t_ref.floor() as isize + sweep_offset_samples as isize)
+            .saturating_sub(pre_delay_samples as isize)
+            .max(0) as usize;
+        // Truncate right before the post-sweep chirp so it does not pollute the sweep tail
+        let rec_sweep_end = post_chirp_offset_samples
+            .map(|po| {
+                let before_post = (work_t_ref.floor() as usize + po).saturating_sub(64);
+                work_samples.len().min(before_post)
+            })
+            .unwrap_or(work_samples.len());
+        let rec_slice = if rec_sweep_end > rec_sweep_start + sweep.samples.len() {
+            &work_samples[rec_sweep_start..rec_sweep_end]
+        } else {
+            &work_samples[rec_sweep_start..]
+        };
+        let deconv = deconvolve_sweep(rec_slice, &sweep, 0.5)?;
+        let full_conv = linear_convolve_f64(rec_slice, &sweep.inverse_filter)?;
+
+        // In `full_conv`, a delta at `rec_slice[idx]` appears at `idx + (sweep.len() - 1)`.
+        let origin_exact = (work_t_ref + sweep_offset_samples as f64)
+            - (rec_sweep_start as f64)
+            + (sweep.samples.len() as f64 - 1.0);
+        let origin_int = origin_exact.round() as isize;
+        let frac_samples = origin_exact - (origin_int as f64);
+
+        let mut ir_locked = vec![0.0_f64; ir_len];
+        for (k, dst) in ir_locked.iter_mut().enumerate() {
+            let src_idx = origin_int - (pre_delay_samples as isize) + (k as isize);
+            if src_idx >= 0 && (src_idx as usize) < full_conv.len() {
+                *dst = full_conv[src_idx as usize];
+            }
+        }
+        // Remove the sub-sample residual (`frac_samples`) via exact FFT phase shift.
+        let ir_aligned = fractional_shift_ir(&ir_locked, -frac_samples)?;
+        let ref_ch_name = match meas_chan {
+            ExcitationChannel::Left => "right",
+            ExcitationChannel::Right => "left",
+            ExcitationChannel::Both => "none",
+        };
+        (
+            ir_aligned,
+            deconv.distortion.snr_db,
+            deconv.distortion.broadband_thd_percent,
+            TimingBasis::Acoustic,
+            Some(ref_ch_name.to_string()),
+            drift_ppm_opt,
+        )
+    } else {
+        let deconv = deconvolve_sweep(&captured.samples, &sweep, 0.5)?;
+        capture_log.push(format!(
+            "peak-aligned deconvolution (no timing ref): lag={:.2} ms, snr={:.1} dB",
+            deconv.lag_ms, deconv.distortion.snr_db
+        ));
+        (
+            deconv.ir,
+            deconv.distortion.snr_db,
+            deconv.distortion.broadband_thd_percent,
+            TimingBasis::None,
+            None,
+            None,
+        )
+    };
 
     // Undo playback gain shift so captured IR level is normalized consistently across runs.
     if gain > 0.0 {
@@ -558,7 +650,7 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
         tweeter_floor_clamped,
         clipped_samples: captured.clipped_samples,
         snr_db: deconv_snr_db,
-        estimated_clock_drift_ppm: None,
+        estimated_clock_drift_ppm,
         full_recording_file: Some(raw_rec_rel),
         full_recording_sha256: Some(raw_rec_sha),
         acoustic_ref_channel,
@@ -942,11 +1034,12 @@ fn compute_effective_polarity(
     out
 }
 
-/// Generate a high-frequency logarithmic acoustic timing reference chirp (5 kHz -> 15 kHz, Hann tapered).
+/// Generate a wide-band high-frequency logarithmic acoustic timing reference chirp
+/// (2 kHz -> 12 kHz, Hann tapered) safely above the D11 800 Hz tweeter floor (E-4).
 fn generate_ref_chirp(sample_rate_hz: u32, len: usize, amp: f64) -> Vec<f64> {
     let fs = f64::from(sample_rate_hz);
-    let f1 = 5_000.0_f64.min(0.22 * fs);
-    let f2 = 15_000.0_f64.min(0.42 * fs);
+    let f1 = 2_000.0_f64.min(0.18 * fs);
+    let f2 = 12_000.0_f64.min(0.40 * fs);
     let dur = (len as f64) / fs;
     let k = (f2 / f1).ln() / dur;
     let mut out = vec![0.0_f64; len];
@@ -959,37 +1052,107 @@ fn generate_ref_chirp(sample_rate_hz: u32, len: usize, amp: f64) -> Vec<f64> {
     out
 }
 
-/// Locate the exact sub-sample arrival of `chirp` inside `recorded` via FFT matched filtering
-/// and quadratic peak interpolation.
-fn detect_chirp_arrival_samples(recorded: &[f64], chirp: &[f64]) -> Result<f64, String> {
+/// Locate the exact sub-sample arrival of `chirp` inside `recorded` via FFT analytic-signal
+/// (Hilbert envelope) matched filtering, log-envelope parabolic vertex interpolation, and
+/// peak/median SNR validation (E-4, E-5, E-12).
+///
+/// Using the Hilbert envelope `|corr + j*H{corr}|` eliminates carrier-lobe half-cycle jumps
+/// on fractional arrivals and arbitrary reference-speaker phase rotations.
+fn detect_chirp_arrival_samples(recorded: &[f64], chirp: &[f64]) -> Result<(f64, f64), String> {
     if recorded.len() < chirp.len() {
         return Err("recording too short to contain acoustic timing reference chirp".to_string());
     }
     let rev_chirp: Vec<f64> = chirp.iter().rev().copied().collect();
-    let corr = linear_convolve_f64(recorded, &rev_chirp)?;
-    let (mut best_idx, mut best_abs) = (0usize, -1.0_f64);
-    for (i, &v) in corr.iter().enumerate() {
-        let a = v.abs();
-        if a > best_abs {
-            best_abs = a;
+    let out_len = recorded.len() + rev_chirp.len() - 1;
+    let fft_len = out_len.next_power_of_two().max(64);
+    let mut planner = RealFftPlanner::<f64>::new();
+    let r2c = planner.plan_fft_forward(fft_len);
+    let c2r = planner.plan_fft_inverse(fft_len);
+
+    let mut buf_a = vec![0.0_f64; fft_len];
+    let mut buf_b = vec![0.0_f64; fft_len];
+    buf_a[..recorded.len()].copy_from_slice(recorded);
+    buf_b[..rev_chirp.len()].copy_from_slice(&rev_chirp);
+
+    let mut spec_a = r2c.make_output_vec();
+    let mut spec_b = r2c.make_output_vec();
+    r2c.process(&mut buf_a, &mut spec_a)
+        .map_err(|e| format!("chirp FFT forward a failed: {e}"))?;
+    r2c.process(&mut buf_b, &mut spec_b)
+        .map_err(|e| format!("chirp FFT forward b failed: {e}"))?;
+
+    let mut prod_re = vec![Complex64::new(0.0, 0.0); spec_a.len()];
+    let mut prod_im = vec![Complex64::new(0.0, 0.0); spec_a.len()];
+    let last_k = spec_a.len() - 1;
+    for k in 0..spec_a.len() {
+        let p = spec_a[k] * spec_b[k];
+        prod_re[k] = p;
+        // Discrete Hilbert transform: multiply positive frequencies (1..N/2) by -j
+        if k > 0 && k < last_k {
+            prod_im[k] = Complex64::new(p.im, -p.re);
+        }
+    }
+    prod_re[0].im = 0.0;
+    prod_re[last_k].im = 0.0;
+
+    let mut corr_re = vec![0.0_f64; fft_len];
+    let mut corr_im = vec![0.0_f64; fft_len];
+    c2r.process(&mut prod_re, &mut corr_re)
+        .map_err(|e| format!("chirp FFT inverse re failed: {e}"))?;
+    c2r.process(&mut prod_im, &mut corr_im)
+        .map_err(|e| format!("chirp FFT inverse im failed: {e}"))?;
+
+    let inv_n = 1.0 / (fft_len as f64);
+    let mut env = Vec::with_capacity(out_len);
+    let mut best_idx = 0usize;
+    let mut best_env = -1.0_f64;
+    for i in 0..out_len {
+        let e = (corr_re[i] * inv_n).hypot(corr_im[i] * inv_n);
+        env.push(e);
+        if e > best_env {
+            best_env = e;
             best_idx = i;
         }
     }
-    if best_abs < 1e-9 {
-        return Err("acoustic timing reference chirp not detected in microphone signal".to_string());
+    let chirp_energy: f64 = chirp.iter().map(|x| x * x).sum::<f64>().max(1e-18);
+    let min_coupling = 1e-3 * chirp_energy;
+    if !best_env.is_finite() || best_env < min_coupling {
+        return Err(
+            "acoustic timing reference chirp not detected — is the opposite reference speaker connected and audible?".to_string(),
+        );
     }
+
+    // E-5: peak-to-median envelope SNR check (>= 18 dB)
+    let mut env_sorted: Vec<f64> = env.iter().step_by((out_len / 512).max(1)).copied().collect();
+    env_sorted.sort_by(|a, b| a.total_cmp(b));
+    let med = env_sorted
+        .get(env_sorted.len() / 2)
+        .copied()
+        .unwrap_or(0.0);
+    let snr_db = if med > 1e-18 {
+        20.0 * (best_env / med).log10()
+    } else {
+        120.0
+    };
+    if snr_db < 18.0 {
+        return Err(format!(
+            "acoustic timing reference chirp not detected (envelope peak/median SNR={snr_db:.1} dB < 18 dB) — is the opposite reference speaker connected and audible?"
+        ));
+    }
+
+    // Log-envelope 3-point parabolic vertex refinement (exact for Gaussian-like Hann chirp envelope)
     let mut frac = 0.0_f64;
-    if best_idx > 0 && best_idx + 1 < corr.len() {
-        let y0 = corr[best_idx - 1].abs();
-        let y1 = corr[best_idx].abs();
-        let y2 = corr[best_idx + 1].abs();
+    if best_idx > 0 && best_idx + 1 < env.len() {
+        let y0 = env[best_idx - 1].max(1e-18).ln();
+        let y1 = env[best_idx].max(1e-18).ln();
+        let y2 = env[best_idx + 1].max(1e-18).ln();
         let denom = y0 - 2.0 * y1 + y2;
-        if denom.abs() > 1e-12 {
+        if denom < -1e-12 {
             frac = (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5);
         }
     }
     // Matched filter peak occurs at `arrival_sample + (chirp.len() - 1)`.
-    Ok((best_idx as f64 + frac) - (chirp.len() as f64 - 1.0))
+    Ok(((best_idx as f64 + frac) - (chirp.len() as f64 - 1.0), snr_db))
 }
 
 /// Exact linear convolution via RealFFT.
@@ -1068,20 +1231,42 @@ fn fractional_shift_ir(ir: &[f64], shift_samples: f64) -> Result<Vec<f64>, Strin
     Ok(out)
 }
 
-fn resample_linear(input: &[f64], from_rate: u32, to_rate: u32) -> Vec<f64> {
-    if from_rate == to_rate || input.is_empty() {
+/// High-accuracy 16-tap Blackman-windowed sinc resampler (`ratio = out_rate / in_rate`, E-6, E-9).
+fn resample_windowed_sinc(input: &[f64], ratio: f64) -> Vec<f64> {
+    if input.is_empty() || !ratio.is_finite() || ratio <= 0.0 || (ratio - 1.0).abs() < 1e-12 {
         return input.to_vec();
     }
-    let ratio = f64::from(to_rate) / f64::from(from_rate);
-    let out_len = ((input.len() as f64) * ratio).round() as usize;
+    let out_len = ((input.len() as f64) * ratio).round().max(1.0) as usize;
+    let half_taps = 8isize;
+    let cutoff = ratio.min(1.0);
     let mut out = Vec::with_capacity(out_len);
     for i in 0..out_len {
         let pos = (i as f64) / ratio;
-        let idx = (pos.floor() as usize).min(input.len() - 1);
-        let frac = pos - (idx as f64);
-        let a = input[idx];
-        let b = input[(idx + 1).min(input.len() - 1)];
-        out.push(a + frac * (b - a));
+        let center = pos.floor() as isize;
+        let mut acc = 0.0_f64;
+        let mut w_sum = 0.0_f64;
+        for k in (center - half_taps + 1)..=(center + half_taps) {
+            if k < 0 || (k as usize) >= input.len() {
+                continue;
+            }
+            let dx = pos - (k as f64);
+            let x = dx * cutoff;
+            let sinc = if x.abs() < 1e-12 {
+                1.0
+            } else {
+                (PI * x).sin() / (PI * x)
+            };
+            // Blackman window over [-half_taps, +half_taps]
+            let u = (dx / (half_taps as f64) + 1.0) * 0.5;
+            if !(0.0..=1.0).contains(&u) {
+                continue;
+            }
+            let win = 0.42 - 0.5 * (2.0 * PI * u).cos() + 0.08 * (4.0 * PI * u).cos();
+            let w = sinc * win;
+            acc += input[k as usize] * w;
+            w_sum += w;
+        }
+        out.push(if w_sum.abs() > 1e-12 { acc / w_sum } else { 0.0 });
     }
     out
 }

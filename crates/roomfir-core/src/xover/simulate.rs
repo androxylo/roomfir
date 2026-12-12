@@ -29,7 +29,9 @@ use crate::xover::schema::{
     AuthorKind, ChangeOp, CurvesTable, MeasurementKind, Polarity, Side, XoProject, XoState,
 };
 use crate::xover::store::XoProjectStore;
-use crate::xover::timing_fit::{StoredTimingFits, load_stored_timing_fits, reconstruct_band_min_phase_rad};
+use crate::xover::timing_fit::{
+    StoredTimingFits, load_stored_timing_fits, reconstruct_band_min_phase_rad_with_fs,
+};
 use crate::xover::units::QuantityKind;
 
 /// Complex 2-port ABCD chain matrix: `[V_in; I_in] = [[a, b], [c, d]] * [V_out; I_out]`.
@@ -104,48 +106,51 @@ impl AbcdMatrix {
     }
 }
 
-/// Evaluate one leaf [`ExpandedPart`] complex impedance at `freq_hz` (D10 effective value + DCR/ESR).
-pub fn eval_expanded_part(part: &ExpandedPart, freq_hz: f64) -> Complex64 {
+/// Evaluate one leaf [`ExpandedPart`] complex impedance at `freq_hz` (D10 effective value + DCR/ESR, E-34).
+pub fn eval_expanded_part(part: &ExpandedPart, freq_hz: f64) -> Result<Complex64, String> {
     let omega = 2.0 * PI * freq_hz.max(1e-6);
     match part.quantity {
-        QuantityKind::Resistance => Complex64::new(part.effective.max(1e-9), 0.0),
+        QuantityKind::Resistance => Ok(Complex64::new(part.effective.max(1e-9), 0.0)),
         QuantityKind::Inductance => {
             let r_ser = part.dcr_ohm.unwrap_or(0.0).max(0.0);
-            Complex64::new(r_ser, omega * part.effective.max(1e-15))
+            Ok(Complex64::new(r_ser, omega * part.effective.max(1e-15)))
         }
         QuantityKind::Capacitance => {
             let r_ser = part.esr_ohm.unwrap_or(0.0).max(0.0);
             let c = part.effective.max(1e-15);
-            Complex64::new(r_ser, -1.0 / (omega * c))
+            Ok(Complex64::new(r_ser, -1.0 / (omega * c)))
         }
-        _ => Complex64::new(part.effective, 0.0),
+        other => Err(format!(
+            "part '{}' has non-impedance quantity {:?} (expected R, L, or C)",
+            part.path, other
+        )),
     }
 }
 
 /// Recursively evaluate a composite [`ExpandedImpedance`] at `freq_hz`.
-pub fn eval_expanded_impedance(imp: &ExpandedImpedance, freq_hz: f64) -> Complex64 {
+pub fn eval_expanded_impedance(imp: &ExpandedImpedance, freq_hz: f64) -> Result<Complex64, String> {
     match imp {
         ExpandedImpedance::Leaf(p) => eval_expanded_part(p, freq_hz),
         ExpandedImpedance::Series { items } => {
             let mut sum = Complex64::new(0.0, 0.0);
             for it in items {
-                sum += eval_expanded_impedance(it, freq_hz);
+                sum += eval_expanded_impedance(it, freq_hz)?;
             }
-            sum
+            Ok(sum)
         }
         ExpandedImpedance::Parallel { items } => {
             let mut y_sum = Complex64::new(0.0, 0.0);
             for it in items {
-                let z = eval_expanded_impedance(it, freq_hz);
+                let z = eval_expanded_impedance(it, freq_hz)?;
                 if z.norm() < 1e-12 {
-                    return Complex64::new(1e-12, 0.0);
+                    return Ok(Complex64::new(1e-12, 0.0));
                 }
                 y_sum += Complex64::new(1.0, 0.0) / z;
             }
             if y_sum.norm() < 1e-18 {
-                Complex64::new(1e12, 0.0)
+                Ok(Complex64::new(1e12, 0.0))
             } else {
-                Complex64::new(1.0, 0.0) / y_sum
+                Ok(Complex64::new(1.0, 0.0) / y_sum)
             }
         }
     }
@@ -162,16 +167,18 @@ pub fn eval_expanded_way_at_freq(
     for el in &way.elements {
         match el {
             ExpandedElement::Series { impedance, .. } => {
-                let z = eval_expanded_impedance(impedance, freq_hz);
+                let z = eval_expanded_impedance(impedance, freq_hz)?;
                 chain = chain.mul(AbcdMatrix::series(z));
             }
             ExpandedElement::Shunt { impedance, .. } => {
-                let z = eval_expanded_impedance(impedance, freq_hz);
+                let z = eval_expanded_impedance(impedance, freq_hz)?;
                 chain = chain.mul(AbcdMatrix::shunt(z));
             }
             ExpandedElement::ShortSeries { .. } => {}
             ExpandedElement::OpenSeries { .. } => {
-                return Ok((Complex64::new(0.0, 0.0), Complex64::new(1e12, 0.0)));
+                // E-22: preserve upstream shunt impedance seen by the amplifier!
+                let z_open = Complex64::new(1e12, 0.0);
+                return Ok((Complex64::new(0.0, 0.0), chain.z_in(z_open)));
             }
             ExpandedElement::Netlist { nodes, parts, .. } => {
                 let m = netlist_to_abcd(nodes, parts, freq_hz)?;
@@ -215,14 +222,27 @@ pub fn netlist_to_abcd(
     }
 
     for p in parts {
-        let z = eval_expanded_part(&p.part, freq_hz);
+        let z = eval_expanded_part(&p.part, freq_hz)?;
         let adm = if z.norm() > 1e-12 {
             Complex64::new(1.0, 0.0) / z
         } else {
             Complex64::new(1e12, 0.0)
         };
-        let a = node_idx.get(p.between[0].as_str()).copied();
-        let b = node_idx.get(p.between[1].as_str()).copied();
+        // E-33: reject unknown node names instead of silently grounding them
+        let resolve_node = |name: &str| -> Result<Option<usize>, String> {
+            if name == "gnd" {
+                Ok(None)
+            } else if let Some(&i) = node_idx.get(name) {
+                Ok(Some(i))
+            } else {
+                Err(format!(
+                    "netlist part '{}' references undeclared node '{name}'",
+                    p.id
+                ))
+            }
+        };
+        let a = resolve_node(&p.between[0])?;
+        let b = resolve_node(&p.between[1])?;
         if let Some(ia) = a {
             y[ia][ia] += adm;
         }
@@ -495,6 +515,48 @@ pub fn resolve_driver_impedance(
     (DriverImpedanceModel::nominal_8ohm(), "nominal_8ohm".to_string())
 }
 
+/// Compute exact Benjamin (1994) Equivalent Peak Dissipation Resistance (EPDR, Ohms) for a
+/// class-B amplifier driving a complex load of magnitude `z_mag_ohm` and phase `phase_rad` (E-21).
+///
+/// Maximizes worst-case instantaneous output-device dissipation `(1 - a*sin(theta)) * a * sin(theta - |phi|)`
+/// over normalized drive `a in (0, 1]` and phase angle `theta`, then returns `|Z| * 0.25 / P_max`.
+pub fn benjamin_epdr_ohm(z_mag_ohm: f64, phase_rad: f64) -> f64 {
+    let phi = phase_rad.abs().clamp(0.0, PI * 0.5);
+    if phi < 1e-6 {
+        return z_mag_ohm;
+    }
+    let eval_p = |theta: f64| -> f64 {
+        let sin_tp = (theta - phi).sin();
+        if sin_tp <= 0.0 {
+            return 0.0;
+        }
+        let sin_t = theta.sin();
+        // Maximize (1 - a*sin_t) * a over a in (0, 1]: vertex at a = 1 / (2*sin_t) if sin_t > 0.5 else a = 1
+        let a = if sin_t > 0.5 { 0.5 / sin_t } else { 1.0 };
+        (1.0 - a * sin_t) * a * sin_tp
+    };
+    // Coarse 1-deg scan over [phi, phi + pi], then 0.05-deg refinement around the peak
+    let mut best_theta = phi + PI * 0.5;
+    let mut best_p = 0.25_f64;
+    let steps = 180usize;
+    for k in 0..=steps {
+        let th = phi + PI * (k as f64) / (steps as f64);
+        let p = eval_p(th);
+        if p > best_p {
+            best_p = p;
+            best_theta = th;
+        }
+    }
+    let dth = PI / (steps as f64);
+    for k in -20..=20 {
+        let th = best_theta + (k as f64) * (dth / 20.0);
+        let p = eval_p(th);
+        if p > best_p {
+            best_p = p;
+        }
+    }
+    z_mag_ohm * (0.25 / best_p.max(0.25))
+}
 /// Simulate electrical transfer functions, whole-speaker `Z_in(f)` / EPDR, and per-part stress
 /// for a crossover state (`xo_simulate`, §8.1).
 pub fn simulate_state(
@@ -607,8 +669,8 @@ pub fn simulate_state(
         if phi_deg > worst_ind {
             worst_ind = phi_deg;
         }
-        // EPDR proxy: |Z| * cos(phi) / (1 + sin(|phi|)) — decreases sharply under reactive phase!
-        let epdr = z_mag / (1.0 + phi.abs().sin()).max(1.0);
+        // Exact Benjamin (1994) EPDR (E-21, E-35)
+        let epdr = benjamin_epdr_ohm(z_mag, phi);
         if epdr < epdr_min_ohm {
             epdr_min_ohm = epdr;
             epdr_min_freq_hz = f;
@@ -681,16 +743,25 @@ pub fn predict_what_if(
     }
 
     let timing_fits = load_stored_timing_fits(store).unwrap_or_default();
-    let (sum_parent, sum_cand, null_cand, xo_hz_cand, mut warnings) = predict_acoustic_pair(
+    let driver_cache = load_driver_cache(
         store,
         &project,
         side,
         parent_state_id,
         &position,
         &exp_parent,
+        &way_models,
+        &grid,
+    )?;
+    let (sum_parent, sum_cand, null_cand, xo_hz_cand, mut warnings) = predict_acoustic_pair_cached(
+        &project,
+        side,
+        &position,
+        &exp_parent,
         &exp_cand,
         &way_models,
         &timing_fits,
+        &driver_cache,
         &grid,
     )?;
 
@@ -784,19 +855,29 @@ pub fn compute_sensitivity(
         way_models.insert(w.clone(), resolve_driver_impedance(store, &project, side, w).0);
     }
     let timing_fits = load_stored_timing_fits(store).unwrap_or_default();
+    // E-26: hoist measurement I/O & Hilbert min-phase reconstructions outside the perturbation loop!
+    let driver_cache = load_driver_cache(
+        store,
+        &project,
+        side,
+        state_id,
+        &position,
+        &exp_base,
+        &way_models,
+        &grid,
+    )?;
 
     let eval_metric = |cand_state: &XoState| -> Result<f64, String> {
         let exp_cand = expand_state(cand_state)?;
-        let (_, sum_cand, null_cand, xo_hz, _) = predict_acoustic_pair(
-            store,
+        let (_, sum_cand, null_cand, xo_hz, _) = predict_acoustic_pair_cached(
             &project,
             side,
-            state_id,
             &position,
             &exp_base,
             &exp_cand,
             &way_models,
             &timing_fits,
+            &driver_cache,
             &grid,
         )?;
         match target_metric {
@@ -980,8 +1061,10 @@ pub fn check_model_mismatch(
     let exp_way = expand_way(way_id, way_spec)?;
     let (model, _) = resolve_driver_impedance(store, &project, side, way_id);
 
-    let mut residuals = Vec::new();
-    let mut freqs = Vec::new();
+    // E-32: compute passband maximum of simulated |T| first so attenuated tweeters (-10 dB L-pad)
+    // still evaluate within 20 dB of THEIR passband rather than absolute -20 dB!
+    let mut sim_pairs: Vec<(f64, f64, f64)> = Vec::new();
+    let mut sim_passband_max = f64::NEG_INFINITY;
     for (rs, rn) in c_solo.rows.iter().zip(c_naked.rows.iter()) {
         if !rs.valid || !rn.valid || rs.freq_hz < 120.0 || rs.freq_hz > 16_000.0 {
             continue;
@@ -989,18 +1072,32 @@ pub fn check_model_mismatch(
         let meas_ratio_db = rs.spl_db - rn.spl_db;
         let (t_sim, _) = eval_expanded_way_at_freq(&exp_way, rs.freq_hz, model.eval(rs.freq_hz))?;
         let sim_db = 20.0 * t_sim.norm().max(1e-9).log10();
-        // Only evaluate within 20 dB of passband so stopband noise doesn't trigger false alarms
-        if sim_db < -20.0 {
+        if sim_db > sim_passband_max {
+            sim_passband_max = sim_db;
+        }
+        sim_pairs.push((rs.freq_hz, meas_ratio_db, sim_db));
+    }
+    let gate_floor = sim_passband_max - 20.0;
+    let mut residuals = Vec::new();
+    let mut freqs = Vec::new();
+    for (f, meas_ratio_db, sim_db) in sim_pairs {
+        if sim_db < gate_floor {
             continue;
         }
         residuals.push(meas_ratio_db - sim_db);
-        freqs.push(rs.freq_hz);
+        freqs.push(f);
     }
     if residuals.len() < 8 {
         return Ok(None);
     }
-    // Remove mean broadband level offset (session gain drift) before checking shape residual
-    let mean_off = residuals.iter().sum::<f64>() / residuals.len() as f64;
+    // E-16: only strip broadband mean offset when solo & naked come from different sessions!
+    // Same-session sweeps preserve absolute level so wrong L-pad / series R values are detected.
+    let same_session = solo_m.session.is_some() && solo_m.session == naked_m.session;
+    let mean_off = if same_session {
+        0.0
+    } else {
+        residuals.iter().sum::<f64>() / residuals.len() as f64
+    };
     let mut sq_sum = 0.0;
     let mut max_abs = 0.0_f64;
     let mut worst_f = freqs[0];
@@ -1041,45 +1138,40 @@ pub fn check_model_mismatch(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
+struct DriverCache {
+    raw_drivers: BTreeMap<String, Vec<Complex64>>,
+    warnings: Vec<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn predict_acoustic_pair(
+fn load_driver_cache(
     store: &XoProjectStore,
     project: &XoProject,
     side: Side,
     parent_state_id: &str,
     position: &str,
     exp_parent: &ExpandedNetwork,
-    exp_cand: &ExpandedNetwork,
     way_models: &BTreeMap<String, DriverImpedanceModel>,
-    timing_fits: &StoredTimingFits,
     grid: &LogFreqGrid,
-) -> Result<
-    (
-        Vec<Complex64>,
-        Vec<Complex64>,
-        Option<Vec<Complex64>>,
-        Option<f64>,
-        Vec<String>,
-    ),
-    String,
-> {
+) -> Result<DriverCache, String> {
     let all_meas = list_measurements(store)?;
+    let mut raw_drivers = BTreeMap::new();
     let mut warnings = Vec::new();
-    let mut way_parent_resp: BTreeMap<String, Vec<Complex64>> = BTreeMap::new();
-    let mut way_cand_resp: BTreeMap<String, Vec<Complex64>> = BTreeMap::new();
 
     for way_id in &project.speaker.ways {
-        let model = &way_models[way_id];
+        let model = way_models
+            .get(way_id)
+            .ok_or_else(|| format!("missing impedance model for way '{way_id}'"))?;
         let wp = exp_parent
             .ways
             .get(way_id)
             .ok_or_else(|| format!("parent missing way '{way_id}'"))?;
-        let wc = exp_cand
-            .ways
+        let driver_fs = project
+            .drivers
             .get(way_id)
-            .ok_or_else(|| format!("candidate missing way '{way_id}'"))?;
+            .and_then(|d| d.datasheet.as_ref())
+            .and_then(|ds| ds.fs_hz);
 
-        // Build complex raw driver response D_w(f) from driver_naked (preferred) or de-embedded driver_solo
         let naked_m = all_meas.iter().rev().find(|m| {
             m.side == side
                 && m.kind == MeasurementKind::DriverNaked
@@ -1098,10 +1190,10 @@ fn predict_acoustic_pair(
 
         let raw_driver: Vec<Complex64> = if let Some(nm) = naked_m {
             let curves = ensure_curves(store, &nm.id)?;
-            interp_complex_min_phase(&curves, &grid.freqs_hz)
+            interp_complex_min_phase(&curves, &grid.freqs_hz, driver_fs)
         } else if let Some(sm) = solo_m {
             let curves = ensure_curves(store, &sm.id)?;
-            let solo_c = interp_complex_min_phase(&curves, &grid.freqs_hz);
+            let solo_c = interp_complex_min_phase(&curves, &grid.freqs_hz, driver_fs);
             let mut deemb = Vec::with_capacity(grid.len());
             for (i, &f) in grid.freqs_hz.iter().enumerate() {
                 let (t_p, _) = eval_expanded_way_at_freq(wp, f, model.eval(f))?;
@@ -1119,6 +1211,115 @@ fn predict_acoustic_pair(
             let lin = 10.0_f64.powf(85.0 / 20.0);
             vec![Complex64::new(lin, 0.0); grid.len()]
         };
+        raw_drivers.insert(way_id.clone(), raw_driver);
+    }
+
+    Ok(DriverCache {
+        raw_drivers,
+        warnings,
+    })
+}
+
+/// Order-independent crossover graph delay chaining (E-24): starts from the lowest root way
+/// and relaxes edges in either direction until fixed point, rejecting inconsistent cycles.
+pub(crate) fn resolve_way_delays_s(
+    project: &XoProject,
+    side: Side,
+    position: &str,
+    timing_fits: &StoredTimingFits,
+) -> Result<BTreeMap<String, f64>, String> {
+    let mut delays: BTreeMap<String, f64> = BTreeMap::new();
+    let Some(root_way) = project.speaker.ways.first() else {
+        return Ok(delays);
+    };
+    delays.insert(root_way.clone(), 0.0);
+
+    // Collect directed edges (a -> b with +tau_s) from stored timing fits
+    let mut edges: Vec<(&str, &str, f64)> = Vec::new();
+    for xo in &project.crossovers {
+        let key = StoredTimingFits::key(side, &xo.id, position);
+        if let Some(entry) = timing_fits.entries.get(&key) {
+            edges.push((&xo.between[0], &xo.between[1], entry.tau_ms * 1e-3));
+        }
+    }
+
+    // Fixed-point relaxation independent of crossover declaration order
+    let max_passes = edges.len().max(1) + 2;
+    for _ in 0..max_passes {
+        let mut changed = false;
+        for &(a, b, tau) in &edges {
+            match (delays.get(a).copied(), delays.get(b).copied()) {
+                (Some(da), None) => {
+                    delays.insert(b.to_string(), da + tau);
+                    changed = true;
+                }
+                (None, Some(db)) => {
+                    delays.insert(a.to_string(), db - tau);
+                    changed = true;
+                }
+                (Some(da), Some(db)) => {
+                    if ((db - da) - tau).abs() > 1e-4 {
+                        return Err(format!(
+                            "inconsistent timing_fit cycle between '{a}' and '{b}' (diff {:.4} ms vs edge {:.4} ms)",
+                            (db - da) * 1000.0,
+                            tau * 1000.0
+                        ));
+                    }
+                }
+                (None, None) => {}
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for w in &project.speaker.ways {
+        delays.entry(w.clone()).or_insert(0.0);
+    }
+    Ok(delays)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn predict_acoustic_pair_cached(
+    project: &XoProject,
+    side: Side,
+    position: &str,
+    exp_parent: &ExpandedNetwork,
+    exp_cand: &ExpandedNetwork,
+    way_models: &BTreeMap<String, DriverImpedanceModel>,
+    timing_fits: &StoredTimingFits,
+    cache: &DriverCache,
+    grid: &LogFreqGrid,
+) -> Result<
+    (
+        Vec<Complex64>,
+        Vec<Complex64>,
+        Option<Vec<Complex64>>,
+        Option<f64>,
+        Vec<String>,
+    ),
+    String,
+> {
+    let warnings = cache.warnings.clone();
+    let mut way_parent_resp: BTreeMap<String, Vec<Complex64>> = BTreeMap::new();
+    let mut way_cand_resp: BTreeMap<String, Vec<Complex64>> = BTreeMap::new();
+
+    for way_id in &project.speaker.ways {
+        let model = way_models
+            .get(way_id)
+            .ok_or_else(|| format!("missing impedance model for way '{way_id}'"))?;
+        let wp = exp_parent
+            .ways
+            .get(way_id)
+            .ok_or_else(|| format!("parent missing way '{way_id}'"))?;
+        let wc = exp_cand
+            .ways
+            .get(way_id)
+            .ok_or_else(|| format!("candidate missing way '{way_id}'"))?;
+        let raw_driver = cache
+            .raw_drivers
+            .get(way_id)
+            .ok_or_else(|| format!("driver cache missing way '{way_id}'"))?;
 
         let mut resp_p = Vec::with_capacity(grid.len());
         let mut resp_c = Vec::with_capacity(grid.len());
@@ -1135,27 +1336,23 @@ fn predict_acoustic_pair(
         way_cand_resp.insert(way_id.clone(), resp_c);
     }
 
-    // Apply stored relative acoustic delay tau from drivers/timing_fits.yaml for each crossover
-    let mut way_delay_s: BTreeMap<String, f64> = BTreeMap::new();
-    for w in &project.speaker.ways {
-        way_delay_s.insert(w.clone(), 0.0);
-    }
-    for xo in &project.crossovers {
-        let key = StoredTimingFits::key(side, &xo.id, position);
-        if let Some(entry) = timing_fits.entries.get(&key) {
-            let base_d = way_delay_s.get(&xo.between[0]).copied().unwrap_or(0.0);
-            way_delay_s.insert(xo.between[1].clone(), base_d + entry.tau_ms * 1e-3);
-        }
-    }
+    // E-24: order-independent crossover graph tau chaining
+    let way_delay_s = resolve_way_delays_s(project, side, position, timing_fits)?;
 
     let mut sum_parent = vec![Complex64::new(0.0, 0.0); grid.len()];
     let mut sum_cand = vec![Complex64::new(0.0, 0.0); grid.len()];
     for w in &project.speaker.ways {
         let d_s = way_delay_s.get(w).copied().unwrap_or(0.0);
+        let rp = way_parent_resp
+            .get(w)
+            .ok_or_else(|| format!("missing parent response for way '{w}'"))?;
+        let rc = way_cand_resp
+            .get(w)
+            .ok_or_else(|| format!("missing candidate response for way '{w}'"))?;
         for (i, &f) in grid.freqs_hz.iter().enumerate() {
             let delay = Complex64::from_polar(1.0, -2.0 * PI * f * d_s);
-            sum_parent[i] += way_parent_resp[w][i] * delay;
-            sum_cand[i] += way_cand_resp[w][i] * delay;
+            sum_parent[i] += rp[i] * delay;
+            sum_cand[i] += rc[i] * delay;
         }
     }
 
@@ -1164,23 +1361,58 @@ fn predict_acoustic_pair(
         let wb = &xo.between[1];
         let da = way_delay_s.get(wa).copied().unwrap_or(0.0);
         let db = way_delay_s.get(wb).copied().unwrap_or(0.0);
+        let rca = way_cand_resp
+            .get(wa)
+            .ok_or_else(|| format!("crossover '{}' way '{wa}' not found", xo.id))?;
+        let rcb = way_cand_resp
+            .get(wb)
+            .ok_or_else(|| format!("crossover '{}' way '{wb}' not found", xo.id))?;
         let mut null_v = Vec::with_capacity(grid.len());
-        let mut best_xo = None;
-        let mut best_diff = f64::INFINITY;
+        let mut diff_db = Vec::with_capacity(grid.len());
         for (i, &f) in grid.freqs_hz.iter().enumerate() {
-            let ha = way_cand_resp[wa][i] * Complex64::from_polar(1.0, -2.0 * PI * f * da);
-            let hb = way_cand_resp[wb][i] * Complex64::from_polar(1.0, -2.0 * PI * f * db);
+            let ha = rca[i] * Complex64::from_polar(1.0, -2.0 * PI * f * da);
+            let hb = rcb[i] * Complex64::from_polar(1.0, -2.0 * PI * f * db);
             null_v.push(ha - hb);
-            if f >= xo.target_hz / 3.0 && f <= xo.target_hz * 3.0 {
-                let diff = (20.0 * ha.norm().max(1e-9).log10()
-                    - 20.0 * hb.norm().max(1e-9).log10())
-                .abs();
-                if diff < best_diff {
-                    best_diff = diff;
-                    best_xo = Some(f);
-                }
+            diff_db.push(
+                20.0 * ha.norm().max(1e-9).log10() - 20.0 * hb.norm().max(1e-9).log10(),
+            );
+        }
+        // E-26: sub-grid linear log-f crossing interpolation for smooth sensitivity derivatives
+        let lo = xo.target_hz / 3.0;
+        let hi = xo.target_hz * 3.0;
+        let mut crossings = Vec::new();
+        for i in 0..grid.len().saturating_sub(1) {
+            if grid.freqs_hz[i + 1] < lo || grid.freqs_hz[i] > hi {
+                continue;
+            }
+            let d0 = diff_db[i];
+            let d1 = diff_db[i + 1];
+            if (d0 >= 0.0 && d1 <= 0.0) || (d0 <= 0.0 && d1 >= 0.0) {
+                let frac = if (d0 - d1).abs() > 1e-12 {
+                    (d0 / (d0 - d1)).clamp(0.0, 1.0)
+                } else {
+                    0.5
+                };
+                let fc = grid.freqs_hz[i] * (grid.freqs_hz[i + 1] / grid.freqs_hz[i]).powf(frac);
+                crossings.push(fc);
             }
         }
+        let best_xo = crossings
+            .into_iter()
+            .min_by(|a, b| {
+                (*a / xo.target_hz)
+                    .log2()
+                    .abs()
+                    .total_cmp(&(*b / xo.target_hz).log2().abs())
+            })
+            .or_else(|| {
+                grid.freqs_hz
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &f)| f >= lo && f <= hi)
+                    .min_by(|(ia, _), (ib, _)| diff_db[*ia].abs().total_cmp(&diff_db[*ib].abs()))
+                    .map(|(_, &f)| f)
+            });
         (Some(null_v), best_xo)
     } else {
         (None, None)
@@ -1199,18 +1431,93 @@ fn ensure_curves(store: &XoProjectStore, meas_id: &str) -> Result<CurvesTable, S
     }
 }
 
-fn interp_complex_min_phase(curves: &CurvesTable, target_freqs: &[f64]) -> Vec<Complex64> {
-    let min_ph = reconstruct_band_min_phase_rad(curves);
+/// Interpolate complex minimum-phase driver response on `target_freqs`, extrapolating magnitude
+/// outside valid bins (e.g. tweeter < 800 Hz D11 floor) consistently with the Hilbert phase
+/// reconstruction rather than reading invalid deconvolution-noise bins (E-25).
+fn interp_complex_min_phase(
+    curves: &CurvesTable,
+    target_freqs: &[f64],
+    driver_fs_hz: Option<f64>,
+) -> Vec<Complex64> {
+    let min_ph = reconstruct_band_min_phase_rad_with_fs(curves, driver_fs_hz);
     let src_f: Vec<f64> = curves.rows.iter().map(|r| r.freq_hz).collect();
     let src_spl: Vec<f64> = curves.rows.iter().map(|r| r.spl_db).collect();
+
+    // Determine valid frequency bounds & boundary slopes so invalid sub-800 Hz bins are never read
+    let peak_spl = curves
+        .rows
+        .iter()
+        .filter(|r| r.valid && r.spl_db.is_finite())
+        .map(|r| r.spl_db)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let snr_floor = peak_spl - 48.0;
+    let lo_idx = curves
+        .rows
+        .iter()
+        .position(|r| r.valid && r.spl_db.is_finite() && r.spl_db >= snr_floor);
+    let hi_idx = curves
+        .rows
+        .iter()
+        .rposition(|r| r.valid && r.spl_db.is_finite() && r.spl_db >= snr_floor);
+
+    let (f_lo_valid, spl_lo_valid, lo_slope) = if let Some(li) = lo_idx {
+        let fl = src_f[li];
+        let sl = src_spl[li];
+        let pts: Vec<(f64, f64)> = curves.rows[li..]
+            .iter()
+            .filter(|r| r.valid && r.freq_hz <= fl * 1.4 && r.spl_db.is_finite())
+            .map(|r| (r.freq_hz.log2(), r.spl_db))
+            .collect();
+        let slope = ols_slope_pts(&pts).clamp(-6.0, 48.0);
+        (fl, sl, slope)
+    } else {
+        (src_f.first().copied().unwrap_or(20.0), src_spl.first().copied().unwrap_or(85.0), 0.0)
+    };
+    let (f_hi_valid, spl_hi_valid, hi_slope) = if let Some(hi) = hi_idx {
+        let fh = src_f[hi];
+        let sh = src_spl[hi];
+        let pts: Vec<(f64, f64)> = curves.rows[..=hi]
+            .iter()
+            .rev()
+            .filter(|r| r.valid && r.freq_hz >= fh / 1.4 && r.spl_db.is_finite())
+            .map(|r| (r.freq_hz.log2(), r.spl_db))
+            .collect();
+        let slope = ols_slope_pts(&pts).clamp(-48.0, 6.0);
+        (fh, sh, slope)
+    } else {
+        (src_f.last().copied().unwrap_or(20_000.0), src_spl.last().copied().unwrap_or(85.0), 0.0)
+    };
+    let abs_floor = if peak_spl.is_finite() { peak_spl - 120.0 } else { -120.0 };
+
     let mut out = Vec::with_capacity(target_freqs.len());
     for &f in target_freqs {
-        let spl = interp_log_x(&src_f, &src_spl, f);
+        let spl = if f < f_lo_valid {
+            (spl_lo_valid + lo_slope * (f / f_lo_valid).log2()).max(abs_floor)
+        } else if f > f_hi_valid {
+            (spl_hi_valid + hi_slope * (f / f_hi_valid).log2()).max(abs_floor)
+        } else {
+            interp_log_x(&src_f, &src_spl, f)
+        };
         let ph = interp_log_x(&src_f, &min_ph, f);
         let mag = 10.0_f64.powf(spl / 20.0);
         out.push(Complex64::from_polar(mag, ph));
     }
     out
+}
+
+fn ols_slope_pts(pts: &[(f64, f64)]) -> f64 {
+    if pts.len() < 3 {
+        return 0.0;
+    }
+    let mx = pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64;
+    let my = pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64;
+    let mut num = 0.0;
+    let mut den = 0.0;
+    for &(x, y) in pts {
+        num += (x - mx) * (y - my);
+        den += (x - mx) * (x - mx);
+    }
+    if den > 1e-12 { num / den } else { 0.0 }
 }
 
 fn interp_log_x(xs: &[f64], ys: &[f64], x: f64) -> f64 {
@@ -1229,6 +1536,7 @@ fn interp_log_x(xs: &[f64], ys: &[f64], x: f64) -> f64 {
     ys[idx] + t * (ys[idx + 1] - ys[idx])
 }
 
+/// Locate predicted reverse-null minimum with parabolic log-f sub-bin interpolation (E-26).
 fn find_predicted_null(
     freqs: &[f64],
     sum_vec: &[Complex64],
@@ -1237,21 +1545,39 @@ fn find_predicted_null(
 ) -> (Option<f64>, Option<f64>) {
     let f_lo = xo_target_hz / 2.0;
     let f_hi = xo_target_hz * 2.0;
+    let mut diffs = vec![0.0_f64; freqs.len()];
     let mut best_depth = f64::INFINITY;
-    let mut best_freq = None;
+    let mut best_idx: Option<usize> = None;
     for (i, &f) in freqs.iter().enumerate() {
-        if f < f_lo || f > f_hi {
-            continue;
-        }
         let s_db = 20.0 * sum_vec[i].norm().max(1e-9).log10();
         let n_db = 20.0 * null_vec[i].norm().max(1e-9).log10();
-        let d = n_db - s_db;
-        if d < best_depth {
-            best_depth = d;
-            best_freq = Some(f);
+        diffs[i] = n_db - s_db;
+        if f >= f_lo && f <= f_hi && diffs[i] < best_depth {
+            best_depth = diffs[i];
+            best_idx = Some(i);
         }
     }
-    (best_freq, best_freq.map(|_| best_depth))
+    let Some(i) = best_idx else {
+        return (None, None);
+    };
+    if i > 0 && i + 1 < freqs.len() {
+        let y0 = diffs[i - 1];
+        let y1 = diffs[i];
+        let y2 = diffs[i + 1];
+        let denom = y0 - 2.0 * y1 + y2;
+        if denom > 1e-12 {
+            let delta = (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5);
+            let step_ratio = if delta >= 0.0 {
+                freqs[i + 1] / freqs[i]
+            } else {
+                freqs[i] / freqs[i - 1]
+            };
+            let f_ref = freqs[i] * step_ratio.powf(delta);
+            let d_ref = y1 - 0.25 * (y0 - y2) * delta;
+            return (Some(f_ref), Some(d_ref));
+        }
+    }
+    (Some(freqs[i]), Some(best_depth))
 }
 
 fn compute_min_z_in(
@@ -1263,7 +1589,10 @@ fn compute_min_z_in(
     for &f in freqs {
         let mut y_tot = Complex64::new(0.0, 0.0);
         for (way_id, exp_way) in &net.ways {
-            let z_l = way_models[way_id].eval(f);
+            let model = way_models
+                .get(way_id)
+                .ok_or_else(|| format!("missing impedance model for way '{way_id}'"))?;
+            let z_l = model.eval(f);
             let (_, z_in) = eval_expanded_way_at_freq(exp_way, f, z_l)?;
             if z_in.norm() > 1e-12 {
                 y_tot += Complex64::new(1.0, 0.0) / z_in;
@@ -1281,99 +1610,154 @@ fn compute_min_z_in(
     Ok(z_min)
 }
 
+/// Accumulate exact voltage, current, and dissipation per leaf part inside a composite
+/// [`ExpandedImpedance`] (E-23: ensures L-pad `series` vs `shunt` and composite resistors are
+/// each checked against their own `rated_power_w`, never overwritten by sibling parts).
+fn accumulate_leaf_stress(
+    way_id: &str,
+    imp: &ExpandedImpedance,
+    v_across: Complex64,
+    f: f64,
+    stats: &mut BTreeMap<String, (f64, f64, f64, f64, Option<f64>)>,
+) -> Result<(), String> {
+    match imp {
+        ExpandedImpedance::Leaf(p) => {
+            let z = eval_expanded_part(p, f)?;
+            let i_leaf = if z.norm() > 1e-12 {
+                v_across / z
+            } else {
+                Complex64::new(0.0, 0.0)
+            };
+            let p_diss = (i_leaf.norm_sqr() * z.re).max(0.0);
+            let key = p
+                .path
+                .strip_prefix(&format!("{way_id}."))
+                .unwrap_or(&p.path)
+                .to_string();
+            let rating = if p.quantity == QuantityKind::Resistance {
+                p.rated_power_w
+            } else {
+                None
+            };
+            let entry = stats.entry(key).or_insert((0.0, 0.0, 0.0, f, rating));
+            if v_across.norm() > entry.0 {
+                entry.0 = v_across.norm();
+            }
+            if i_leaf.norm() > entry.1 {
+                entry.1 = i_leaf.norm();
+            }
+            if p_diss > entry.2 {
+                entry.2 = p_diss;
+                entry.3 = f;
+            }
+            Ok(())
+        }
+        ExpandedImpedance::Series { items } => {
+            let z_tot = eval_expanded_impedance(imp, f)?;
+            let i_ser = if z_tot.norm() > 1e-12 {
+                v_across / z_tot
+            } else {
+                Complex64::new(0.0, 0.0)
+            };
+            for it in items {
+                let z_it = eval_expanded_impedance(it, f)?;
+                accumulate_leaf_stress(way_id, it, i_ser * z_it, f, stats)?;
+            }
+            Ok(())
+        }
+        ExpandedImpedance::Parallel { items } => {
+            for it in items {
+                accumulate_leaf_stress(way_id, it, v_across, f, stats)?;
+            }
+            Ok(())
+        }
+    }
+}
+
 fn compute_way_element_stress(
     way_id: &str,
     exp_way: &ExpandedWay,
-    way_spec: Option<&crate::xover::schema::WaySpec>,
+    _way_spec: Option<&crate::xover::schema::WaySpec>,
     model: &DriverImpedanceModel,
     freqs: &[f64],
     drive_vrms: f64,
 ) -> Result<Vec<ElementStressReport>, String> {
-    // Collect optional resistor power ratings from the source state blocks
-    let mut rated_power: BTreeMap<String, f64> = BTreeMap::new();
-    if let Some(ws) = way_spec {
-        for item in &ws.network {
-            if let crate::xover::schema::NetworkItem::Block(b) = item {
-                for (pname, expr) in &b.parts {
-                    if let crate::xover::schema::ImpedanceExpr::Part(spec) = expr
-                        && let Some(pw) = spec.power_w
-                    {
-                        rated_power.insert(format!("{}.{pname}", b.id), pw);
-                        rated_power.insert(b.id.clone(), pw);
-                    }
-                }
-            }
-        }
-    }
-
     let n_el = exp_way.elements.len();
-    let mut max_v = vec![0.0_f64; n_el];
-    let mut max_i = vec![0.0_f64; n_el];
-    let mut max_p = vec![0.0_f64; n_el];
-    let mut worst_f = vec![20.0_f64; n_el];
+    let first_open = exp_way
+        .elements
+        .iter()
+        .position(|e| matches!(e, ExpandedElement::OpenSeries { .. }));
+
+    // Per-leaf stress stats keyed by stable part path (stripped of "{way_id}.") (E-23)
+    let mut leaf_stats: BTreeMap<String, (f64, f64, f64, f64, Option<f64>)> = BTreeMap::new();
+    let mut netlist_stats: BTreeMap<String, (f64, f64, f64, f64)> = BTreeMap::new();
 
     for &f in freqs {
         let z_load = model.eval(f);
-        let (t, _) = eval_expanded_way_at_freq(exp_way, f, z_load)?;
-        let mut v_right = Complex64::new(drive_vrms, 0.0) * t;
-        let mut i_right = if z_load.norm() > 1e-12 {
-            v_right / z_load
+        let (walk_end, mut v_right, mut i_right) = if let Some(open_idx) = first_open {
+            // E-22: compute exact voltage at the open-circuit break so upstream shunts see real stress!
+            let mut prefix = AbcdMatrix::identity();
+            for el in &exp_way.elements[..open_idx] {
+                match el {
+                    ExpandedElement::Series { impedance, .. } => {
+                        prefix = prefix.mul(AbcdMatrix::series(eval_expanded_impedance(impedance, f)?));
+                    }
+                    ExpandedElement::Shunt { impedance, .. } => {
+                        prefix = prefix.mul(AbcdMatrix::shunt(eval_expanded_impedance(impedance, f)?));
+                    }
+                    ExpandedElement::ShortSeries { .. } | ExpandedElement::OpenSeries { .. } => {}
+                    ExpandedElement::Netlist { nodes, parts, .. } => {
+                        prefix = prefix.mul(netlist_to_abcd(nodes, parts, f)?);
+                    }
+                }
+            }
+            let z_open = Complex64::new(1e12, 0.0);
+            let v_open = Complex64::new(drive_vrms, 0.0) * prefix.transfer(z_open);
+            (open_idx, v_open, Complex64::new(0.0, 0.0))
         } else {
-            Complex64::new(0.0, 0.0)
+            let (t, _) = eval_expanded_way_at_freq(exp_way, f, z_load)?;
+            let vr = Complex64::new(drive_vrms, 0.0) * t;
+            let ir = if z_load.norm() > 1e-12 {
+                vr / z_load
+            } else {
+                Complex64::new(0.0, 0.0)
+            };
+            (n_el, vr, ir)
         };
 
-        // Walk backward from driver toward amplifier through each ladder element
-        for idx in (0..n_el).rev() {
+        // Walk backward from driver (or open break) toward amplifier
+        for idx in (0..walk_end).rev() {
             match &exp_way.elements[idx] {
                 ExpandedElement::Series { impedance, .. } => {
-                    let z = eval_expanded_impedance(impedance, f);
+                    let z = eval_expanded_impedance(impedance, f)?;
                     let v_drop = i_right * z;
-                    let p_diss = (i_right.norm_sqr() * z.re).max(0.0);
-                    if v_drop.norm() > max_v[idx] {
-                        max_v[idx] = v_drop.norm();
-                    }
-                    if i_right.norm() > max_i[idx] {
-                        max_i[idx] = i_right.norm();
-                    }
-                    if p_diss > max_p[idx] {
-                        max_p[idx] = p_diss;
-                        worst_f[idx] = f;
-                    }
+                    accumulate_leaf_stress(way_id, impedance, v_drop, f, &mut leaf_stats)?;
                     v_right += v_drop;
                 }
                 ExpandedElement::Shunt { impedance, .. } => {
-                    let z = eval_expanded_impedance(impedance, f);
+                    let z = eval_expanded_impedance(impedance, f)?;
                     let i_branch = if z.norm() > 1e-12 {
                         v_right / z
                     } else {
                         Complex64::new(0.0, 0.0)
                     };
-                    let p_diss = (i_branch.norm_sqr() * z.re).max(0.0);
-                    if v_right.norm() > max_v[idx] {
-                        max_v[idx] = v_right.norm();
-                    }
-                    if i_branch.norm() > max_i[idx] {
-                        max_i[idx] = i_branch.norm();
-                    }
-                    if p_diss > max_p[idx] {
-                        max_p[idx] = p_diss;
-                        worst_f[idx] = f;
-                    }
+                    accumulate_leaf_stress(way_id, impedance, v_right, f, &mut leaf_stats)?;
                     i_right += i_branch;
                 }
                 ExpandedElement::ShortSeries { .. } | ExpandedElement::OpenSeries { .. } => {}
-                ExpandedElement::Netlist { nodes, parts, .. } => {
+                ExpandedElement::Netlist { id, nodes, parts } => {
                     let m = netlist_to_abcd(nodes, parts, f)?;
                     let v_in = m.a * v_right + m.b * i_right;
                     let i_in = m.c * v_right + m.d * i_right;
                     let p_in = (v_in * i_in.conj()).re;
                     let p_out = (v_right * i_right.conj()).re;
                     let p_diss = (p_in - p_out).max(0.0);
-                    max_v[idx] = max_v[idx].max(v_in.norm());
-                    max_i[idx] = max_i[idx].max(i_in.norm());
-                    if p_diss > max_p[idx] {
-                        max_p[idx] = p_diss;
-                        worst_f[idx] = f;
+                    let entry = netlist_stats.entry(id.clone()).or_insert((0.0, 0.0, 0.0, f));
+                    entry.0 = entry.0.max(v_in.norm());
+                    entry.1 = entry.1.max(i_in.norm());
+                    if p_diss > entry.2 {
+                        entry.2 = p_diss;
+                        entry.3 = f;
                     }
                     v_right = v_in;
                     i_right = i_in;
@@ -1382,26 +1766,30 @@ fn compute_way_element_stress(
         }
     }
 
-    let mut out = Vec::with_capacity(n_el);
-    for (idx, el) in exp_way.elements.iter().enumerate() {
-        let src_id = match el {
-            ExpandedElement::Series { source_id, .. }
-            | ExpandedElement::Shunt { source_id, .. }
-            | ExpandedElement::ShortSeries { source_id }
-            | ExpandedElement::OpenSeries { source_id } => source_id.clone(),
-            ExpandedElement::Netlist { id, .. } => id.clone(),
-        };
-        let rating = rated_power.get(&src_id).copied();
-        let over = rating.is_some_and(|r| max_p[idx] > r);
+    let mut out = Vec::with_capacity(leaf_stats.len() + netlist_stats.len());
+    for (src_id, (mv, mi, mp, wf, rating)) in leaf_stats {
+        let over = rating.is_some_and(|r| mp > r);
         out.push(ElementStressReport {
             way: way_id.to_string(),
             source_id: src_id,
-            max_voltage_vrms: round2(max_v[idx]),
-            max_current_arms: round3(max_i[idx]),
-            max_power_w: round3(max_p[idx]),
-            worst_freq_hz: round1(worst_f[idx]),
+            max_voltage_vrms: round2(mv),
+            max_current_arms: round3(mi),
+            max_power_w: round3(mp),
+            worst_freq_hz: round1(wf),
             rated_power_w: rating,
             over_rating: over,
+        });
+    }
+    for (src_id, (mv, mi, mp, wf)) in netlist_stats {
+        out.push(ElementStressReport {
+            way: way_id.to_string(),
+            source_id: src_id,
+            max_voltage_vrms: round2(mv),
+            max_current_arms: round3(mi),
+            max_power_w: round3(mp),
+            worst_freq_hz: round1(wf),
+            rated_power_w: None,
+            over_rating: false,
         });
     }
     Ok(out)
