@@ -356,12 +356,25 @@ pub fn handle_xo_prompt_get(
 // Tool handlers (32 X8 tools)
 // ---------------------------------------------------------------------------
 
+fn config_xo_root_from_toml() -> Option<PathBuf> {
+    let cwd_toml = Path::new("roomfir.toml");
+    if cwd_toml.is_file()
+        && let Ok(cfg) = roomfir_core::config::RoomfirConfig::load(cwd_toml)
+        && let Some(p) = cfg.xo.projects_root
+        && !p.trim().is_empty()
+    {
+        return Some(PathBuf::from(p));
+    }
+    None
+}
+
 fn open_xo_store(
     project: &str,
     xo_root_arg: Option<&Path>,
     default_xo_root: Option<&Path>,
 ) -> Result<(XoProjectStore, Option<roomfir_core::xover::repo::RootSource>), String> {
-    let resolved = resolve_xo_root(xo_root_arg, default_xo_root, None).ok();
+    let toml_root = config_xo_root_from_toml();
+    let resolved = resolve_xo_root(xo_root_arg, default_xo_root, toml_root.as_deref()).ok();
     let root_path = resolved.as_ref().map(|r| r.path.as_path());
     let root_src = resolved.as_ref().map(|r| r.source);
     let dir = XoProjectStore::resolve_project_dir(project, root_path)?;
@@ -413,13 +426,15 @@ fn call_xo_repo_init(args: &Value) -> Result<Value, String> {
 
 fn call_xo_repo_sync(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
     let xo_root_arg = opt_path(args, "xo_root")?;
-    let resolved = resolve_xo_root(xo_root_arg.as_deref(), default_xo_root, None)?;
+    let toml_root = config_xo_root_from_toml();
+    let resolved = resolve_xo_root(xo_root_arg.as_deref(), default_xo_root, toml_root.as_deref())?;
     let dry_run = opt_bool(args, "dry_run")?.unwrap_or(false);
     let res = sync_projects_repo(&resolved.path, dry_run)?;
     Ok(json!({
         "summary": res.summary,
         "root": resolved.path.to_string_lossy(),
         "root_source": resolved.source,
+        "synced_folder_warning": resolved.synced_folder_warning,
         "sync": res,
     }))
 }
@@ -427,7 +442,8 @@ fn call_xo_repo_sync(args: &Value, default_xo_root: Option<&Path>) -> Result<Val
 fn call_xo_project_init(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
     let slug = require_str(args, "slug")?;
     let xo_root_arg = opt_path(args, "xo_root")?;
-    let resolved = resolve_xo_root(xo_root_arg.as_deref(), default_xo_root, None)?;
+    let toml_root = config_xo_root_from_toml();
+    let resolved = resolve_xo_root(xo_root_arg.as_deref(), default_xo_root, toml_root.as_deref())?;
 
     let proj = if let Some(yaml) = opt_str(args, "project_yaml")? {
         parse_project_yaml(yaml)?
@@ -535,7 +551,7 @@ fn call_xo_project_init(args: &Value, default_xo_root: Option<&Path>) -> Result<
         .map(parse_state_yaml)
         .transpose()?;
 
-    let res = XoProjectStore::init(
+    let mut res = XoProjectStore::init(
         &resolved.path,
         slug,
         proj,
@@ -543,6 +559,9 @@ fn call_xo_project_init(args: &Value, default_xo_root: Option<&Path>) -> Result<
         baseline_right,
         AuthorKind::Mcp,
     )?;
+    if let Some(w) = resolved.synced_folder_warning {
+        res.warnings.push(w);
+    }
     let summary = format!(
         "Initialized crossover project '{}' at '{}' with baseline states S0001 (left) and S0002 (right).",
         res.value.slug(),
@@ -571,43 +590,39 @@ fn call_xo_project_status(args: &Value, default_xo_root: Option<&Path>) -> Resul
 
 fn call_xo_project_update(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
     let (store, _) = open_from_args(args, default_xo_root)?;
-    let mut proj = store.load_project()?;
-    let mut changed_fields = Vec::new();
+    let yaml_arg = opt_str(args, "project_yaml")?.map(str::to_string);
+    let name_arg = opt_str(args, "name")?.map(str::to_string);
+    let desc_arg = opt_str(args, "description")?.map(str::to_string);
+    let goals_arg = args.get("goals").filter(|v| !v.is_null()).cloned();
+    let xo_arg = args.get("crossovers").filter(|v| !v.is_null()).cloned();
+    let pos_arg = args.get("positions").filter(|v| !v.is_null()).cloned();
+    let def_pos_arg = opt_str(args, "default_position")?.map(str::to_string);
+    let drivers_arg = args.get("drivers").filter(|v| !v.is_null()).cloned();
+    let summary_arg = opt_str(args, "summary")?.map(str::to_string);
 
-    if let Some(yaml) = opt_str(args, "project_yaml")? {
-        proj = parse_project_yaml(yaml)?;
+    let mut changed_fields: Vec<&'static str> = Vec::new();
+    if yaml_arg.is_some() {
         changed_fields.push("project_yaml");
     }
-    if let Some(name) = opt_str(args, "name")? {
-        proj.name = name.to_string();
+    if name_arg.is_some() {
         changed_fields.push("name");
     }
-    if let Some(desc) = opt_str(args, "description")? {
-        proj.description = Some(desc.to_string());
+    if desc_arg.is_some() {
         changed_fields.push("description");
     }
-    if let Some(v) = args.get("goals").filter(|v| !v.is_null()) {
-        proj.goals = serde_json::from_value(v.clone())
-            .map_err(|e| format!("invalid 'goals': {e}"))?;
+    if goals_arg.is_some() {
         changed_fields.push("goals");
     }
-    if let Some(v) = args.get("crossovers").filter(|v| !v.is_null()) {
-        proj.crossovers = serde_json::from_value(v.clone())
-            .map_err(|e| format!("invalid 'crossovers': {e}"))?;
+    if xo_arg.is_some() {
         changed_fields.push("crossovers");
     }
-    if let Some(v) = args.get("positions").filter(|v| !v.is_null()) {
-        proj.measurement.positions = serde_json::from_value(v.clone())
-            .map_err(|e| format!("invalid 'positions': {e}"))?;
+    if pos_arg.is_some() {
         changed_fields.push("positions");
     }
-    if let Some(def_pos) = opt_str(args, "default_position")? {
-        proj.measurement.default_position = Some(def_pos.to_string());
+    if def_pos_arg.is_some() {
         changed_fields.push("default_position");
     }
-    if let Some(v) = args.get("drivers").filter(|v| !v.is_null()) {
-        proj.drivers = serde_json::from_value(v.clone())
-            .map_err(|e| format!("invalid 'drivers': {e}"))?;
+    if drivers_arg.is_some() {
         changed_fields.push("drivers");
     }
     if changed_fields.is_empty() {
@@ -616,10 +631,44 @@ fn call_xo_project_update(args: &Value, default_xo_root: Option<&Path>) -> Resul
                 .to_string(),
         );
     }
-    let change_note = opt_str(args, "summary")?
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("updated {}", changed_fields.join(", ")));
-    let res = store.update_project(proj, &change_note, AuthorKind::Mcp)?;
+    let change_note = summary_arg.unwrap_or_else(|| format!("updated {}", changed_fields.join(", ")));
+
+    // Perform read-modify-write strictly inside ProjectLock, preserving active/champion state (F-5, F-22).
+    let res = store.mutate_project(
+        |proj| {
+            if let Some(ref yaml) = yaml_arg {
+                *proj = parse_project_yaml(yaml)?;
+            }
+            if let Some(ref name) = name_arg {
+                proj.name = name.clone();
+            }
+            if let Some(ref desc) = desc_arg {
+                proj.description = Some(desc.clone());
+            }
+            if let Some(ref v) = goals_arg {
+                proj.goals =
+                    serde_json::from_value(v.clone()).map_err(|e| format!("invalid 'goals': {e}"))?;
+            }
+            if let Some(ref v) = xo_arg {
+                proj.crossovers = serde_json::from_value(v.clone())
+                    .map_err(|e| format!("invalid 'crossovers': {e}"))?;
+            }
+            if let Some(ref v) = pos_arg {
+                proj.measurement.positions = serde_json::from_value(v.clone())
+                    .map_err(|e| format!("invalid 'positions': {e}"))?;
+            }
+            if let Some(ref def_pos) = def_pos_arg {
+                proj.measurement.default_position = Some(def_pos.clone());
+            }
+            if let Some(ref v) = drivers_arg {
+                proj.drivers = serde_json::from_value(v.clone())
+                    .map_err(|e| format!("invalid 'drivers': {e}"))?;
+            }
+            Ok(())
+        },
+        &change_note,
+        AuthorKind::Mcp,
+    )?;
     let summary = format!(
         "Updated project '{}' ({}); stale digest evaluations will refresh on demand.",
         res.value.name, change_note

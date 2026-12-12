@@ -612,3 +612,182 @@ fn r2_git_pipe_no_deadlock_fail_closed_history_scan_attach_and_marker_guards() {
 
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn r3_store_integrity_torn_journal_path_safety_failed_init_and_project_update() {
+    use roomfir_core::xover::digest::{load_curves, load_digest};
+    use roomfir_core::xover::ingest::load_measurement_meta;
+
+    let root = temp_test_dir("r3_integrity");
+
+    // 1. B-13 / F-15 / B-30: resolve_project_dir rejects relative paths with separators & reserved names
+    assert!(XoProjectStore::resolve_project_dir("../escape", Some(&root)).is_err());
+    assert!(XoProjectStore::resolve_project_dir("sub/proj", Some(&root)).is_err());
+    assert!(XoProjectStore::resolve_project_dir("CON", Some(&root)).is_err());
+    assert!(XoProjectStore::resolve_project_dir("COM0", Some(&root)).is_err());
+    assert!(XoProjectStore::resolve_project_dir("LPT0", Some(&root)).is_err());
+    assert!(validate_ntfs_safe_name(&"a".repeat(65)).is_err());
+
+    // 2. B-6: failed init (invalid baseline state) MUST NOT leave a half-created directory blocking retry
+    let mut bad_state = XoState {
+        schema: XO_STATE_SCHEMA.to_string(),
+        id: "S0001".to_string(),
+        side: Some(Side::Left),
+        parent: None,
+        based_on: None,
+        title: "broken".to_string(),
+        asymmetry_reason: None,
+        rationale: None,
+        created: roomfir_core::xover::provenance::now_utc_iso8601(),
+        author: None,
+        tags: Vec::new(),
+        status: StateStatus::Active,
+        notes: None,
+        change: None,
+        kind: roomfir_core::xover::schema::StateKind::Passive,
+        ways: BTreeMap::new(), // invalid: empty ways!
+    };
+    let fail_init = XoProjectStore::init(
+        &root,
+        "retry-proj",
+        sample_project(),
+        Some(bad_state.clone()),
+        None,
+        AuthorKind::Cli,
+    );
+    assert!(fail_init.is_err());
+    assert!(
+        !root.join("retry-proj.xoproj").exists(),
+        "B-6: failed init must not leave leftover dir"
+    );
+    // Retry with valid state succeeds cleanly!
+    let store = XoProjectStore::init(&root, "retry-proj", sample_project(), None, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+    let _ = &mut bad_state;
+
+    // 3. B-5 / F-14: traversal & absolute measurement IDs rejected everywhere
+    for bad_id in ["../../outside", r"C:\outside", "M0001/../M0002", "CON", "a/b"] {
+        assert!(load_measurement_meta(&store, bad_id).is_err(), "meta accepted {bad_id}");
+        assert!(load_digest(&store, bad_id).is_err(), "digest accepted {bad_id}");
+        assert!(load_curves(&store, bad_id).is_err(), "curves accepted {bad_id}");
+        assert!(
+            store
+                .add_note("x".into(), None, None, Some(bad_id.into()), None, None, None, AuthorKind::Mcp)
+                .is_err(),
+            "note accepted measurement_id {bad_id}"
+        );
+    }
+
+    // 4. B-7: nested measurements/M0001/*.tmp cleaned on open ONLY when lock is free
+    let nested_dir = store.root().join("measurements").join("M0001");
+    std::fs::create_dir_all(&nested_dir).unwrap();
+    let nested_tmp = nested_dir.join(".digest.yaml.99999.tmp");
+    std::fs::write(&nested_tmp, b"partial").unwrap();
+    {
+        // While another writer holds ProjectLock, open() MUST NOT delete active writer's tmp!
+        let _active_lock = ProjectLock::acquire(store.root()).unwrap();
+        let _ = XoProjectStore::open(store.root()).unwrap();
+        assert!(nested_tmp.exists(), "B-7: open() must not delete tmp while lock is held");
+    }
+    // Once lock is released, open() cleans nested tmp!
+    let _ = XoProjectStore::open(store.root()).unwrap();
+    assert!(!nested_tmp.exists(), "B-7: nested tmp must be cleaned when lock is free");
+
+    // 5. B-4: torn trailing journal entry keeps read_journal working AND never reuses deleted IDs!
+    let s3 = store
+        .create_state_from_ops(
+            "S0001",
+            vec![ChangeOp::SetPolarity {
+                way: "tweeter".into(),
+                to: Polarity::Inverted,
+            }],
+            "flip".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            true,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+    assert_eq!(s3.id, "S0003");
+    std::fs::remove_file(store.root().join("states/S0003.yaml")).unwrap();
+    // Corrupt journal tail with a torn partial YAML doc
+    use std::io::Write;
+    let mut jf = std::fs::OpenOptions::new()
+        .append(true)
+        .open(store.root().join("journal.yaml"))
+        .unwrap();
+    jf.write_all(b"\n---\ntimestamp: 2026-12-12T00:00:00Z\naction: \"unterminated").unwrap();
+    drop(jf);
+
+    let (evs, skipped) = store.read_journal_tolerant().unwrap();
+    assert_eq!(skipped, 1, "B-4: torn tail must be counted as skipped");
+    assert!(evs.len() >= 2, "B-4: valid prefix events must still load");
+
+    // Allocate next state -> MUST be S0004 (never S0003!) even though S0003 was deleted AND journal tail was torn
+    let s4 = store
+        .create_state_from_ops(
+            "S0001",
+            vec![ChangeOp::SetPolarity {
+                way: "tweeter".into(),
+                to: Polarity::Inverted,
+            }],
+            "flip2".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            true,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+    assert_eq!(s4.id, "S0004", "B-4: ID must never regress after deletion + torn journal");
+
+    // 6. F-5: update_project / mutate_project preserves active_state & champion_state and rejects breaking ways edit
+    store.promote_state("S0004", AuthorKind::Cli).unwrap();
+    let mut stripped_proj = sample_project(); // active_state & champion_state are empty!
+    stripped_proj.name = "Renamed Project".to_string();
+    let updated = store
+        .update_project(stripped_proj, "rename", AuthorKind::Mcp)
+        .unwrap()
+        .value;
+    assert_eq!(updated.name, "Renamed Project");
+    assert_eq!(
+        updated.active_state.get(&Side::Left).and_then(|o| o.as_deref()),
+        Some("S0004"),
+        "F-5: active_state must be preserved across project_yaml update"
+    );
+    assert_eq!(
+        updated.champion_state.get(&Side::Left).and_then(|o| o.as_deref()),
+        Some("S0004"),
+        "F-5: champion_state must be preserved across project_yaml update"
+    );
+
+    // Removing a way still referenced by states MUST be rejected (F-5)
+    let mut bad_ways_proj = updated.clone();
+    bad_ways_proj.speaker.ways = vec!["woofer".to_string()];
+    bad_ways_proj.crossovers.clear();
+    let way_err = store
+        .update_project(bad_ways_proj, "drop tweeter", AuthorKind::Mcp)
+        .unwrap_err();
+    assert!(
+        way_err.contains("cannot remove way 'tweeter'"),
+        "F-5: removing referenced way must fail, got: {way_err}"
+    );
+
+    // 7. B-12: RoomfirConfig parses [xo] projects_root
+    let cfg = roomfir_core::config::RoomfirConfig::from_toml_str(
+        "[xo]\nprojects_root = \"C:/speakers/projects\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.xo.projects_root.as_deref(),
+        Some("C:/speakers/projects")
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::xover::digest::{compute_and_store_digest, load_curves};
 use crate::xover::ingest::list_measurements;
 use crate::xover::provenance::{JournalEvent, now_utc_iso8601};
+use crate::xover::repo::auto_commit_project;
 use crate::xover::schema::{
     AuthorKind, BandSpec, MeasurementKind, SessionDriftReport, Side, XoMeasurementMeta,
 };
@@ -44,7 +45,7 @@ pub fn load_sessions(store: &XoProjectStore) -> Result<SessionsIndex, String> {
         .map_err(|e| format!("failed to parse drivers/sessions.yaml: {e}"))
 }
 
-/// Start a new measurement session (`xo_session_start`, §6.7).
+/// Start a new measurement session (`xo_session_start`, §6.7, B-16).
 pub fn start_session(
     store: &XoProjectStore,
     side: Side,
@@ -54,13 +55,23 @@ pub fn start_session(
 ) -> Result<SessionRecord, String> {
     let _lock = ProjectLock::acquire(store.root())?;
     let mut idx = load_sessions(store)?;
-    let next_num = idx
+    // Compute monotonic session ID across both sessions.yaml and journal/ids.yaml (B-16).
+    let mut max_num = idx
         .sessions
         .iter()
         .filter_map(|s| s.id.strip_prefix("SE")?.parse::<u32>().ok())
         .max()
-        .unwrap_or(0)
-        + 1;
+        .unwrap_or(0);
+    if let Ok((events, _)) = store.read_journal_tolerant() {
+        for ev in events {
+            if let Some(oid) = ev.object_id
+                && let Some(n) = oid.strip_prefix("SE").and_then(|s| s.parse::<u32>().ok())
+            {
+                max_num = max_num.max(n);
+            }
+        }
+    }
+    let next_num = max_num + 1;
     let id = format!("SE{next_num:04}");
     let rec = SessionRecord {
         id: id.clone(),
@@ -81,6 +92,12 @@ pub fn start_session(
         Some(id.clone()),
         format!("started session {id} ({}, pos={position})", side.as_str()),
     ))?;
+    let _ = auto_commit_project(
+        store.root(),
+        store.slug(),
+        &format!("session {id} ({}, pos={position})", side.as_str()),
+        actor,
+    );
     Ok(rec)
 }
 

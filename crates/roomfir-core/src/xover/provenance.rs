@@ -85,10 +85,16 @@ pub fn format_unix_secs_iso8601(secs: u64) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
-/// Validate a project slug or filename stem against Windows NTFS & cross-platform rules (§3.5).
+/// Validate a project slug or filename stem against Windows NTFS & cross-platform rules (§3.5, B-30).
 pub fn validate_ntfs_safe_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("name must be non-empty".to_string());
+    }
+    if name.len() > 64 {
+        return Err(format!(
+            "invalid name '{name}': length {} exceeds 64-character safe limit (B-30)",
+            name.len()
+        ));
     }
     if name.ends_with('.') || name.ends_with(' ') || name.starts_with('.') {
         return Err(format!(
@@ -108,13 +114,56 @@ pub fn validate_ntfs_safe_name(name: &str) -> Result<(), String> {
     }
     let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
     const RESERVED: &[&str] = &[
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6",
+        "COM7", "COM8", "COM9", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
+        "LPT8", "LPT9",
     ];
     if RESERVED.contains(&stem.as_str()) {
         return Err(format!(
             "invalid name '{name}': '{stem}' is a Windows NTFS reserved device name"
         ));
+    }
+    Ok(())
+}
+
+/// Strictly validate a crossover object ID (`S0001`, `M0001`, `C0001`, `N0001`, `A0001`, `P001`,
+/// `SE0001`, `F0001`) so path traversal, absolute paths, drive letters, and separators can never
+/// escape the project directory (B-5, F-14).
+pub fn validate_xo_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains(':')
+        || id.contains('\0')
+    {
+        return Err(format!(
+            "invalid crossover object ID '{id}': path separators and drive prefixes are forbidden"
+        ));
+    }
+    validate_ntfs_safe_name(id)
+}
+
+/// Strictly validate a relative project-internal file path (e.g. `meta.source.file = "raw/<sha>.wav"`)
+/// so a crafted YAML file pulled from a remote can never read outside the project root (B-5).
+pub fn validate_rel_project_path(rel: &str) -> Result<(), String> {
+    if rel.is_empty() || rel.contains('\0') {
+        return Err("project-relative path must be non-empty".to_string());
+    }
+    let p = Path::new(rel);
+    if p.is_absolute() || rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') {
+        return Err(format!(
+            "invalid project-relative path '{rel}': must not be absolute or contain drive prefixes"
+        ));
+    }
+    for comp in p.components() {
+        match comp {
+            std::path::Component::Normal(_) => {}
+            _ => {
+                return Err(format!(
+                    "invalid project-relative path '{rel}': parent/root traversal components are forbidden"
+                ));
+            }
+        }
     }
     Ok(())
 }

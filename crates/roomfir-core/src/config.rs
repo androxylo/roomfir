@@ -22,6 +22,14 @@ pub struct RoomfirConfig {
     pub design: FilterDesignConfig,
     pub verify: VerifyConfig,
     pub geometry: Option<RoomGeometryConfig>,
+    pub xo: XoConfigSection,
+}
+
+/// Optional `[xo]` section for crossover project defaults (`projects_root`, §3.1 rule 4, B-12/F-16).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct XoConfigSection {
+    pub projects_root: Option<String>,
 }
 
 impl RoomfirConfig {
@@ -42,6 +50,7 @@ impl RoomfirConfig {
                 &mut cfg.target.custom_curve_path,
                 &mut cfg.verify.cal_direct_path,
                 &mut cfg.verify.cal_vertical_path,
+                &mut cfg.xo.projects_root,
             ] {
                 if let Some(ref rel) = *opt_path {
                     let p = Path::new(rel);

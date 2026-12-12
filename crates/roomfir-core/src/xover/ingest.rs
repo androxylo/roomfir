@@ -15,7 +15,9 @@ use crate::io::fallback::{ImpedanceCurve, load_fr_txt, load_frd, load_ir_wav, lo
 use crate::io::mdat::load_mdat_entries;
 use crate::io::{CalibrationState, Measurement};
 use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way};
-use crate::xover::provenance::{JournalEvent, now_utc_iso8601, sanitize_basename};
+use crate::xover::provenance::{
+    JournalEvent, now_utc_iso8601, sanitize_basename, validate_rel_project_path, validate_xo_id,
+};
 use crate::xover::repo::auto_commit_project;
 use crate::xover::schema::{
     AngleSpec, AuthorKind, ConditionsMeta, DriveSpec, DriverMounting, GatingMeta, InactiveHandling,
@@ -542,14 +544,13 @@ pub fn import_measurements(
     }
 
     let id_summary: Vec<String> = imported_metas.iter().map(|m| m.id.clone()).collect();
-    drop(_lock);
-
     let commit = auto_commit_project(
         store.root(),
         store.slug(),
         &format!("import {} ({})", id_summary.join(","), sanitize_basename(src_path)),
         actor,
     );
+    drop(_lock);
     if let Some(w) = &commit.warning {
         all_warnings.push(w.clone());
     }
@@ -561,11 +562,12 @@ pub fn import_measurements(
     })
 }
 
-/// Load a measurement's `meta.yaml` by ID.
+/// Load a measurement's `meta.yaml` by ID (validates ID against path traversal, B-5/F-14).
 pub fn load_measurement_meta(
     store: &XoProjectStore,
     id: &str,
 ) -> Result<XoMeasurementMeta, String> {
+    validate_xo_id(id)?;
     let p = store.root().join("measurements").join(id).join("meta.yaml");
     let text = std::fs::read_to_string(&p)
         .map_err(|e| format!("measurement '{id}' meta.yaml not found ({}): {e}", p.display()))?;
@@ -598,6 +600,7 @@ pub fn load_measurement_data(
     store: &XoProjectStore,
     meta: &XoMeasurementMeta,
 ) -> Result<LoadedMeasurementData, String> {
+    validate_rel_project_path(&meta.source.file)?;
     let raw_path = store.root().join(&meta.source.file);
     match meta.source.format.as_str() {
         "mdat" => {

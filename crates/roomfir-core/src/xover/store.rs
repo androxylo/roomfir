@@ -11,15 +11,15 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::xover::ops::{StateDiff, apply_ops, diff_states};
 use crate::xover::provenance::{
     AttachmentRecord, AttachmentsIndex, JournalEvent, NoteEntry, now_utc_iso8601,
-    sanitize_basename, scan_bytes_for_hygiene_leaks, sha256_bytes, sha256_file,
-    validate_ntfs_safe_name,
+    sanitize_basename, scan_bytes_for_hygiene_leaks, sha256_bytes, validate_ntfs_safe_name,
+    validate_xo_id,
 };
 use crate::xover::repo::{
     GitCommitOutcome, auto_commit_project, check_binary_lfs_policy, find_projects_repo_root,
@@ -87,91 +87,221 @@ pub fn atomic_write_str(path: &Path, text: &str) -> Result<(), String> {
     atomic_write_bytes(path, lf.as_bytes())
 }
 
-/// Exclusive project writer lock (`.lock`, §3.5).
+/// Exclusive project writer lock (`.lock`, §3.5, B-3, B-22, B-23).
 ///
-/// On Windows, opened with `share_mode(0)` so concurrent writers immediately fail with a clear
-/// lock error while stale locks left after a crash are automatically reclaimed by the OS once
-/// the owning process exits.
+/// - On Windows, opened with `share_mode(0)` and `FILE_FLAG_DELETE_ON_CLOSE` so concurrent
+///   writers are blocked and `.lock` is removed automatically on clean Drop or process crash.
+/// - On Unix, records `pid` + `host`, reclaims stale locks when the owning same-host PID is
+///   dead, and only unlinks `.lock` on Drop if the lock token still belongs to this holder.
 pub struct ProjectLock {
     path: PathBuf,
+    #[cfg(not(windows))]
+    token: String,
     _file: File,
 }
 
-impl ProjectLock {
-    pub fn acquire(project_dir: &Path) -> Result<Self, String> {
-        let lock_path = project_dir.join(".lock");
-        let mut opts = OpenOptions::new();
-        opts.create(true).read(true).write(true);
+fn current_lock_host() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "local".to_string())
+}
 
+#[cfg(not(windows))]
+fn is_unix_pid_alive(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    let proc_path = PathBuf::from(format!("/proc/{pid}"));
+    if Path::new("/proc").is_dir() {
+        return proc_path.exists();
+    }
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(true)
+}
+
+impl ProjectLock {
+    /// Try once without waiting (used by read-only `open()` to skip tmp cleanup if a writer is active).
+    pub fn try_acquire(project_dir: &Path) -> Result<Self, String> {
+        Self::acquire_with_timeout(project_dir, Duration::ZERO)
+    }
+
+    /// Acquire the exclusive project lock with bounded backoff retry on transient contention (B-23).
+    pub fn acquire(project_dir: &Path) -> Result<Self, String> {
+        Self::acquire_with_timeout(project_dir, Duration::from_millis(400))
+    }
+
+    pub fn acquire_with_timeout(project_dir: &Path, timeout: Duration) -> Result<Self, String> {
+        let lock_path = project_dir.join(".lock");
+        let host = current_lock_host();
+        let pid = std::process::id();
+        let token = format!("pid={pid}\nhost={host}\n");
+        let deadline = Instant::now() + timeout;
+
+        loop {
+            match Self::try_acquire_once(project_dir, &lock_path, &token, pid, &host) {
+                Ok(lock) => return Ok(lock),
+                Err((err, retryable)) => {
+                    if !retryable || Instant::now() >= deadline {
+                        return Err(err);
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+    }
+
+    fn try_acquire_once(
+        project_dir: &Path,
+        lock_path: &Path,
+        token: &str,
+        pid: u32,
+        host: &str,
+    ) -> Result<Self, (String, bool)> {
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            opts.share_mode(0);
+            const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+            let _ = (pid, host);
+            let mut opts = OpenOptions::new();
+            opts.create(true)
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+            match opts.open(lock_path) {
+                Ok(mut f) => {
+                    let _ = f.set_len(0);
+                    let _ = f.write_all(token.as_bytes());
+                    let _ = f.sync_all();
+                    Ok(Self {
+                        path: lock_path.to_path_buf(),
+                        _file: f,
+                    })
+                }
+                Err(e) => {
+                    let retryable = matches!(
+                        e.raw_os_error(),
+                        Some(32) | Some(33) | Some(5) // sharing/lock violation or pending delete
+                    );
+                    Err((
+                        format!(
+                            "project '{}' is locked by another active writer ({}): {e}",
+                            project_dir.display(),
+                            lock_path.display()
+                        ),
+                        retryable,
+                    ))
+                }
+            }
         }
 
         #[cfg(not(windows))]
         {
-            // Portable fallback on non-Windows: try create_new first, reclaim stale PID if dead
             if let Ok(mut f) = OpenOptions::new()
                 .create_new(true)
                 .write(true)
-                .open(&lock_path)
+                .open(lock_path)
             {
-                let _ = writeln!(f, "{}", std::process::id());
+                let _ = f.write_all(token.as_bytes());
                 let _ = f.sync_all();
                 return Ok(Self {
-                    path: lock_path,
+                    path: lock_path.to_path_buf(),
+                    token: token.to_string(),
                     _file: f,
                 });
             }
-            // Check if existing lock is stale
-            if let Ok(content) = std::fs::read_to_string(&lock_path)
-                && let Ok(pid) = content.trim().parse::<u32>()
-                && pid == std::process::id()
-            {
-                return Err(format!(
-                    "project '{}' is already locked by another active writer (pid {pid})",
-                    project_dir.display()
-                ));
-            }
-            return Err(format!(
-                "project '{}' is locked by another writer ({})",
-                project_dir.display(),
-                lock_path.display()
-            ));
-        }
 
-        #[cfg(windows)]
-        {
-            let mut f = opts.open(&lock_path).map_err(|e| {
+            // Inspect existing lock to detect and reclaim stale locks from dead same-host PIDs (B-3).
+            if let Ok(content) = std::fs::read_to_string(lock_path) {
+                let mut lock_pid: Option<u32> = None;
+                let mut lock_host: Option<String> = None;
+                for line in content.lines() {
+                    let t = line.trim();
+                    if let Some(p) = t.strip_prefix("pid=") {
+                        lock_pid = p.parse::<u32>().ok();
+                    } else if let Some(h) = t.strip_prefix("host=") {
+                        lock_host = Some(h.to_string());
+                    } else if lock_pid.is_none() {
+                        lock_pid = t.parse::<u32>().ok();
+                    }
+                }
+                let same_host = lock_host
+                    .as_deref()
+                    .map(|h| h == host)
+                    .unwrap_or(true);
+                if same_host && let Some(owner_pid) = lock_pid {
+                    if owner_pid == pid {
+                        return Err((
+                            format!(
+                                "project '{}' is already locked by this process (pid {pid})",
+                                project_dir.display()
+                            ),
+                            false,
+                        ));
+                    }
+                    if !is_unix_pid_alive(owner_pid) {
+                        // Reclaim stale lock via rename + remove so concurrent reclaimers don't race.
+                        let stale_tmp = lock_path.with_extension(format!("stale.{pid}"));
+                        if std::fs::rename(lock_path, &stale_tmp).is_ok() {
+                            let _ = std::fs::remove_file(&stale_tmp);
+                            if let Ok(mut f) = OpenOptions::new()
+                                .create_new(true)
+                                .write(true)
+                                .open(lock_path)
+                            {
+                                let _ = f.write_all(token.as_bytes());
+                                let _ = f.sync_all();
+                                return Ok(Self {
+                                    path: lock_path.to_path_buf(),
+                                    token: token.to_string(),
+                                    _file: f,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            Err((
                 format!(
-                    "project '{}' is locked by another active writer ({}): {e}",
+                    "project '{}' is locked by another active writer ({})",
                     project_dir.display(),
                     lock_path.display()
-                )
-            })?;
-            let _ = f.set_len(0);
-            let _ = writeln!(f, "{}", std::process::id());
-            let _ = f.sync_all();
-            Ok(Self {
-                path: lock_path,
-                _file: f,
-            })
+                ),
+                true,
+            ))
         }
     }
 }
 
 impl Drop for ProjectLock {
     fn drop(&mut self) {
-        // Best-effort cleanup of `.lock` on clean exit (on Windows the file handle drops first
-        // only after Drop returns, so ignore removal error if still held during Drop).
-        let _ = std::fs::remove_file(&self.path);
+        #[cfg(not(windows))]
+        {
+            // Only remove `.lock` if it still holds our token (prevents deleting another holder's lock, B-22).
+            if let Ok(content) = std::fs::read_to_string(&self.path)
+                && content == self.token
+            {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+        #[cfg(windows)]
+        {
+            // FILE_FLAG_DELETE_ON_CLOSE removes `.lock` automatically when `_file` closes.
+            let _ = &self.path;
+        }
     }
 }
 
-/// Remove any leftover `*.tmp` files from previously crashed writers (§3.4, X3 tests).
+/// Remove any leftover `*.tmp` files from previously crashed writers (recursively across
+/// `measurements/*/`, §3.4, B-7). Caller MUST hold `ProjectLock` so live writers are never disrupted.
 pub fn cleanup_stale_tmp_files(project_dir: &Path) {
-    let dirs = [
+    let mut dirs = vec![
         project_dir.to_path_buf(),
         project_dir.join("states"),
         project_dir.join("raw"),
@@ -181,6 +311,15 @@ pub fn cleanup_stale_tmp_files(project_dir: &Path) {
         project_dir.join("notes"),
         project_dir.join("drivers"),
     ];
+    // Include nested measurement directories `measurements/Mxxxx/` (B-7).
+    if let Ok(meas_entries) = std::fs::read_dir(project_dir.join("measurements")) {
+        for entry in meas_entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                dirs.push(p);
+            }
+        }
+    }
     for dir in dirs {
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
@@ -237,26 +376,39 @@ impl XoProjectStore {
         &self.slug
     }
 
-    /// Resolve a project path (either an absolute/existing `.xoproj` path or a bare name
-    /// resolved under `xo_root`).
+    /// Resolve a project path: accepts ONLY an absolute path or a validated bare project slug
+    /// resolved under `xo_root` (rejects relative paths with separators and invalid names, §3.1,
+    /// B-13, B-31, F-15).
     pub fn resolve_project_dir(project: &str, xo_root: Option<&Path>) -> Result<PathBuf, String> {
+        if project.trim().is_empty() {
+            return Err("project identifier must be non-empty".to_string());
+        }
         let p = Path::new(project);
-        if p.is_absolute() || project.contains('\\') || project.contains('/') {
+        if p.is_absolute() {
+            if p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(format!(
+                    "invalid project path '{project}': '..' traversal components are forbidden"
+                ));
+            }
             return Ok(p.to_path_buf());
         }
+        if project.contains('\\') || project.contains('/') || project.contains(':') {
+            return Err(format!(
+                "invalid project '{project}': relative paths with separators or drive prefixes are forbidden; pass an absolute path or a bare project slug (B-13/F-15)"
+            ));
+        }
+        let clean_slug = project.strip_suffix(".xoproj").unwrap_or(project);
+        validate_ntfs_safe_name(clean_slug)?;
         let root = xo_root.ok_or_else(|| {
             format!("bare project name '{project}' requires a projects root (--xo-root / xo_root)")
         })?;
-        let folder = if project.ends_with(".xoproj") {
-            project.to_string()
-        } else {
-            format!("{project}.xoproj")
-        };
-        Ok(root.join(folder))
+        Ok(root.join(format!("{clean_slug}.xoproj")))
     }
 
     /// Open an existing `*.xoproj/` folder, verifying `project.yaml` exists and cleaning up any
-    /// crash-leftover `*.tmp` files.
+    /// crash-leftover `*.tmp` files ONLY if no active writer currently holds `.lock` (B-7).
     pub fn open(project_dir: &Path) -> Result<Self, String> {
         if !project_dir.join("project.yaml").is_file() {
             return Err(format!(
@@ -264,12 +416,16 @@ impl XoProjectStore {
                 project_dir.display()
             ));
         }
-        cleanup_stale_tmp_files(project_dir);
-        let slug = project_dir
+        if let Ok(_lock) = ProjectLock::try_acquire(project_dir) {
+            cleanup_stale_tmp_files(project_dir);
+        }
+        let fname = project_dir
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "project".to_string())
-            .trim_end_matches(".xoproj")
+            .unwrap_or_else(|| "project".to_string());
+        let slug = fname
+            .strip_suffix(".xoproj")
+            .unwrap_or(&fname)
             .to_string();
         Ok(Self {
             root: project_dir.to_path_buf(),
@@ -278,7 +434,10 @@ impl XoProjectStore {
     }
 
     /// Initialize a new `<slug>.xoproj/` inside `parent_root` with baseline states `S0001` (left)
-    /// and `S0002` (right, mirrored from `S0001` unless `baseline_right` is provided) (§5.1).
+    /// and `S0002` (right, mirrored from `S0001` unless `baseline_right` is provided) (§5.1, B-6).
+    ///
+    /// Validates project AND both baseline states BEFORE creating any directory on disk, uses
+    /// atomic `create_dir` for mutual exclusion, and cleans up on error so retries are never blocked.
     pub fn init(
         parent_root: &Path,
         slug: &str,
@@ -287,27 +446,11 @@ impl XoProjectStore {
         baseline_right: Option<XoState>,
         actor: AuthorKind,
     ) -> Result<StoreMutation<Self>, String> {
-        let clean_slug = slug.trim_end_matches(".xoproj");
+        let clean_slug = slug.strip_suffix(".xoproj").unwrap_or(slug);
         validate_ntfs_safe_name(clean_slug)?;
         guard_not_inside_roomfir_code_repo(parent_root)?;
 
-        std::fs::create_dir_all(parent_root)
-            .map_err(|e| format!("failed to create '{}': {e}", parent_root.display()))?;
-
-        let folder_name = format!("{clean_slug}.xoproj");
-        // Reject case-insensitive folder collisions on NTFS (§3.5)
-        if let Ok(entries) = std::fs::read_dir(parent_root) {
-            for entry in entries.flatten() {
-                let existing = entry.file_name().to_string_lossy().into_owned();
-                if existing.eq_ignore_ascii_case(&folder_name) {
-                    return Err(format!(
-                        "project '{folder_name}' already exists (or collides case-insensitively with '{existing}')"
-                    ));
-                }
-            }
-        }
-
-        let proj_dir = parent_root.join(&folder_name);
+        // 1. Validate project and BOTH baseline states completely in memory BEFORE touching disk (B-6).
         if project.schema.is_empty() {
             project.schema = XO_PROJECT_SCHEMA.to_string();
         }
@@ -319,29 +462,9 @@ impl XoProjectStore {
             return Err(format!("invalid project.yaml: {:?}", pr.errors));
         }
 
-        // Create folder layout
-        for sub in [
-            "drivers",
-            "states",
-            "raw",
-            "measurements",
-            "comparisons",
-            "attachments",
-            "notes",
-        ] {
-            std::fs::create_dir_all(proj_dir.join(sub))
-                .map_err(|e| format!("create '{sub}': {e}"))?;
-        }
-
-        let store = Self {
-            root: proj_dir.clone(),
-            slug: clean_slug.to_string(),
-        };
-        let _lock = ProjectLock::acquire(&proj_dir)?;
-
-        // Build baseline S0001 (left) and S0002 (right)
         let now = now_utc_iso8601();
-        let mut s_left = baseline_left.unwrap_or_else(|| skeleton_state(&project, Side::Left, "S0001", &now, actor));
+        let mut s_left = baseline_left
+            .unwrap_or_else(|| skeleton_state(&project, Side::Left, "S0001", &now, actor));
         s_left.schema = XO_STATE_SCHEMA.to_string();
         s_left.id = "S0001".to_string();
         s_left.side = Some(Side::Left);
@@ -381,60 +504,153 @@ impl XoProjectStore {
         project.champion_state.entry(Side::Left).or_insert(None);
         project.champion_state.entry(Side::Right).or_insert(None);
 
-        store.write_project_unlocked(&project)?;
-        store.write_state_unlocked(&s_left)?;
-        store.write_state_unlocked(&s_right)?;
-        atomic_write_str(
-            &proj_dir.join("problems.yaml"),
-            "schema: roomfir.xo_problems/1\nproblems: []\n",
-        )?;
-        atomic_write_str(
-            &proj_dir.join("attachments/attachments.yaml"),
-            "attachments: []\n",
-        )?;
+        std::fs::create_dir_all(parent_root)
+            .map_err(|e| format!("failed to create '{}': {e}", parent_root.display()))?;
 
-        store.append_journal_unlocked(&JournalEvent::new(
-            "project_initialized",
-            actor,
-            None,
-            None,
-            format!("initialized project '{}' with S0001 (left) and S0002 (right)", project.name),
-        ))?;
-
-        drop(_lock);
-        let commit = auto_commit_project(
-            &proj_dir,
-            clean_slug,
-            &format!("init project '{}' (S0001 left, S0002 right)", project.name),
-            actor,
-        );
-        let mut warnings = Vec::new();
-        if let Some(w) = &commit.warning {
-            warnings.push(w.clone());
+        let folder_name = format!("{clean_slug}.xoproj");
+        // Reject case-insensitive folder collisions on NTFS (§3.5)
+        if let Ok(entries) = std::fs::read_dir(parent_root) {
+            for entry in entries.flatten() {
+                let existing = entry.file_name().to_string_lossy().into_owned();
+                if existing.eq_ignore_ascii_case(&folder_name) {
+                    return Err(format!(
+                        "project '{folder_name}' already exists (or collides case-insensitively with '{existing}')"
+                    ));
+                }
+            }
         }
 
-        Ok(StoreMutation {
-            value: store,
-            commit,
-            warnings,
-        })
+        // 2. Atomic exclusive directory creation (fails on concurrent init race, B-6).
+        let proj_dir = parent_root.join(&folder_name);
+        std::fs::create_dir(&proj_dir).map_err(|e| {
+            format!(
+                "project '{folder_name}' already exists or could not be created: {e}"
+            )
+        })?;
+
+        // 3. Populate inside a closure so any error cleans up `proj_dir` completely (B-6).
+        let init_inner = || -> Result<StoreMutation<Self>, String> {
+            for sub in [
+                "drivers",
+                "states",
+                "raw",
+                "measurements",
+                "comparisons",
+                "attachments",
+                "notes",
+            ] {
+                std::fs::create_dir_all(proj_dir.join(sub))
+                    .map_err(|e| format!("create '{sub}': {e}"))?;
+            }
+
+            let store = Self {
+                root: proj_dir.clone(),
+                slug: clean_slug.to_string(),
+            };
+            let _lock = ProjectLock::acquire(&proj_dir)?;
+
+            store.write_project_unlocked(&project)?;
+            store.write_state_unlocked(&s_left)?;
+            store.write_state_unlocked(&s_right)?;
+            store.write_id_hwm_unlocked('S', 2)?;
+            atomic_write_str(
+                &proj_dir.join("problems.yaml"),
+                "schema: roomfir.xo_problems/1\nproblems: []\n",
+            )?;
+            atomic_write_str(
+                &proj_dir.join("attachments/attachments.yaml"),
+                "attachments: []\n",
+            )?;
+
+            store.append_journal_unlocked(&JournalEvent::new(
+                "project_initialized",
+                actor,
+                None,
+                None,
+                format!(
+                    "initialized project '{}' with S0001 (left) and S0002 (right)",
+                    project.name
+                ),
+            ))?;
+
+            let commit = auto_commit_project(
+                &proj_dir,
+                clean_slug,
+                &format!("init project '{}' (S0001 left, S0002 right)", project.name),
+                actor,
+            );
+            let mut warnings = Vec::new();
+            if let Some(w) = &commit.warning {
+                warnings.push(w.clone());
+            }
+
+            Ok(StoreMutation {
+                value: store,
+                commit,
+                warnings,
+            })
+        };
+
+        match init_inner() {
+            Ok(m) => Ok(m),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&proj_dir);
+                Err(e)
+            }
+        }
     }
 
-    /// Update `project.yaml` (e.g. goals, crossovers, positions, drivers), validating first,
-    /// journaling `project_updated`, and auto-committing. Digest evaluations automatically
-    /// become stale when `goals_sha` or `band_plan_sha` changes (§9.1).
-    pub fn update_project(
+    /// Read-modify-write `project.yaml` strictly inside `ProjectLock`, preserving store-managed
+    /// pointers (`active_state`, `champion_state`, `created`, `schema`) and rejecting breaking
+    /// `speaker.ways` changes that would orphan existing states (F-5, F-22, B-8).
+    pub fn mutate_project<F>(
         &self,
-        project: XoProject,
+        f: F,
         summary: &str,
         actor: AuthorKind,
-    ) -> Result<StoreMutation<XoProject>, String> {
-        let rep = validate_project(&project);
+    ) -> Result<StoreMutation<XoProject>, String>
+    where
+        F: FnOnce(&mut XoProject) -> Result<(), String>,
+    {
+        let _lock = ProjectLock::acquire(&self.root)?;
+        let current = self.load_project()?;
+        let orig_schema = current.schema.clone();
+        let orig_created = current.created.clone();
+        let orig_active = current.active_state.clone();
+        let orig_champion = current.champion_state.clone();
+        let orig_ways = current.speaker.ways.clone();
+
+        let mut updated = current;
+        f(&mut updated)?;
+
+        // Always preserve store-managed lifecycle fields (F-5).
+        updated.schema = orig_schema;
+        updated.created = orig_created;
+        updated.active_state = orig_active;
+        updated.champion_state = orig_champion;
+
+        // Reject breaking `speaker.ways` edits that remove ways referenced by existing states (F-5).
+        if updated.speaker.ways != orig_ways {
+            let new_ways: std::collections::BTreeSet<&str> =
+                updated.speaker.ways.iter().map(String::as_str).collect();
+            let states = self.load_all_states()?;
+            for (sid, st) in &states {
+                for w in st.ways.keys() {
+                    if !new_ways.contains(w.as_str()) {
+                        return Err(format!(
+                            "cannot remove way '{w}' from speaker.ways: existing state '{sid}' still references way '{w}'"
+                        ));
+                    }
+                }
+            }
+        }
+
+        let rep = validate_project(&updated);
         if !rep.valid {
             return Err(format!("invalid updated project.yaml: {:?}", rep.errors));
         }
-        let _lock = ProjectLock::acquire(&self.root)?;
-        self.write_project_unlocked(&project)?;
+
+        self.write_project_unlocked(&updated)?;
         self.append_journal_unlocked(&JournalEvent::new(
             "project_updated",
             actor,
@@ -442,14 +658,36 @@ impl XoProjectStore {
             None,
             summary.to_string(),
         ))?;
-        drop(_lock);
-        let commit = auto_commit_project(&self.root, &self.slug, &format!("update project — {summary}"), actor);
+        let commit = auto_commit_project(
+            &self.root,
+            &self.slug,
+            &format!("update project — {summary}"),
+            actor,
+        );
         let warnings = commit.warning.clone().into_iter().collect();
         Ok(StoreMutation {
-            value: project,
+            value: updated,
             commit,
             warnings,
         })
+    }
+
+    /// Update `project.yaml` (e.g. goals, crossovers, positions, drivers), validating first,
+    /// preserving store-managed pointers, journaling `project_updated`, and auto-committing.
+    pub fn update_project(
+        &self,
+        project: XoProject,
+        summary: &str,
+        actor: AuthorKind,
+    ) -> Result<StoreMutation<XoProject>, String> {
+        self.mutate_project(
+            |cur| {
+                *cur = project;
+                Ok(())
+            },
+            summary,
+            actor,
+        )
     }
 
     /// Load `project.yaml`.
@@ -624,7 +862,6 @@ impl XoProjectStore {
             format!("{new_id} ({}) from {parent_id}: {summary}", side.as_str()),
         ))?;
 
-        drop(_lock);
         let commit = auto_commit_project(
             &self.root,
             &self.slug,
@@ -709,7 +946,6 @@ impl XoProjectStore {
             format!("{new_id} ({}) from {parent_id} (YAML): {}", side.as_str(), diff.summary),
         ))?;
 
-        drop(_lock);
         let commit = auto_commit_project(
             &self.root,
             &self.slug,
@@ -814,7 +1050,6 @@ impl XoProjectStore {
             format!("mirrored {from_state_id} -> {new_id} ({})", to_side.as_str()),
         ))?;
 
-        drop(_lock);
         let commit = auto_commit_project(
             &self.root,
             &self.slug,
@@ -856,7 +1091,6 @@ impl XoProjectStore {
             format!("active_state[{}] = {state_id}", side.as_str()),
         ))?;
 
-        drop(_lock);
         let commit = auto_commit_project(
             &self.root,
             &self.slug,
@@ -894,7 +1128,6 @@ impl XoProjectStore {
             format!("champion_state[{}] = {state_id}", side.as_str()),
         ))?;
 
-        drop(_lock);
         let commit = auto_commit_project(
             &self.root,
             &self.slug,
@@ -933,7 +1166,6 @@ impl XoProjectStore {
             format!("marked {state_id} abandoned"),
         ))?;
 
-        drop(_lock);
         let commit = auto_commit_project(
             &self.root,
             &self.slug,
@@ -978,25 +1210,33 @@ impl XoProjectStore {
             warnings.push(w);
         }
 
-        let sha = sha256_file(src_path)?;
+        // Read once to avoid TOCTOU between hash and copy (B-28).
+        let bytes = std::fs::read(src_path)
+            .map_err(|e| format!("failed to read '{}': {e}", src_path.display()))?;
+        let sha = sha256_bytes(&bytes);
         let orig_name = sanitize_basename(src_path);
         let ext = src_path
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
-            .filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
             .unwrap_or_else(|| "bin".to_string());
         let rel_path = format!("raw/{sha}.{ext}");
         let dst = self.root.join(&rel_path);
-        if !dst.exists() {
-            let bytes = std::fs::read(src_path)
-                .map_err(|e| format!("failed to read '{}': {e}", src_path.display()))?;
+        let need_write = if dst.exists() {
+            std::fs::metadata(&dst)
+                .map(|m| m.len() != bytes.len() as u64)
+                .unwrap_or(true)
+        } else {
+            true
+        };
+        if need_write {
             atomic_write_bytes(&dst, &bytes)?;
         }
         Ok((sha, rel_path, orig_name, warnings))
     }
 
-    /// Store raw bytes directly into `raw/<sha256>.<ext>` (deduplicated).
+    /// Store raw bytes directly into `raw/<sha256>.<ext>` (deduplicated, B-27).
     pub fn store_raw_bytes(
         &self,
         bytes: &[u8],
@@ -1010,14 +1250,24 @@ impl XoProjectStore {
             warnings.push(w);
         }
         let sha = sha256_bytes(bytes);
-        let clean_ext: String = ext
+        let mut clean_ext: String = ext
             .chars()
             .filter(|c| c.is_ascii_alphanumeric())
             .collect::<String>()
             .to_ascii_lowercase();
+        if clean_ext.is_empty() {
+            clean_ext = "bin".to_string();
+        }
         let rel_path = format!("raw/{sha}.{clean_ext}");
         let dst = self.root.join(&rel_path);
-        if !dst.exists() {
+        let need_write = if dst.exists() {
+            std::fs::metadata(&dst)
+                .map(|m| m.len() != bytes.len() as u64)
+                .unwrap_or(true)
+        } else {
+            true
+        };
+        if need_write {
             atomic_write_bytes(&dst, bytes)?;
         }
         Ok((sha, rel_path, warnings))
@@ -1040,6 +1290,12 @@ impl XoProjectStore {
             && !(1..=5).contains(&r)
         {
             return Err(format!("rating_1_to_5 must be in 1..=5, got {r}"));
+        }
+        if let Some(ref sid) = state_id {
+            validate_xo_id(sid)?;
+        }
+        if let Some(ref mid) = measurement_id {
+            validate_xo_id(mid)?;
         }
         let _lock = ProjectLock::acquire(&self.root)?;
         let id = self.allocate_id_unlocked("notes", 'N', 4)?;
@@ -1066,7 +1322,6 @@ impl XoProjectStore {
             format!("added note {id}"),
         ))?;
 
-        drop(_lock);
         let commit = auto_commit_project(&self.root, &self.slug, &format!("note {id}"), actor);
         let warnings = commit.warning.clone().into_iter().collect();
         Ok(StoreMutation {
@@ -1087,6 +1342,12 @@ impl XoProjectStore {
         actor: AuthorKind,
     ) -> Result<StoreMutation<AttachmentRecord>, String> {
         const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
+        if let Some(ref sid) = state_id {
+            validate_xo_id(sid)?;
+        }
+        if let Some(ref mid) = measurement_id {
+            validate_xo_id(mid)?;
+        }
         if let Some(reason) = forbidden_attachment_reason(src_path) {
             return Err(format!(
                 "refusing to attach '{}': {reason} (F-2 public-repo safety guard)",
@@ -1187,7 +1448,6 @@ impl XoProjectStore {
             format!("attached {id} ({})", rec.original_filename),
         ))?;
 
-        drop(_lock);
         let commit = auto_commit_project(
             &self.root,
             &self.slug,
@@ -1205,31 +1465,100 @@ impl XoProjectStore {
         })
     }
 
-    /// Read all append-only multi-document YAML entries from `journal.yaml` (§3.4).
-    pub fn read_journal(&self) -> Result<Vec<JournalEvent>, String> {
+    /// Read append-only multi-document YAML entries from `journal.yaml`, tolerating a torn
+    /// trailing partial document left by a mid-write crash (B-4). Returns `(events, skipped_tail)`.
+    pub fn read_journal_tolerant(&self) -> Result<(Vec<JournalEvent>, usize), String> {
         let p = self.root.join("journal.yaml");
         if !p.is_file() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         }
         let text = std::fs::read_to_string(&p)
             .map_err(|e| format!("read journal.yaml: {e}"))?;
-        let mut events = Vec::new();
-        for doc in serde_yaml::Deserializer::from_str(&text) {
-            let val = serde_yaml::Value::deserialize(doc)
-                .map_err(|e| format!("parse journal document: {e}"))?;
-            if val.is_null() {
-                continue;
+
+        // Split on YAML document markers (`---` on its own line) so a truncated last doc does
+        // not poison every earlier valid document (B-4).
+        let mut docs: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for line in text.lines() {
+            if line.trim() == "---" {
+                if !cur.trim().is_empty() {
+                    docs.push(std::mem::take(&mut cur));
+                }
+            } else {
+                cur.push_str(line);
+                cur.push('\n');
             }
-            let ev: JournalEvent = serde_yaml::from_value(val)
-                .map_err(|e| format!("deserialize journal event: {e}"))?;
-            events.push(ev);
         }
-        Ok(events)
+        if !cur.trim().is_empty() {
+            docs.push(cur);
+        }
+
+        let total = docs.len();
+        let mut events = Vec::with_capacity(total);
+        let mut skipped_tail = 0usize;
+        for (idx, doc_text) in docs.into_iter().enumerate() {
+            match serde_yaml::from_str::<serde_yaml::Value>(&doc_text) {
+                Ok(val) => {
+                    if val.is_null() {
+                        continue;
+                    }
+                    match serde_yaml::from_value::<JournalEvent>(val) {
+                        Ok(ev) => events.push(ev),
+                        Err(_) if idx + 1 == total => {
+                            skipped_tail += 1;
+                        }
+                        Err(e) => {
+                            return Err(format!(
+                                "deserialize journal event at doc {}: {e}",
+                                idx + 1
+                            ));
+                        }
+                    }
+                }
+                Err(_) if idx + 1 == total => {
+                    // Torn trailing write from a crash/power-loss: keep the valid prefix!
+                    skipped_tail += 1;
+                }
+                Err(e) => {
+                    return Err(format!("parse journal document {}: {e}", idx + 1));
+                }
+            }
+        }
+        Ok((events, skipped_tail))
+    }
+
+    /// Read all valid append-only multi-document YAML entries from `journal.yaml` (§3.4, B-4).
+    pub fn read_journal(&self) -> Result<Vec<JournalEvent>, String> {
+        self.read_journal_tolerant().map(|(evs, _)| evs)
+    }
+
+    fn read_id_hwm_map(&self) -> Result<BTreeMap<String, u32>, String> {
+        let p = self.root.join("ids.yaml");
+        if !p.is_file() {
+            return Ok(BTreeMap::new());
+        }
+        let text = std::fs::read_to_string(&p)
+            .map_err(|e| format!("read ids.yaml: {e}"))?;
+        serde_yaml::from_str(&text).map_err(|e| format!("parse ids.yaml: {e}"))
+    }
+
+    pub(crate) fn write_id_hwm_unlocked(&self, prefix: char, num: u32) -> Result<(), String> {
+        let mut map = self.read_id_hwm_map()?;
+        let key = prefix.to_string();
+        let entry = map.entry(key).or_insert(0);
+        if num > *entry {
+            *entry = num;
+            let yaml = serde_yaml::to_string(&map)
+                .map_err(|e| format!("serialize ids.yaml: {e}"))?;
+            atomic_write_str(&self.root.join("ids.yaml"), &yaml)?;
+        }
+        Ok(())
     }
 
     /// Allocate the next monotonic ID (`S0001`, `M0001`, `C0001`, `P001`, `N0001`, `A0001`),
-    /// scanning BOTH the target folder AND `journal.yaml` so IDs never regress even if the
-    /// latest file was deleted (§3.4).
+    /// scanning the atomic high-water mark (`ids.yaml`), target folder, AND `journal.yaml`
+    /// (failing closed on interior corruption) so IDs never regress even after file deletion
+    /// plus a torn journal tail (§3.4, B-4).
     pub(crate) fn allocate_id_unlocked(
         &self,
         subdir: &str,
@@ -1238,6 +1567,13 @@ impl XoProjectStore {
     ) -> Result<String, String> {
         let mut max_num: u32 = 0;
 
+        // 1. Atomic high-water mark persisted in `ids.yaml` (fail-closed on corruption, B-4)
+        let hwm = self.read_id_hwm_map()?;
+        if let Some(&n) = hwm.get(&prefix.to_string()) {
+            max_num = max_num.max(n);
+        }
+
+        // 2. Existing files/folders in target subdir
         let dir = self.root.join(subdir);
         if dir.is_dir()
             && let Ok(entries) = std::fs::read_dir(&dir)
@@ -1251,7 +1587,7 @@ impl XoProjectStore {
             }
         }
 
-        // Also scan attachments.yaml for A-ids if allocating attachments
+        // 3. Also scan attachments.yaml for A-ids if allocating attachments
         if prefix == 'A' {
             let idx_path = self.root.join("attachments/attachments.yaml");
             if let Ok(text) = std::fs::read_to_string(&idx_path)
@@ -1265,18 +1601,18 @@ impl XoProjectStore {
             }
         }
 
-        // Scan journal.yaml for monotonic high-water mark even after file deletion
-        if let Ok(events) = self.read_journal() {
-            for ev in events {
-                if let Some(oid) = ev.object_id
-                    && let Some(n) = parse_prefixed_id(&oid, prefix)
-                {
-                    max_num = max_num.max(n);
-                }
+        // 4. Scan journal.yaml (tolerant of a torn trailing doc, fail-closed on interior errors, B-4)
+        let (events, _) = self.read_journal_tolerant()?;
+        for ev in events {
+            if let Some(oid) = ev.object_id
+                && let Some(n) = parse_prefixed_id(&oid, prefix)
+            {
+                max_num = max_num.max(n);
             }
         }
 
         let next = max_num + 1;
+        self.write_id_hwm_unlocked(prefix, next)?;
         Ok(format!("{prefix}{next:0width$}"))
     }
 
@@ -1299,12 +1635,18 @@ impl XoProjectStore {
         let yaml = serde_yaml::to_string(event)
             .map_err(|e| format!("serialize journal event: {e}"))?;
         let p = self.root.join("journal.yaml");
+        let needs_leading_nl = p.metadata().map(|m| m.len() > 0).unwrap_or(false);
         let mut f = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&p)
             .map_err(|e| format!("open journal.yaml: {e}"))?;
-        let chunk = format!("---\n{}", yaml.replace("\r\n", "\n"));
+        let body = yaml.replace("\r\n", "\n");
+        let chunk = if needs_leading_nl {
+            format!("\n---\n{body}")
+        } else {
+            format!("---\n{body}")
+        };
         f.write_all(chunk.as_bytes())
             .map_err(|e| format!("append journal.yaml: {e}"))?;
         f.sync_all()

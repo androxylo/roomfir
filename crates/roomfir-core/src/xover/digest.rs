@@ -26,7 +26,7 @@ use crate::xover::ingest::{
     load_measurement_meta,
 };
 use crate::xover::provenance::{
-    JournalEvent, ROOMFIR_GIT_SHA, ROOMFIR_VERSION, sha256_bytes,
+    JournalEvent, ROOMFIR_GIT_SHA, ROOMFIR_VERSION, sha256_bytes, validate_xo_id,
 };
 use crate::xover::schema::{
     AuthorKind, BandDistortionSummary, BandEvaluation, BandMetrics, BandSpec, BandVerdict,
@@ -105,6 +105,7 @@ pub fn alignment_intent_sha(state: Option<&XoState>, project: &XoProject) -> Str
 
 /// Load a cached `digest.yaml` from `measurements/<id>/digest.yaml`.
 pub fn load_digest(store: &XoProjectStore, measurement_id: &str) -> Result<XoDigest, String> {
+    validate_xo_id(measurement_id)?;
     let p = store
         .root()
         .join("measurements")
@@ -118,6 +119,7 @@ pub fn load_digest(store: &XoProjectStore, measurement_id: &str) -> Result<XoDig
 
 /// Save a digest atomically to `measurements/<id>/digest.yaml`.
 pub fn save_digest(store: &XoProjectStore, digest: &XoDigest) -> Result<(), String> {
+    validate_xo_id(&digest.measurement)?;
     let p = store
         .root()
         .join("measurements")
@@ -130,6 +132,7 @@ pub fn save_digest(store: &XoProjectStore, digest: &XoDigest) -> Result<(), Stri
 
 /// Load cached `measurements/<id>/curves.csv`.
 pub fn load_curves(store: &XoProjectStore, measurement_id: &str) -> Result<CurvesTable, String> {
+    validate_xo_id(measurement_id)?;
     let p = store
         .root()
         .join("measurements")
@@ -146,6 +149,7 @@ pub fn save_curves(
     measurement_id: &str,
     curves: &CurvesTable,
 ) -> Result<(), String> {
+    validate_xo_id(measurement_id)?;
     let p = store
         .root()
         .join("measurements")
@@ -159,6 +163,7 @@ pub fn digest_staleness(
     store: &XoProjectStore,
     measurement_id: &str,
 ) -> Result<DigestStaleness, String> {
+    validate_xo_id(measurement_id)?;
     let project = store.load_project()?;
     let meta = load_measurement_meta(store, measurement_id)?;
     let state = match &meta.state {
