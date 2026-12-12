@@ -624,7 +624,11 @@ fn affected_ways(state: &XoState, project: &XoProject) -> BTreeSet<String> {
                 ChangeOp::SetPolarity { way, .. }
                 | ChangeOp::AddBlock { way, .. }
                 | ChangeOp::RemoveBlock { way, .. }
-                | ChangeOp::MoveBlock { way, .. } => Some(way.clone()),
+                | ChangeOp::ReplaceBlock { way, .. }
+                | ChangeOp::MoveBlock { way, .. }
+                | ChangeOp::AddWay { way, .. }
+                | ChangeOp::RemoveWay { way }
+                | ChangeOp::SetDriver { way, .. } => Some(way.clone()),
             };
             if let Some(id) = w {
                 ways.insert(id);

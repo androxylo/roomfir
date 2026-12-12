@@ -9,6 +9,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::xover::blocks::expand_state;
 use crate::xover::ops::check_ops_consistency;
 use crate::xover::schema::{
     BlockKind, BlockSpec, ImpedanceExpr, NetlistSpec, NetworkItem, PartSpec, ResistorRole,
@@ -316,7 +317,8 @@ pub fn validate_project(project: &XoProject) -> ValidationReport {
 }
 
 /// Deserialize and validate a YAML file (`roomfir.xo_state/1` or `roomfir.xo_project/1`),
-/// isolating YAML deserialization inside `roomfir-core`.
+/// isolating YAML deserialization inside `roomfir-core`. When `project_path` is provided for a
+/// state file, loads sibling `states/*.yaml` and checks full state history / ops consistency (A-13).
 pub fn validate_yaml_file(
     file: &Path,
     project_path: Option<&Path>,
@@ -330,6 +332,48 @@ pub fn validate_yaml_file(
         ),
         None => None,
     };
+
+    if let (Some(pp), Some(pt)) = (project_path, project_text.as_deref()) {
+        let raw: serde_yaml::Value =
+            serde_yaml::from_str(&text).map_err(|e| format!("failed to parse YAML: {e}"))?;
+        let schema_tag = raw
+            .get("schema")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if schema_tag == XO_STATE_SCHEMA || raw.get("ways").is_some() {
+            let state: XoState = serde_yaml::from_str(&text)
+                .map_err(|e| format!("failed to deserialize state YAML: {e}"))?;
+            let project: XoProject = serde_yaml::from_str(pt)
+                .map_err(|e| format!("failed to deserialize project YAML: {e}"))?;
+            let mut all_states = BTreeMap::new();
+            if let Some(proj_dir) = pp.parent() {
+                let states_dir = proj_dir.join("states");
+                if states_dir.is_dir()
+                    && let Ok(entries) = std::fs::read_dir(&states_dir)
+                {
+                    for entry in entries.flatten() {
+                        let sp = entry.path();
+                        if sp.extension().and_then(|e| e.to_str()) == Some("yaml")
+                            && let Ok(st_txt) = std::fs::read_to_string(&sp)
+                            && let Ok(st) = serde_yaml::from_str::<XoState>(&st_txt)
+                            && !st.id.is_empty()
+                        {
+                            all_states.insert(st.id.clone(), st);
+                        }
+                    }
+                }
+            }
+            if !all_states.is_empty() {
+                return Ok(validate_state_with_history(
+                    &state,
+                    Some(&project),
+                    &all_states,
+                ));
+            }
+            return Ok(validate_state(&state, Some(&project)));
+        }
+    }
+
     validate_yaml_str(&text, project_text.as_deref())
 }
 
@@ -510,6 +554,28 @@ pub fn validate_state_with_history(
 
     for (way_id, way) in &state.ways {
         let way_path = format!("ways.{way_id}");
+        if !is_valid_circuit_id(way_id) {
+            r.error(
+                "invalid_way_id",
+                way_path.clone(),
+                format!(
+                    "way id '{way_id}' must match ^[A-Za-z][A-Za-z0-9_-]*$ (no dots or whitespace, A-10)"
+                ),
+            );
+        }
+        // Cross-check state ways against project.speaker.ways when project is provided (A-12).
+        if let Some(proj) = project
+            && !proj.speaker.ways.contains(way_id)
+        {
+            r.error(
+                "unknown_way",
+                way_path.clone(),
+                format!(
+                    "way '{way_id}' is not declared in project.speaker.ways ({:?})",
+                    proj.speaker.ways
+                ),
+            );
+        }
         if way.driver.trim().is_empty() {
             r.error(
                 "missing_driver",
@@ -575,7 +641,28 @@ pub fn validate_state_with_history(
     // Alignment intent consistency across shared crossovers
     check_alignment_intent_consistency(state, project, &mut r);
 
+    // Run canonical ladder expansion inside validation so expansion errors (e.g. bypass_cap with
+    // no preceding series element, shunt short bypass, invalid topologies) are always caught (A-8).
+    if r.valid
+        && let Err(exp_err) = expand_state(state)
+    {
+        r.error("expansion_failed", "ways", exp_err);
+    }
+
     r
+}
+
+fn is_valid_circuit_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
+fn is_valid_block_id(id: &str) -> bool {
+    is_valid_circuit_id(id) && !matches!(id, "start" | "end")
 }
 
 fn validate_way(
@@ -606,6 +693,15 @@ fn validate_way(
                         "missing_block_id",
                         format!("{item_path}.id"),
                         "block id must be non-empty",
+                    );
+                } else if !is_valid_block_id(&block.id) {
+                    r.error(
+                        "invalid_block_id",
+                        format!("{item_path}.id"),
+                        format!(
+                            "block id '{}' must match ^[A-Za-z][A-Za-z0-9_-]*$ and cannot be 'start' or 'end' (A-10)",
+                            block.id
+                        ),
                     );
                 } else if !seen_ids.insert(block.id.clone()) {
                     r.error(
@@ -692,6 +788,15 @@ fn validate_way(
                         "missing_block_id",
                         format!("{item_path}.netlist.id"),
                         "netlist id must be non-empty",
+                    );
+                } else if !is_valid_block_id(&nl.id) {
+                    r.error(
+                        "invalid_block_id",
+                        format!("{item_path}.netlist.id"),
+                        format!(
+                            "netlist id '{}' must match ^[A-Za-z][A-Za-z0-9_-]*$ and cannot be 'start' or 'end' (A-10)",
+                            nl.id
+                        ),
                     );
                 } else if !seen_ids.insert(nl.id.clone()) {
                     r.error(
@@ -780,6 +885,18 @@ fn validate_block(
                         }
                     }
                 }
+                for pair in parsed.windows(2) {
+                    if pair[0] == pair[1] {
+                        r.error(
+                            "invalid_topology",
+                            format!("{base}.topology"),
+                            format!(
+                                "topology '{topo}' must alternate 'L' and 'C' elements (A-2)"
+                            ),
+                        );
+                        return;
+                    }
+                }
                 parsed
             } else {
                 // Default alternating ladder: lowpass starts L, C, L, C; highpass starts C, L, C, L
@@ -793,8 +910,10 @@ fn validate_block(
 
             let mut l_cnt = 0usize;
             let mut c_cnt = 0usize;
-            for (pos, ch) in tokens.into_iter().enumerate() {
-                let in_series = pos % 2 == 0;
+            for ch in tokens {
+                // Element-type role mapping (A-2): LP L=series/C=shunt; HP C=series/L=shunt.
+                let in_series = (block.block == BlockKind::Lowpass && ch == 'L')
+                    || (block.block == BlockKind::Highpass && ch == 'C');
                 if ch == 'L' {
                     l_cnt += 1;
                     required.push((format!("L{l_cnt}"), QuantityKind::Inductance, in_series));
@@ -1127,14 +1246,19 @@ fn validate_part(
         }
     };
 
-    // Optional measured value (must match primary kind)
-    if let Some(m) = &spec.measured {
-        if let Err((code, msg)) = parse_unit_field(m, actual_kind) {
-            r.error(code, format!("{path}.measured"), msg);
+    // Optional measured value (must match primary kind; warn on large nominal/measured divergence, A-22)
+    let measured_val = if let Some(m) = &spec.measured {
+        match parse_unit_field(m, actual_kind) {
+            Ok(v) => Some(v),
+            Err((code, msg)) => {
+                r.error(code, format!("{path}.measured"), msg);
+                None
+            }
         }
     } else {
         missing_lcr_parts.push(ctx.logical_path.clone());
-    }
+        None
+    };
 
     // Optional parasitic / rating fields
     if let Some(dcr) = &spec.dcr
@@ -1147,10 +1271,34 @@ fn validate_part(
     {
         r.error(code, format!("{path}.esr"), msg);
     }
-    if let Some(tol) = &spec.tolerance
-        && let Err((code, msg)) = parse_unit_field(tol, QuantityKind::Tolerance)
+    let tol_frac = if let Some(tol) = &spec.tolerance {
+        match parse_unit_field(tol, QuantityKind::Tolerance) {
+            Ok(pct) => Some(pct / 100.0),
+            Err((code, msg)) => {
+                r.error(code, format!("{path}.tolerance"), msg);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let (Some(nom), Some(meas)) = (primary_val, measured_val)
+        && nom > 0.0
     {
-        r.error(code, format!("{path}.tolerance"), msg);
+        let rel_diff = (meas - nom).abs() / nom;
+        let threshold = tol_frac.map(|t| (3.0 * t).max(0.20)).unwrap_or(0.20);
+        if rel_diff > threshold {
+            r.warn(
+                "measured_nominal_divergence",
+                format!("{path}.measured"),
+                format!(
+                    "part '{}' measured value diverges {:.1}% from nominal (>{:.0}% threshold; check for stale LCR reading, A-22)",
+                    ctx.logical_path,
+                    rel_diff * 100.0,
+                    threshold * 100.0
+                ),
+            );
+        }
     }
     if let Some(volt) = &spec.voltage
         && let Err((code, msg)) = parse_unit_field(volt, QuantityKind::Voltage)

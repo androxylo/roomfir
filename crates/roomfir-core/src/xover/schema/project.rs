@@ -11,6 +11,7 @@ use super::state::Side;
 
 /// Top-level `project.yaml` document (`roomfir.xo_project/1`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct XoProject {
     pub schema: String,
     pub name: String,
@@ -35,6 +36,7 @@ pub struct XoProject {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SpeakerSpec {
     pub ways: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,6 +56,7 @@ pub enum CabinetType {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CabinetSpec {
     #[serde(rename = "type")]
     pub cabinet_type: CabinetType,
@@ -78,6 +81,7 @@ pub enum WayRole {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DriverSpec {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +101,7 @@ pub struct DriverSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DriverDatasheet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub re_ohm: Option<f64>,
@@ -115,12 +120,14 @@ pub struct DriverDatasheet {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Point2Mm {
     pub x: f64,
     pub y: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DriverUnit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serial: Option<String>,
@@ -131,6 +138,7 @@ pub struct DriverUnit {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CrossoverPoint {
     pub id: String,
     pub between: [String; 2],
@@ -152,6 +160,7 @@ fn default_min_null_depth_db() -> f64 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectGoals {
     pub target: TargetGoal,
     #[serde(default = "default_tolerance_db")]
@@ -186,6 +195,7 @@ pub enum TargetGoalKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TargetGoal {
     pub kind: TargetGoalKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,6 +220,7 @@ pub enum VerdictPriority {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DistortionLimits {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub thd_pct: BTreeMap<String, f64>,
@@ -218,6 +229,7 @@ pub struct DistortionLimits {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PairMatchConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tolerance_db: BTreeMap<String, f64>,
@@ -239,6 +251,7 @@ impl Default for BandPlanSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BandSpec {
     pub id: String,
     pub name: String,
@@ -289,6 +302,7 @@ impl Default for TimingBasis {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MeasurementDefaults {
     #[serde(default = "default_drive_vrms")]
     pub reference_drive_vrms: f64,
@@ -309,6 +323,7 @@ fn default_drive_vrms() -> f64 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MicPosition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -329,6 +344,7 @@ fn is_false(b: &bool) -> bool {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PositionRepeatability {
     #[serde(rename = "static", default)]
     pub static_sigma_db: Option<f64>,

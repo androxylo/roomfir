@@ -495,3 +495,246 @@ fn describe_and_ascii_render_include_closed_form_approximations_and_are_determin
     let dj = describe_state(&jmp_state, Some(&proj)).unwrap();
     assert!(dj.ascii["tweeter"].contains("/OPEN/"));
 }
+
+#[test]
+fn r4_review_fixes_a1_to_a27_ops_topology_bypass_deny_unknown_and_validation() {
+    use roomfir_core::xover::schema::state::SeriesElement;
+    use roomfir_core::xover::schema::WaySpec;
+    use roomfir_core::xover::units::{QuantityKind, canonical_string};
+    use roomfir_core::xover::validate::validate_state;
+
+    // A-1 (Critical): set_value on a part with LCR `measured` MUST clear stale `measured`
+    // so electrical expansion sees the NEW value instead of the old measured value!
+    let base = base_2way_state();
+    let edited = apply_ops(
+        &base,
+        &[ChangeOp::SetValue {
+            target: "tweeter.lpad.series".to_string(),
+            from: Some(UnitField::text("3.9R")),
+            to: UnitField::text("2.2R"),
+        }],
+    )
+    .unwrap();
+    let exp_edited = expand_state(&edited).unwrap();
+    let lpad_ser = exp_edited.ways["tweeter"]
+        .elements
+        .iter()
+        .find_map(|e| match e {
+            ExpandedElement::Series {
+                impedance: ExpandedImpedance::Leaf(p),
+                ..
+            } if p.path == "tweeter.lpad.series" => Some(p),
+            _ => None,
+        })
+        .expect("tweeter.lpad.series leaf must exist");
+    assert!(
+        (lpad_ser.effective - 2.2).abs() < 1e-9 && !lpad_ser.has_measured,
+        "A-1: set_value must clear stale measured (got effective={}, has_measured={})",
+        lpad_ser.effective,
+        lpad_ser.has_measured
+    );
+
+    // A-2 (High): Pi lowpass topology "C L C" MUST expand as Shunt(C1) -> Series(L1) -> Shunt(C2)
+    // and NOT Series(C1) -> Shunt(L1) -> Series(C2) (which would be a high-pass)!
+    let pi_lp: XoState = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S0010
+side: left
+title: "Pi 3rd-order lowpass"
+created: "2026-12-12"
+kind: passive
+ways:
+  woofer:
+    driver: woofer
+    polarity: normal
+    network:
+      - block: lowpass
+        id: LP3PI
+        order: 3
+        topology: "C L C"
+        parts:
+          C1: { C: 10uF }
+          L1: { L: 1.0mH, dcr: 0.2R }
+          C2: { C: 10uF }
+"#,
+    )
+    .unwrap();
+    let exp_pi = expand_state(&pi_lp).unwrap();
+    let els = &exp_pi.ways["woofer"].elements;
+    assert_eq!(els.len(), 3);
+    assert!(matches!(els[0], ExpandedElement::Shunt { .. }), "A-2: C1 in LP Pi must be Shunt");
+    assert!(matches!(els[1], ExpandedElement::Series { .. }), "A-2: L1 in LP Pi must be Series");
+    assert!(matches!(els[2], ExpandedElement::Shunt { .. }), "A-2: C2 in LP Pi must be Shunt");
+    let desc_pi = describe_state(&pi_lp, None).unwrap();
+    assert!(
+        desc_pi.ways["woofer"].contains("10uF shunt -> 1.0mH (0.2R DCR) series -> 10uF shunt"),
+        "A-2 describe wrong: {}",
+        desc_pi.ways["woofer"]
+    );
+
+    // A-2: Nonsense non-alternating topology "L L L" must be rejected
+    let bad_topo: XoState = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S0011
+side: left
+title: "Bad topo"
+created: "2026-12-12"
+kind: passive
+ways:
+  woofer:
+    driver: woofer
+    network:
+      - block: lowpass
+        id: LP_BAD
+        order: 3
+        topology: "L L L"
+        parts:
+          L1: { L: 1mH }
+          L2: { L: 1mH }
+          L3: { L: 1mH }
+"#,
+    )
+    .unwrap();
+    assert!(expand_state(&bad_topo).is_err());
+    assert!(!validate_state(&bad_topo, None).valid);
+
+    // A-3 (High): Part-level bypass inside composite / block (Zobel R open -> shunt disappears;
+    // BSC L shorted -> whole parallel series element becomes ShortSeries; Netlist open drops part)
+    let byp_state: XoState = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S0012
+side: left
+title: "Part bypass in composites and netlist"
+created: "2026-12-12"
+kind: passive
+ways:
+  woofer:
+    driver: woofer
+    network:
+      - block: zobel
+        id: Z1
+        parts:
+          R: { R: 6.8R, bypassed: open }
+          C: { C: 4.7uF }
+      - block: bsc
+        id: B1
+        parts:
+          L: { L: 1.0mH, dcr: 0.2R, bypassed: short }
+          R: { R: 6.8R }
+      - netlist:
+          id: NL1
+          nodes: [in, out, gnd]
+          parts:
+            - { id: R1, between: [in, out], R: 2.2R }
+            - { id: R2, between: [out, gnd], R: 10R, bypassed: open }
+"#,
+    )
+    .unwrap();
+    let exp_byp = expand_state(&byp_state).unwrap();
+    // Z1 collapsed to Open -> omitted; B1 collapsed to ShortSeries; NL1 has only R1 (R2 dropped)
+    assert_eq!(exp_byp.ways["woofer"].elements.len(), 2);
+    assert!(matches!(exp_byp.ways["woofer"].elements[0], ExpandedElement::ShortSeries { .. }));
+    if let ExpandedElement::Netlist { parts, .. } = &exp_byp.ways["woofer"].elements[1] {
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].id, "R1");
+    } else {
+        panic!("expected Netlist at index 1");
+    }
+
+    // A-4 (High): deny_unknown_fields rejects typos on XoState, WaySpec, XoProject, NetlistPart
+    let typo_state: Result<XoState, _> = serde_yaml::from_str(
+        "schema: roomfir.xo_state/1\nid: S1\ntitle: t\ncreated: '2026'\nunknown_key: 123\nways: {}\n",
+    );
+    assert!(typo_state.is_err(), "A-4: unknown field on XoState must be rejected");
+    let typo_nl: Result<XoState, _> = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S1
+title: t
+created: "2026"
+ways:
+  woofer:
+    driver: woofer
+    network:
+      - netlist:
+          id: NL
+          nodes: [in, out, gnd]
+          parts:
+            - { id: R1, between: [in, out], R: 2.2R, bogus_field: 42 }
+"#,
+    );
+    assert!(typo_nl.is_err(), "A-4: unknown field on NetlistPart must be rejected");
+
+    // A-5, A-6, A-7, A-15: apply(P, diff(P, C)) == C across anonymous raw elements, added/removed
+    // ways, driver changes, and order changes (single ReplaceBlock)!
+    let mut modified = base.clone();
+    modified.ways.get_mut("woofer").unwrap().driver = "woofer_mk2".to_string();
+    modified.ways.get_mut("woofer").unwrap().network.push(NetworkItem::Series(SeriesElement {
+        series: ImpedanceExpr::Part(PartSpec {
+            r: Some(UnitField::text("0.5R")),
+            ..Default::default()
+        }),
+        id: None,
+        intent: None,
+        bypassed: None,
+    }));
+    modified.ways.insert(
+        "mid".to_string(),
+        WaySpec {
+            driver: "mid".to_string(),
+            polarity: Polarity::Normal,
+            alignment_intent: None,
+            network: Vec::new(),
+        },
+    );
+    modified.ways.remove("tweeter");
+
+    let diff = diff_states(&base, &modified);
+    let replayed = apply_ops(&base, &diff.ops).unwrap();
+    assert_eq!(replayed.ways, modified.ways, "A-5/A-6/A-7 roundtrip failed: ops={:?}", diff.ops);
+
+    // A-27: AddBlock rejects duplicate ID
+    let dup_err = apply_ops(
+        &base,
+        &[ChangeOp::AddBlock {
+            way: "woofer".to_string(),
+            after: "end".to_string(),
+            block: base.ways["woofer"].network[0].clone(),
+        }],
+    );
+    assert!(dup_err.is_err(), "A-27: duplicate block ID in AddBlock must fail");
+
+    // A-10 & A-12 & A-22: reserved block ID "start", unknown state way vs project, measured divergence warning
+    let bad_id_state: XoState = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S0020
+side: left
+title: "bad id"
+created: "2026-12-12"
+ways:
+  woofer:
+    driver: woofer
+    network:
+      - block: series_resistor
+        id: start
+        parts:
+          R: { R: 10R, measured: 15R }
+"#,
+    )
+    .unwrap();
+    let rep = validate_state(&bad_id_state, Some(&base_project()));
+    assert!(rep.errors.iter().any(|e| e.code == "invalid_block_id"));
+    assert!(
+        rep.warnings.iter().any(|w| w.code == "measured_nominal_divergence"),
+        "A-22: 50% measured/nominal divergence must warn: {:?}",
+        rep.warnings
+    );
+
+    // A-19: canonical_string preserves 6 significant figures
+    assert_eq!(canonical_string(QuantityKind::Resistance, 10.05), "10.05R");
+    assert_eq!(canonical_string(QuantityKind::Capacitance, 6.825e-6), "6.825uF");
+}

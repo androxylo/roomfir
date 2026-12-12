@@ -566,6 +566,9 @@ pub enum XoStateCommands {
         /// Do not update `active_state` to the new state.
         #[arg(long)]
         no_activate: bool,
+        /// Explicitly allow creating a no-op state with an empty ops list (F-6).
+        #[arg(long)]
+        allow_noop: bool,
         /// Emit machine-readable JSON to stdout.
         #[arg(long)]
         json: bool,
@@ -1695,6 +1698,7 @@ fn dispatch_xo_state(cmd: XoStateCommands) -> Result<ExitCode, String> {
             rationale,
             hypothesis,
             no_activate,
+            allow_noop,
             json,
         } => {
             let store = open_store(&project, xo_root.as_deref())?;
@@ -1710,6 +1714,12 @@ fn dispatch_xo_state(cmd: XoStateCommands) -> Result<ExitCode, String> {
                         .map_err(|e| format!("invalid --ops-json: {e}"))?,
                     None => Vec::new(),
                 };
+                if ops.is_empty() && !allow_noop {
+                    return Err(
+                        "xo state create requires non-empty --ops-json (pass --allow-noop if intentionally creating a no-op clone, F-6)"
+                            .to_string(),
+                    );
+                }
                 store.create_state_from_ops(
                     &parent_id,
                     ops,

@@ -107,15 +107,12 @@ pub fn expand_way(way_id: &str, way: &WaySpec) -> Result<ExpandedWay, String> {
                     Some(BypassMode::Short) => elements.push(ExpandedElement::ShortSeries { source_id }),
                     Some(BypassMode::Open) => elements.push(ExpandedElement::OpenSeries { source_id }),
                     None => {
-                        let imp = expand_impedance_expr(
+                        let resolved = resolve_impedance_expr(
                             &el.series,
                             &format!("{way_id}.{source_id}"),
                             None,
                         )?;
-                        elements.push(ExpandedElement::Series {
-                            source_id,
-                            impedance: imp,
-                        });
+                        push_series_resolved(&mut elements, source_id, resolved);
                     }
                 }
             }
@@ -131,15 +128,12 @@ pub fn expand_way(way_id: &str, way: &WaySpec) -> Result<ExpandedWay, String> {
                         ));
                     }
                     None => {
-                        let imp = expand_impedance_expr(
+                        let resolved = resolve_impedance_expr(
                             &el.shunt,
                             &format!("{way_id}.{source_id}"),
                             None,
                         )?;
-                        elements.push(ExpandedElement::Shunt {
-                            source_id,
-                            impedance: imp,
-                        });
+                        push_shunt_resolved(&mut elements, source_id, resolved)?;
                     }
                 }
             }
@@ -164,11 +158,37 @@ pub fn expand_way(way_id: &str, way: &WaySpec) -> Result<ExpandedWay, String> {
                                 &format!("{way_id}.{}.{}", nl.id, p.id),
                                 None,
                             )?;
-                            parts.push(ExpandedNetlistPart {
-                                id: p.id.clone(),
-                                between: p.between.clone(),
-                                part: ep,
-                            });
+                            // Resolve part-level bypass in netlist (A-3): open drops the branch,
+                            // short replaces it with a 1e-9 Ohm wire.
+                            match ep.bypassed {
+                                Some(BypassMode::Open) => continue,
+                                Some(BypassMode::Short) => {
+                                    parts.push(ExpandedNetlistPart {
+                                        id: p.id.clone(),
+                                        between: p.between.clone(),
+                                        part: ExpandedPart {
+                                            path: ep.path,
+                                            quantity: QuantityKind::Resistance,
+                                            nominal: 1e-9,
+                                            effective: 1e-9,
+                                            canonical_nominal: "0R".to_string(),
+                                            has_measured: false,
+                                            dcr_ohm: None,
+                                            esr_ohm: None,
+                                            part_identity: ep.part_identity,
+                                            inventory_id: ep.inventory_id,
+                                            bypassed: Some(BypassMode::Short),
+                                        },
+                                    });
+                                }
+                                None => {
+                                    parts.push(ExpandedNetlistPart {
+                                        id: p.id.clone(),
+                                        between: p.between.clone(),
+                                        part: ep,
+                                    });
+                                }
+                            }
                         }
                         elements.push(ExpandedElement::Netlist {
                             id: nl.id.clone(),
@@ -220,11 +240,11 @@ fn expand_block(
         }
     }
 
-    let get_part = |name: &str, expected: QuantityKind| -> Result<ExpandedImpedance, String> {
+    let get_part = |name: &str, expected: QuantityKind| -> Result<ResolvedImp, String> {
         let expr = block.parts.get(name).ok_or_else(|| {
             format!("block '{way_id}.{}' missing required part '{name}'", block.id)
         })?;
-        expand_impedance_expr(expr, &format!("{way_id}.{}.{name}", block.id), Some(expected))
+        resolve_impedance_expr(expr, &format!("{way_id}.{}.{name}", block.id), Some(expected))
     };
 
     match block.block {
@@ -260,6 +280,14 @@ fn expand_block(
                         }
                     }
                 }
+                for pair in v.windows(2) {
+                    if pair[0] == pair[1] {
+                        return Err(format!(
+                            "block '{way_id}.{}' topology '{topo}' must alternate 'L' and 'C' elements (A-2)",
+                            block.id
+                        ));
+                    }
+                }
                 v
             } else {
                 (0..order)
@@ -272,7 +300,7 @@ fn expand_block(
 
             let mut l_cnt = 0usize;
             let mut c_cnt = 0usize;
-            for (pos, ch) in tokens.into_iter().enumerate() {
+            for ch in tokens {
                 let (name, kind) = if ch == 'L' {
                     l_cnt += 1;
                     (format!("L{l_cnt}"), QuantityKind::Inductance)
@@ -281,26 +309,31 @@ fn expand_block(
                     (format!("C{c_cnt}"), QuantityKind::Capacitance)
                 };
                 let imp = get_part(&name, kind)?;
-                if pos % 2 == 0 {
-                    push_series_with_part_bypass(out, source_id.clone(), imp);
+                // Map series vs shunt strictly by element type + filter kind (A-2):
+                // Lowpass: L is series, C is shunt (supports T "L C L" AND Pi "C L C").
+                // Highpass: C is series, L is shunt (supports T "C L C" AND Pi "L C L").
+                let is_series = (block.block == BlockKind::Lowpass && ch == 'L')
+                    || (block.block == BlockKind::Highpass && ch == 'C');
+                if is_series {
+                    push_series_resolved(out, source_id.clone(), imp);
                 } else {
-                    push_shunt_with_part_bypass(out, source_id.clone(), imp)?;
+                    push_shunt_resolved(out, source_id.clone(), imp)?;
                 }
             }
         }
         BlockKind::SeriesResistor => {
             let imp = get_part("R", QuantityKind::Resistance)?;
-            push_series_with_part_bypass(out, source_id, imp);
+            push_series_resolved(out, source_id, imp);
         }
         BlockKind::ShuntResistor => {
             let imp = get_part("R", QuantityKind::Resistance)?;
-            push_shunt_with_part_bypass(out, source_id, imp)?;
+            push_shunt_resolved(out, source_id, imp)?;
         }
         BlockKind::Lpad => {
             let ser = get_part("series", QuantityKind::Resistance)?;
             let sh = get_part("shunt", QuantityKind::Resistance)?;
-            push_series_with_part_bypass(out, source_id.clone(), ser);
-            push_shunt_with_part_bypass(out, source_id, sh)?;
+            push_series_resolved(out, source_id.clone(), ser);
+            push_shunt_resolved(out, source_id, sh)?;
         }
         BlockKind::Notch => {
             let r = get_part("R", QuantityKind::Resistance)?;
@@ -308,20 +341,12 @@ fn expand_block(
             let c = get_part("C", QuantityKind::Capacitance)?;
             match block.kind.as_deref() {
                 Some("series_shunt") => {
-                    out.push(ExpandedElement::Shunt {
-                        source_id,
-                        impedance: ExpandedImpedance::Series {
-                            items: vec![r, l, c],
-                        },
-                    });
+                    let combined = combine_series_resolved(vec![r, l, c]);
+                    push_shunt_resolved(out, source_id, combined)?;
                 }
                 Some("parallel_series") => {
-                    out.push(ExpandedElement::Series {
-                        source_id,
-                        impedance: ExpandedImpedance::Parallel {
-                            items: vec![r, l, c],
-                        },
-                    });
+                    let combined = combine_parallel_resolved(vec![r, l, c]);
+                    push_series_resolved(out, source_id, combined);
                 }
                 other => {
                     return Err(format!(
@@ -334,20 +359,16 @@ fn expand_block(
         BlockKind::Zobel => {
             let r = get_part("R", QuantityKind::Resistance)?;
             let c = get_part("C", QuantityKind::Capacitance)?;
-            let primary = ExpandedImpedance::Series { items: vec![r, c] };
-            let impedance = if block.parts.contains_key("R2") || block.parts.contains_key("L2") {
+            let primary = combine_series_resolved(vec![r, c]);
+            let combined = if block.parts.contains_key("R2") || block.parts.contains_key("L2") {
                 let r2 = get_part("R2", QuantityKind::Resistance)?;
                 let l2 = get_part("L2", QuantityKind::Inductance)?;
-                ExpandedImpedance::Parallel {
-                    items: vec![primary, ExpandedImpedance::Series { items: vec![r2, l2] }],
-                }
+                let sec = combine_series_resolved(vec![r2, l2]);
+                combine_parallel_resolved(vec![primary, sec])
             } else {
                 primary
             };
-            out.push(ExpandedElement::Shunt {
-                source_id,
-                impedance,
-            });
+            push_shunt_resolved(out, source_id, combined)?;
         }
         BlockKind::ImpedanceComp => {
             let r = get_part("R", QuantityKind::Resistance)?;
@@ -365,18 +386,14 @@ fn expand_block(
                     ));
                 }
             };
-            out.push(ExpandedElement::Shunt {
-                source_id,
-                impedance: ExpandedImpedance::Series { items },
-            });
+            let combined = combine_series_resolved(items);
+            push_shunt_resolved(out, source_id, combined)?;
         }
         BlockKind::Bsc => {
             let l = get_part("L", QuantityKind::Inductance)?;
             let r = get_part("R", QuantityKind::Resistance)?;
-            out.push(ExpandedElement::Series {
-                source_id,
-                impedance: ExpandedImpedance::Parallel { items: vec![l, r] },
-            });
+            let combined = combine_parallel_resolved(vec![l, r]);
+            push_series_resolved(out, source_id, combined);
         }
         BlockKind::Contour => {
             let r = get_part("R", QuantityKind::Resistance)?;
@@ -390,18 +407,11 @@ fn expand_block(
                     ));
                 }
             };
-            out.push(ExpandedElement::Series {
-                source_id,
-                impedance: ExpandedImpedance::Parallel {
-                    items: vec![r, second],
-                },
-            });
+            let combined = combine_parallel_resolved(vec![r, second]);
+            push_series_resolved(out, source_id, combined);
         }
         BlockKind::BypassCap => {
             let cap = get_part("C", QuantityKind::Capacitance)?;
-            // Fold into the immediately preceding Series element (search backwards for the
-            // nearest preceding Series element if a shunt was emitted last in a multi-order filter,
-            // or directly on the last element if it is Series).
             let Some(prev_series) = out
                 .iter_mut()
                 .rev()
@@ -412,14 +422,29 @@ fn expand_block(
                     block.id
                 ));
             };
-            if let ExpandedElement::Series { impedance, .. } = prev_series {
-                match impedance {
-                    ExpandedImpedance::Parallel { items } => items.push(cap),
-                    other => {
-                        let existing = (*other).clone();
-                        *other = ExpandedImpedance::Parallel {
-                            items: vec![existing, cap],
-                        };
+            match cap {
+                ResolvedImp::Open => {
+                    // Open-bypassed bypass cap has no electrical effect (A-9).
+                }
+                ResolvedImp::Short => {
+                    // Shorting a bypass cap shorts the series element it parallels (A-9).
+                    let sid = match prev_series {
+                        ExpandedElement::Series { source_id, .. } => source_id.clone(),
+                        _ => source_id,
+                    };
+                    *prev_series = ExpandedElement::ShortSeries { source_id: sid };
+                }
+                ResolvedImp::Finite(cap_imp) => {
+                    if let ExpandedElement::Series { impedance, .. } = prev_series {
+                        match impedance {
+                            ExpandedImpedance::Parallel { items } => items.push(cap_imp),
+                            other => {
+                                let existing = (*other).clone();
+                                *other = ExpandedImpedance::Parallel {
+                                    items: vec![existing, cap_imp],
+                                };
+                            }
+                        }
                     }
                 }
             }
@@ -446,86 +471,116 @@ fn is_shunt_only_block(block: &BlockSpec) -> bool {
     ) || (block.block == BlockKind::Notch && block.kind.as_deref() == Some("series_shunt"))
 }
 
-fn push_series_with_part_bypass(
+enum ResolvedImp {
+    Finite(ExpandedImpedance),
+    Short,
+    Open,
+}
+
+fn push_series_resolved(
     out: &mut Vec<ExpandedElement>,
     source_id: String,
-    imp: ExpandedImpedance,
+    resolved: ResolvedImp,
 ) {
-    if let ExpandedImpedance::Leaf(ref leaf) = imp {
-        match leaf.bypassed {
-            Some(BypassMode::Short) => {
-                out.push(ExpandedElement::ShortSeries { source_id });
-                return;
-            }
-            Some(BypassMode::Open) => {
-                out.push(ExpandedElement::OpenSeries { source_id });
-                return;
-            }
-            None => {}
-        }
+    match resolved {
+        ResolvedImp::Short => out.push(ExpandedElement::ShortSeries { source_id }),
+        ResolvedImp::Open => out.push(ExpandedElement::OpenSeries { source_id }),
+        ResolvedImp::Finite(impedance) => out.push(ExpandedElement::Series {
+            source_id,
+            impedance,
+        }),
     }
-    out.push(ExpandedElement::Series {
-        source_id,
-        impedance: imp,
-    });
 }
 
-fn push_shunt_with_part_bypass(
+fn push_shunt_resolved(
     out: &mut Vec<ExpandedElement>,
     source_id: String,
-    imp: ExpandedImpedance,
+    resolved: ResolvedImp,
 ) -> Result<(), String> {
-    if let ExpandedImpedance::Leaf(ref leaf) = imp {
-        match leaf.bypassed {
-            Some(BypassMode::Open) => return Ok(()),
-            Some(BypassMode::Short) => {
-                return Err(format!(
-                    "shunt part '{}' cannot be bypassed with mode 'short'",
-                    leaf.path
-                ));
-            }
-            None => {}
+    match resolved {
+        ResolvedImp::Open => Ok(()),
+        ResolvedImp::Short => Err(format!(
+            "shunt element '{source_id}' cannot be shorted directly to ground (part-level or composite short bypass)"
+        )),
+        ResolvedImp::Finite(impedance) => {
+            out.push(ExpandedElement::Shunt {
+                source_id,
+                impedance,
+            });
+            Ok(())
         }
     }
-    out.push(ExpandedElement::Shunt {
-        source_id,
-        impedance: imp,
-    });
-    Ok(())
 }
 
-fn expand_impedance_expr(
+fn combine_series_resolved(children: Vec<ResolvedImp>) -> ResolvedImp {
+    let mut finite = Vec::with_capacity(children.len());
+    for c in children {
+        match c {
+            ResolvedImp::Open => return ResolvedImp::Open,
+            ResolvedImp::Short => {}
+            ResolvedImp::Finite(imp) => finite.push(imp),
+        }
+    }
+    match finite.len() {
+        0 => ResolvedImp::Short,
+        1 => ResolvedImp::Finite(finite.into_iter().next().unwrap()),
+        _ => ResolvedImp::Finite(ExpandedImpedance::Series { items: finite }),
+    }
+}
+
+fn combine_parallel_resolved(children: Vec<ResolvedImp>) -> ResolvedImp {
+    let mut finite = Vec::with_capacity(children.len());
+    for c in children {
+        match c {
+            ResolvedImp::Short => return ResolvedImp::Short,
+            ResolvedImp::Open => {}
+            ResolvedImp::Finite(imp) => finite.push(imp),
+        }
+    }
+    match finite.len() {
+        0 => ResolvedImp::Open,
+        1 => ResolvedImp::Finite(finite.into_iter().next().unwrap()),
+        _ => ResolvedImp::Finite(ExpandedImpedance::Parallel { items: finite }),
+    }
+}
+
+/// Recursively expand and collapse part-level `bypassed` flags across leaf, series, and parallel
+/// composite expressions (A-3).
+fn resolve_impedance_expr(
     expr: &ImpedanceExpr,
     path: &str,
     expected_kind: Option<QuantityKind>,
-) -> Result<ExpandedImpedance, String> {
+) -> Result<ResolvedImp, String> {
     match expr {
-        ImpedanceExpr::Part(spec) => Ok(ExpandedImpedance::Leaf(expand_part(
-            spec,
-            path,
-            expected_kind,
-        )?)),
+        ImpedanceExpr::Part(spec) => {
+            let ep = expand_part(spec, path, expected_kind)?;
+            match ep.bypassed {
+                Some(BypassMode::Short) => Ok(ResolvedImp::Short),
+                Some(BypassMode::Open) => Ok(ResolvedImp::Open),
+                None => Ok(ResolvedImp::Finite(ExpandedImpedance::Leaf(ep))),
+            }
+        }
         ImpedanceExpr::Series(s) => {
-            let mut items = Vec::with_capacity(s.series.len());
+            let mut children = Vec::with_capacity(s.series.len());
             for (i, child) in s.series.iter().enumerate() {
-                items.push(expand_impedance_expr(
+                children.push(resolve_impedance_expr(
                     child,
                     &format!("{path}.series[{i}]"),
                     None,
                 )?);
             }
-            Ok(ExpandedImpedance::Series { items })
+            Ok(combine_series_resolved(children))
         }
         ImpedanceExpr::Parallel(p) => {
-            let mut items = Vec::with_capacity(p.parallel.len());
+            let mut children = Vec::with_capacity(p.parallel.len());
             for (i, child) in p.parallel.iter().enumerate() {
-                items.push(expand_impedance_expr(
+                children.push(resolve_impedance_expr(
                     child,
                     &format!("{path}.parallel[{i}]"),
                     None,
                 )?);
             }
-            Ok(ExpandedImpedance::Parallel { items })
+            Ok(combine_parallel_resolved(children))
         }
     }
 }

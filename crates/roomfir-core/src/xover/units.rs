@@ -423,49 +423,55 @@ fn parse_unit_suffix(unit: &str) -> Option<(QuantityKind, f64)> {
     }
 }
 
-/// Format a base SI value in canonical §4.1 representation.
+/// Format a base SI value in canonical §4.1 representation (up to 6 significant digits, A-19).
 pub fn canonical_string(kind: QuantityKind, value: f64) -> String {
     match kind {
         QuantityKind::Resistance => {
             if value >= 1e6 {
-                format!("{}MR", trim_float(value / 1e6, 4))
+                format!("{}MR", format_sig(value / 1e6, 6))
             } else if value >= 1e3 {
-                format!("{}kR", trim_float(value / 1e3, 4))
+                format!("{}kR", format_sig(value / 1e3, 6))
             } else {
-                format!("{}R", trim_float(value, 4))
+                format!("{}R", format_sig(value, 6))
             }
         }
         QuantityKind::Inductance => {
             if value >= 1.0 {
-                format!("{}H", trim_float(value, 4))
+                format!("{}H", format_sig(value, 6))
             } else if value >= 1e-4 {
-                format!("{}mH", trim_float(value * 1e3, 4))
+                format!("{}mH", format_sig(value * 1e3, 6))
             } else if value >= 1e-7 {
-                format!("{}uH", trim_float(value * 1e6, 4))
+                format!("{}uH", format_sig(value * 1e6, 6))
             } else {
-                format!("{}nH", trim_float(value * 1e9, 4))
+                format!("{}nH", format_sig(value * 1e9, 6))
             }
         }
         QuantityKind::Capacitance => {
             if value >= 1.0 {
-                format!("{}F", trim_float(value, 4))
+                format!("{}F", format_sig(value, 6))
             } else if value >= 1e-6 {
-                format!("{}uF", trim_float(value * 1e6, 4))
+                format!("{}uF", format_sig(value * 1e6, 6))
             } else if value >= 1e-9 {
-                format!("{}nF", trim_float(value * 1e9, 4))
+                format!("{}nF", format_sig(value * 1e9, 6))
             } else {
-                format!("{}pF", trim_float(value * 1e12, 4))
+                format!("{}pF", format_sig(value * 1e12, 6))
             }
         }
-        QuantityKind::Frequency => format!("{}Hz", trim_float(value, 2)),
-        QuantityKind::Power => format!("{}W", trim_float(value, 3)),
-        QuantityKind::Voltage => format!("{}V", trim_float(value, 3)),
-        QuantityKind::Tolerance => format!("{}%", trim_float(value, 3)),
+        QuantityKind::Frequency => format!("{}Hz", format_sig(value, 6)),
+        QuantityKind::Power => format!("{}W", format_sig(value, 6)),
+        QuantityKind::Voltage => format!("{}V", format_sig(value, 6)),
+        QuantityKind::Tolerance => format!("{}%", format_sig(value, 6)),
     }
 }
 
-fn trim_float(v: f64, max_decimals: usize) -> String {
-    let s = format!("{v:.max_decimals$}");
+fn format_sig(v: f64, sig_figs: usize) -> String {
+    if !v.is_finite() || v == 0.0 {
+        return "0".to_string();
+    }
+    let abs = v.abs();
+    let exp = abs.log10().floor() as i32;
+    let decimals = (sig_figs as i32 - 1 - exp).clamp(0, 6) as usize;
+    let s = format!("{v:.decimals$}");
     if s.contains('.') {
         s.trim_end_matches('0').trim_end_matches('.').to_string()
     } else {

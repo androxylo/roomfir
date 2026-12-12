@@ -7,13 +7,15 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
+use realfft::num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 
-use crate::xover::blocks::{ExpandedElement, ExpandedImpedance, ExpandedWay, expand_state};
+use crate::xover::blocks::{ExpandedElement, ExpandedImpedance, ExpandedWay, expand_state, expand_way};
 use crate::xover::schema::{
     BlockKind, BlockSpec, ImpedanceExpr, JumperMode, NetworkItem, Polarity, ResistorRole, WaySpec,
     XoProject, XoState,
 };
+use crate::xover::simulate::eval_expanded_way_at_freq;
 use crate::xover::units::{QuantityKind, canonical_string};
 
 /// Full natural-language + ASCII description of a crossover state.
@@ -95,15 +97,28 @@ fn describe_way(way_id: &str, way: &WaySpec, re_ohm: f64) -> String {
             }
             NetworkItem::Series(s) => {
                 let label = s.id.as_deref().unwrap_or("series");
-                stage_strs.push(format!("{label} series [{}]", fmt_expr(&s.series)));
+                let byp = s
+                    .bypassed
+                    .map(|m| format!(" (bypassed {m:?})"))
+                    .unwrap_or_default();
+                stage_strs.push(format!("{label} series [{}]{byp}", fmt_expr(&s.series)));
             }
             NetworkItem::Shunt(s) => {
                 let label = s.id.as_deref().unwrap_or("shunt");
-                stage_strs.push(format!("{label} shunt [{}]", fmt_expr(&s.shunt)));
+                let byp = s
+                    .bypassed
+                    .map(|m| format!(" (bypassed {m:?})"))
+                    .unwrap_or_default();
+                stage_strs.push(format!("{label} shunt [{}]{byp}", fmt_expr(&s.shunt)));
             }
             NetworkItem::Netlist(n) => {
+                let byp = n
+                    .netlist
+                    .bypassed
+                    .map(|m| format!(", bypassed {m:?}"))
+                    .unwrap_or_default();
                 stage_strs.push(format!(
-                    "netlist {} ({} parts, {} nodes)",
+                    "netlist {} ({} parts, {} nodes{byp})",
                     n.netlist.id,
                     n.netlist.parts.len(),
                     n.netlist.nodes.len()
@@ -293,7 +308,7 @@ fn describe_filter_parts(b: &BlockSpec) -> String {
     let mut l_cnt = 0;
     let mut c_cnt = 0;
     let mut segs = Vec::new();
-    for (pos, ch) in tokens.into_iter().enumerate() {
+    for ch in tokens {
         let name = if ch == 'L' {
             l_cnt += 1;
             format!("L{l_cnt}")
@@ -301,55 +316,65 @@ fn describe_filter_parts(b: &BlockSpec) -> String {
             c_cnt += 1;
             format!("C{c_cnt}")
         };
-        let role = if pos % 2 == 0 { "series" } else { "shunt" };
+        let is_series = (b.block == BlockKind::Lowpass && ch == 'L')
+            || (b.block == BlockKind::Highpass && ch == 'C');
+        let role = if is_series { "series" } else { "shunt" };
         segs.push(format!("{} {role}", fmt_part_lookup(b, &name)));
     }
     segs.join(" -> ")
 }
 
+/// Compute the true electrical -3 dB corner frequency of a lowpass/highpass block into `re_ohm`
+/// by evaluating its actual expanded ABCD ladder transfer function (A-16).
 fn approx_filter_corner_hz(b: &BlockSpec, re_ohm: f64) -> Option<f64> {
-    let order = b.order?;
-    match (b.block, order) {
-        (BlockKind::Lowpass, 1) => {
-            let l = effective_part_value(b, "L1", QuantityKind::Inductance)?;
-            Some(re_ohm / (2.0 * PI * l))
-        }
-        (BlockKind::Highpass, 1) => {
-            let c = effective_part_value(b, "C1", QuantityKind::Capacitance)?;
-            Some(1.0 / (2.0 * PI * re_ohm * c))
-        }
-        (BlockKind::Lowpass | BlockKind::Highpass, 2) => {
-            let l = effective_part_value(b, "L1", QuantityKind::Inductance)?;
-            let c = effective_part_value(b, "C1", QuantityKind::Capacitance)?;
-            Some(1.0 / (2.0 * PI * (l * c).sqrt()))
-        }
-        (BlockKind::Lowpass, 3) => {
-            let l1 = effective_part_value(b, "L1", QuantityKind::Inductance)?;
-            let c1 = effective_part_value(b, "C1", QuantityKind::Capacitance)?;
-            let l2 = effective_part_value(b, "L2", QuantityKind::Inductance)?;
-            let f1 = 1.0 / (2.0 * PI * (l1 * c1).sqrt());
-            let f2 = 1.0 / (2.0 * PI * (l2 * c1).sqrt());
-            Some((f1 * f2).sqrt())
-        }
-        (BlockKind::Highpass, 3) => {
-            let c1 = effective_part_value(b, "C1", QuantityKind::Capacitance)?;
-            let l1 = effective_part_value(b, "L1", QuantityKind::Inductance)?;
-            let c2 = effective_part_value(b, "C2", QuantityKind::Capacitance)?;
-            let f1 = 1.0 / (2.0 * PI * (l1 * c1).sqrt());
-            let f2 = 1.0 / (2.0 * PI * (l1 * c2).sqrt());
-            Some((f1 * f2).sqrt())
-        }
-        (BlockKind::Lowpass | BlockKind::Highpass, 4) => {
-            let l1 = effective_part_value(b, "L1", QuantityKind::Inductance)?;
-            let c1 = effective_part_value(b, "C1", QuantityKind::Capacitance)?;
-            let l2 = effective_part_value(b, "L2", QuantityKind::Inductance)?;
-            let c2 = effective_part_value(b, "C2", QuantityKind::Capacitance)?;
-            let f1 = 1.0 / (2.0 * PI * (l1 * c1).sqrt());
-            let f2 = 1.0 / (2.0 * PI * (l2 * c2).sqrt());
-            Some((f1 * f2).sqrt())
-        }
-        _ => None,
+    if !matches!(b.block, BlockKind::Lowpass | BlockKind::Highpass) || re_ohm <= 0.0 {
+        return None;
     }
+    let tmp_way = WaySpec {
+        driver: "load".to_string(),
+        polarity: Polarity::Normal,
+        alignment_intent: None,
+        network: vec![NetworkItem::Block(b.clone())],
+    };
+    let expanded = expand_way("tmp", &tmp_way).ok()?;
+    let z_load = Complex64::new(re_ohm, 0.0);
+
+    // Log sweep from 10 Hz to 100 kHz (400 points) to find passband ref and -3.01 dB crossing.
+    let n = 400usize;
+    let f_min = 10.0_f64;
+    let f_max = 100_000.0_f64;
+    let mut freqs = Vec::with_capacity(n);
+    let mut db = Vec::with_capacity(n);
+    for i in 0..n {
+        let frac = (i as f64) / ((n - 1) as f64);
+        let f = f_min * (f_max / f_min).powf(frac);
+        let (t, _) = eval_expanded_way_at_freq(&expanded, f, z_load).ok()?;
+        freqs.push(f);
+        db.push(20.0 * t.norm().max(1e-12).log10());
+    }
+
+    let ref_db = if b.block == BlockKind::Lowpass {
+        db[0]
+    } else {
+        db[n - 1]
+    };
+    let target = ref_db - 3.0103;
+    if b.block == BlockKind::Lowpass {
+        for i in 1..n {
+            if db[i] <= target && db[i - 1] > target {
+                let t = (target - db[i - 1]) / (db[i] - db[i - 1]).min(-1e-12);
+                return Some(freqs[i - 1] * (freqs[i] / freqs[i - 1]).powf(t.clamp(0.0, 1.0)));
+            }
+        }
+    } else {
+        for i in (1..n).rev() {
+            if db[i - 1] <= target && db[i] > target {
+                let t = (target - db[i]) / (db[i - 1] - db[i]).min(-1e-12);
+                return Some(freqs[i] * (freqs[i - 1] / freqs[i]).powf(t.clamp(0.0, 1.0)));
+            }
+        }
+    }
+    None
 }
 
 fn effective_part_value(b: &BlockSpec, name: &str, kind: QuantityKind) -> Option<f64> {
@@ -396,6 +421,9 @@ fn fmt_expr(expr: &ImpedanceExpr) -> String {
             }
             if let Some(esr) = &p.esr {
                 extras.push(format!("{} ESR", esr.as_str()));
+            }
+            if let Some(byp) = p.bypassed {
+                extras.push(format!("bypassed {byp:?}"));
             }
             if extras.is_empty() {
                 primary.to_string()

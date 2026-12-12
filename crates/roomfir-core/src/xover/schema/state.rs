@@ -100,6 +100,7 @@ impl Default for StateStatus {
 
 /// Top-level `states/Sxxxx.yaml` snapshot (`roomfir.xo_state/1`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct XoState {
     pub schema: String,
     #[serde(default)]
@@ -138,6 +139,7 @@ fn is_default_status(s: &StateStatus) -> bool {
 
 /// Change metadata describing how this state was derived from `parent` (§4.5, §5.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StateChange {
     pub summary: String,
     #[serde(default)]
@@ -161,6 +163,7 @@ pub enum ExpectedDirection {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExpectedOutcome {
     pub measurement_kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,7 +186,7 @@ pub enum BypassMode {
 
 /// Structured state-mutation operations (§5.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ChangeOp {
     SetValue {
         target: String,
@@ -209,6 +212,11 @@ pub enum ChangeOp {
         way: String,
         block_id: String,
     },
+    ReplaceBlock {
+        way: String,
+        block_id: String,
+        block: NetworkItem,
+    },
     Bypass {
         target: String,
         mode: BypassMode,
@@ -230,6 +238,17 @@ pub enum ChangeOp {
         target: String,
         alignment_intent: Option<String>,
     },
+    AddWay {
+        way: String,
+        spec: WaySpec,
+    },
+    RemoveWay {
+        way: String,
+    },
+    SetDriver {
+        way: String,
+        driver: String,
+    },
 }
 
 fn default_after_end() -> String {
@@ -238,6 +257,7 @@ fn default_after_end() -> String {
 
 /// One frequency way (e.g. `woofer`, `mid`, `tweeter`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WaySpec {
     pub driver: String,
     #[serde(default)]
@@ -365,12 +385,31 @@ pub struct NetlistSpec {
     pub bypassed: Option<BypassMode>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NetlistPart {
     pub id: String,
     pub between: [String; 2],
     #[serde(flatten)]
     pub spec: PartSpec,
+}
+
+impl<'de> serde::Deserialize<'de> for NetlistPart {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut map: serde_yaml::Mapping = serde::Deserialize::deserialize(deserializer)?;
+        let id_val = map
+            .remove(serde_yaml::Value::String("id".to_string()))
+            .ok_or_else(|| serde::de::Error::missing_field("id"))?;
+        let id: String = serde_yaml::from_value(id_val).map_err(serde::de::Error::custom)?;
+        let between_val = map
+            .remove(serde_yaml::Value::String("between".to_string()))
+            .ok_or_else(|| serde::de::Error::missing_field("between"))?;
+        let between: [String; 2] =
+            serde_yaml::from_value(between_val).map_err(serde::de::Error::custom)?;
+        // Remaining fields MUST satisfy PartSpec (which has #[serde(deny_unknown_fields)], A-4).
+        let spec: PartSpec = serde_yaml::from_value(serde_yaml::Value::Mapping(map))
+            .map_err(serde::de::Error::custom)?;
+        Ok(Self { id, between, spec })
+    }
 }
 
 /// Composite two-terminal impedance expression (§4.2).

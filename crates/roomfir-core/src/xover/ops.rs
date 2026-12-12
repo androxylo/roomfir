@@ -46,6 +46,14 @@ pub fn apply_op(state: &mut XoState, op: &ChangeOp) -> Result<(), String> {
                 .ways
                 .get_mut(way)
                 .ok_or_else(|| format!("unknown way '{way}'"))?;
+            // Reject duplicate block/netlist/element ID in the same way (A-27).
+            if let Some(new_id) = network_item_id(block)
+                && find_network_item_index(&w.network, &new_id).is_some()
+            {
+                return Err(format!(
+                    "duplicate block id '{new_id}' already exists in way '{way}'"
+                ));
+            }
             let pos = resolve_insert_index(&w.network, after)?;
             w.network.insert(pos, block.clone());
             Ok(())
@@ -58,6 +66,28 @@ pub fn apply_op(state: &mut XoState, op: &ChangeOp) -> Result<(), String> {
             let idx = find_network_item_index(&w.network, block_id)
                 .ok_or_else(|| format!("block '{block_id}' not found in way '{way}'"))?;
             w.network.remove(idx);
+            Ok(())
+        }
+        ChangeOp::ReplaceBlock {
+            way,
+            block_id,
+            block,
+        } => {
+            let w = state
+                .ways
+                .get_mut(way)
+                .ok_or_else(|| format!("unknown way '{way}'"))?;
+            let idx = find_network_item_index(&w.network, block_id)
+                .ok_or_else(|| format!("block '{block_id}' not found in way '{way}'"))?;
+            if let Some(new_id) = network_item_id(block)
+                && new_id != *block_id
+                && find_network_item_index(&w.network, &new_id).is_some()
+            {
+                return Err(format!(
+                    "replacement block id '{new_id}' already exists in way '{way}'"
+                ));
+            }
+            w.network[idx] = block.clone();
             Ok(())
         }
         ChangeOp::Bypass { target, mode } => apply_bypass(state, target, Some(*mode)),
@@ -115,6 +145,27 @@ pub fn apply_op(state: &mut XoState, op: &ChangeOp) -> Result<(), String> {
                 )),
             }
         }
+        ChangeOp::AddWay { way, spec } => {
+            if state.ways.contains_key(way) {
+                return Err(format!("way '{way}' already exists in state"));
+            }
+            state.ways.insert(way.clone(), spec.clone());
+            Ok(())
+        }
+        ChangeOp::RemoveWay { way } => {
+            if state.ways.remove(way).is_none() {
+                return Err(format!("unknown way '{way}'"));
+            }
+            Ok(())
+        }
+        ChangeOp::SetDriver { way, driver } => {
+            let w = state
+                .ways
+                .get_mut(way)
+                .ok_or_else(|| format!("unknown way '{way}'"))?;
+            w.driver = driver.clone();
+            Ok(())
+        }
     }
 }
 
@@ -138,24 +189,62 @@ pub fn check_ops_consistency(
 }
 
 /// Compute a minimal, deterministic structural diff from `parent` to `child` such that
-/// `apply_ops(parent, &diff.ops)` reproduces `child`'s circuit (polarity, intent, blocks, parts).
+/// `apply_ops(parent, &diff.ops)` reproduces `child`'s circuit (ways, drivers, polarity, intent,
+/// blocks, raw elements, parts) (A-5, A-6, A-7, A-15).
 pub fn diff_states(parent: &XoState, child: &XoState) -> StateDiff {
     let mut ops = Vec::new();
     let mut summary_parts = Vec::new();
 
+    // 1. Removed ways (A-6)
+    for way_id in parent.ways.keys() {
+        if !child.ways.contains_key(way_id) {
+            ops.push(ChangeOp::RemoveWay {
+                way: way_id.clone(),
+            });
+            summary_parts.push(format!("removed way {way_id}"));
+        }
+    }
+
+    // 2. Added or modified ways (A-6, A-7)
     for (way_id, child_way) in &child.ways {
         let Some(parent_way) = parent.ways.get(way_id) else {
-            // Whole new way: not expressible as a single block op; emit add_block for its items
-            for item in &child_way.network {
-                ops.push(ChangeOp::AddBlock {
-                    way: way_id.clone(),
-                    after: "end".to_string(),
-                    block: item.clone(),
-                });
-            }
+            ops.push(ChangeOp::AddWay {
+                way: way_id.clone(),
+                spec: child_way.clone(),
+            });
             summary_parts.push(format!("added way {way_id}"));
             continue;
         };
+
+        // If either way contains anonymous raw elements and networks differ, replace the way
+        // cleanly via RemoveWay + AddWay so stale anonymous items never leak (A-5).
+        let has_anon = parent_way
+            .network
+            .iter()
+            .chain(child_way.network.iter())
+            .any(|item| network_item_id(item).is_none());
+        if has_anon && parent_way.network != child_way.network {
+            ops.push(ChangeOp::RemoveWay {
+                way: way_id.clone(),
+            });
+            ops.push(ChangeOp::AddWay {
+                way: way_id.clone(),
+                spec: child_way.clone(),
+            });
+            summary_parts.push(format!("replaced way {way_id} network (raw elements)"));
+            continue;
+        }
+
+        if parent_way.driver != child_way.driver {
+            ops.push(ChangeOp::SetDriver {
+                way: way_id.clone(),
+                driver: child_way.driver.clone(),
+            });
+            summary_parts.push(format!(
+                "{way_id} driver {} -> {}",
+                parent_way.driver, child_way.driver
+            ));
+        }
 
         if parent_way.polarity != child_way.polarity {
             ops.push(ChangeOp::SetPolarity {
@@ -337,20 +426,16 @@ fn diff_same_id_item(
                 pb.alignment_intent = cb.alignment_intent.clone();
             }
 
-            // If part key sets changed (e.g. order changed), replace whole block cleanly
+            // If part key sets changed (e.g. order changed), replace whole block in ONE op (A-15)
             let p_keys: Vec<&String> = pb.parts.keys().collect();
             let c_keys: Vec<&String> = cb.parts.keys().collect();
             if p_keys != c_keys {
-                ops.push(ChangeOp::RemoveBlock {
+                ops.push(ChangeOp::ReplaceBlock {
                     way: way_id.to_string(),
                     block_id: id.to_string(),
-                });
-                ops.push(ChangeOp::AddBlock {
-                    way: way_id.to_string(),
-                    after: after.to_string(),
                     block: NetworkItem::Block(cb.clone()),
                 });
-                summary.push(format!("rebuilt {block_target} parts"));
+                summary.push(format!("replaced {block_target}"));
                 *pb = cb.clone();
                 return;
             }
@@ -368,14 +453,10 @@ fn diff_same_id_item(
                         *pp = cp.clone();
                     }
                     _ => {
-                        // Composite structure changed: rebuild block
-                        ops.push(ChangeOp::RemoveBlock {
+                        // Composite structure changed: single ReplaceBlock op (A-15)
+                        ops.push(ChangeOp::ReplaceBlock {
                             way: way_id.to_string(),
                             block_id: id.to_string(),
-                        });
-                        ops.push(ChangeOp::AddBlock {
-                            way: way_id.to_string(),
-                            after: after.to_string(),
                             block: NetworkItem::Block(cb.clone()),
                         });
                         summary.push(format!("updated composite in {block_target}"));
@@ -386,14 +467,11 @@ fn diff_same_id_item(
             }
         }
         (item_slot, new_item) => {
-            // Different block kind or netlist/raw item changed: remove + add at same slot
-            ops.push(ChangeOp::RemoveBlock {
+            // Different block kind or netlist/raw item changed: single ReplaceBlock op (A-15)
+            let _ = after;
+            ops.push(ChangeOp::ReplaceBlock {
                 way: way_id.to_string(),
                 block_id: id.to_string(),
-            });
-            ops.push(ChangeOp::AddBlock {
-                way: way_id.to_string(),
-                after: after.to_string(),
                 block: new_item.clone(),
             });
             summary.push(format!("replaced {way_id}.{id}"));
@@ -442,17 +520,21 @@ fn diff_part_spec(
     ops: &mut Vec<ChangeOp>,
     summary: &mut Vec<String>,
 ) {
-    // Check if ONLY the primary value (R/L/C) or bypass or dcr/esr/measured changed vs physical part swap
-    let mut pp_without_primary = pp.clone();
+    // Check if primary value changed AND SetValue reproduces `cp` exactly (remembering that
+    // primary SetValue clears stale `measured`, `inventory_id`, and `part`, A-1).
+    let mut pp_after_clear = pp.clone();
     let mut cp_without_primary = cp.clone();
-    pp_without_primary.r = None;
-    pp_without_primary.l = None;
-    pp_without_primary.c = None;
+    pp_after_clear.r = None;
+    pp_after_clear.l = None;
+    pp_after_clear.c = None;
+    pp_after_clear.measured = None;
+    pp_after_clear.inventory_id = None;
+    pp_after_clear.part = None;
     cp_without_primary.r = None;
     cp_without_primary.l = None;
     cp_without_primary.c = None;
 
-    if pp_without_primary == cp_without_primary {
+    if pp_after_clear == cp_without_primary {
         let p_val = pp.r.as_ref().or(pp.l.as_ref()).or(pp.c.as_ref());
         let c_val = cp.r.as_ref().or(cp.l.as_ref()).or(cp.c.as_ref());
         let same_kind = pp.r.is_some() == cp.r.is_some()
@@ -578,6 +660,13 @@ fn apply_set_value(
     }
 
     *slot = Some(to.clone());
+    // Changing a part's primary R/L/C value invalidates any prior LCR `measured`, `inventory_id`,
+    // and physical `part` label so the old measured value never silently shadows the new value (A-1).
+    if sub_field.is_none() {
+        spec.measured = None;
+        spec.inventory_id = None;
+        spec.part = None;
+    }
     Ok(())
 }
 

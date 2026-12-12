@@ -431,6 +431,9 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
             "project": "test-2way", "side": "left", "kind": "driver_naked",
             "active_ways": ["woofer"], "position": "NO_SUCH_POS", "plan_only": true
         })),
+        ("xo_state_create", json!({
+            "project": "test-2way", "side": "left", "title": "accidental noop"
+        })),
     ] {
         let err_resp = client.rpc("tools/call", json!({ "name": tool, "arguments": bad_args }));
         assert_eq!(err_resp["result"]["isError"], true, "expected isError=true for {tool}");

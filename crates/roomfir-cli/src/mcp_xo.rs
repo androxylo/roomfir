@@ -767,6 +767,13 @@ fn call_xo_state_create(args: &Value, default_xo_root: Option<&Path>) -> Result<
             .map_err(|e| format!("invalid 'ops' array: {e}"))?,
         _ => Vec::new(),
     };
+    let allow_noop = opt_bool(args, "allow_noop")?.unwrap_or(false);
+    if ops.is_empty() && !allow_noop {
+        return Err(
+            "xo_state_create requires a non-empty 'ops' array (pass allow_noop: true only if intentionally creating a no-op repeatability clone, F-6)"
+                .to_string(),
+        );
+    }
     let expected: Vec<ExpectedOutcome> = match args.get("expected") {
         Some(v) if !v.is_null() => serde_json::from_value(v.clone())
             .map_err(|e| format!("invalid 'expected' array: {e}"))?,

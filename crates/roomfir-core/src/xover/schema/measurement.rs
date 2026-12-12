@@ -73,6 +73,7 @@ impl Default for DriverMounting {
 
 /// Series resistor specification for `naked_probe` (§6.7).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProbeSpec {
     #[serde(rename = "R")]
     pub r: UnitField,
@@ -81,12 +82,14 @@ pub struct ProbeSpec {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AngleSpec {
     pub h_deg: f64,
     pub v_deg: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DriveSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vrms: Option<f64>,
@@ -95,6 +98,7 @@ pub struct DriveSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TimingMeta {
     #[serde(default)]
     pub reference: TimingBasis,
@@ -112,11 +116,13 @@ impl Default for TimingMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GatingMeta {
     pub window_ms: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SweepMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_hz: Option<f64>,
@@ -127,6 +133,7 @@ pub struct SweepMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SourceMeta {
     /// Relative path inside project (`raw/<sha256>.<ext>`).
     pub file: String,
@@ -139,6 +146,7 @@ pub struct SourceMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MicMeta {
     pub cal: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,6 +156,7 @@ pub struct MicMeta {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConditionsMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temp_c: Option<f64>,
@@ -159,6 +168,7 @@ pub struct ConditionsMeta {
 
 /// Complete `measurements/Mxxxx/meta.yaml` record (`roomfir.xo_measurement/1`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct XoMeasurementMeta {
     pub schema: String,
     pub id: String,
@@ -210,6 +220,7 @@ pub struct XoMeasurementMeta {
 
 /// Live-capture provenance record (`measurements/Mxxxx/capture.yaml`, §3.3, X9).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct XoCaptureMeta {
     pub schema: String,
     pub measurement_id: String,
