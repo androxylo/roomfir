@@ -153,15 +153,18 @@ fn x11_example_project_validates_and_xo_report_emits_clean_markdown_and_svg() {
 
     let rep = generate_xo_report(&store, Some(Side::Left), Some("S0001"), None)
         .expect("generate_xo_report should succeed");
-    assert_eq!(rep.chart_paths.len(), 2, "expected summed_and_null.svg + electrical_transfer.svg");
+    assert_eq!(rep.chart_paths.len(), 3, "expected summed_and_null.svg + electrical_transfer.svg + impedance.svg");
 
     let md = fs::read_to_string(&rep.markdown_path).unwrap();
+    assert!(md.contains("## Step-by-Step Build & Design Log"));
+    assert!(md.contains("## Chronological Project Journal"));
     assert!(md.contains("## State Tree"));
     assert!(md.contains("## Current Circuit Description"));
     assert!(md.contains("## Problems Ledger"));
     assert!(md.contains("## Comparison & Verdict History"));
     assert!(md.contains("charts/report-demo_summed_and_null.svg"));
     assert!(md.contains("charts/report-demo_electrical_transfer.svg"));
+    assert!(md.contains("charts/report-demo_impedance.svg"));
     assert!(!md.contains("<script>"), "Markdown must escape raw '<script>' tags");
     assert!(md.contains("&lt;script&gt;"), "expected HTML-escaped title in Markdown");
 
@@ -433,11 +436,16 @@ fn r8_report_markdown_escaping_side_derivation_and_example_lr4_values() {
     let rep_right = generate_xo_report(&store, None, Some("S0002"), None).unwrap();
     assert_eq!(rep_right.side, Side::Right, "D-21: side must be derived from state_override S0002");
     assert!(!stale_chart.exists(), "D-21: stale summed chart must be deleted when absent");
-    assert_eq!(rep_right.chart_paths.len(), 1);
+    assert_eq!(rep_right.chart_paths.len(), 2, "expected electrical_transfer.svg + impedance.svg");
     assert!(
         rep_right.chart_paths[0].ends_with("r8-demo_electrical_transfer.svg"),
         "D-21: expected slug-scoped chart filename, got {}",
         rep_right.chart_paths[0]
+    );
+    assert!(
+        rep_right.chart_paths[1].ends_with("r8-demo_impedance.svg"),
+        "expected impedance SVG chart, got {}",
+        rep_right.chart_paths[1]
     );
     let md_right = fs::read_to_string(&rep_right.markdown_path).unwrap();
     assert!(!md_right.contains("<b>clean</b>"), "D-20: raw <b> must be escaped");

@@ -3071,6 +3071,12 @@ const XO_PLAYBOOK_MD: &str = r#"# RoomFIR Passive Crossover AI-Agent Playbook
 - **D11 (Hard 800 Hz tweeter floor):** Tweeter-only (`driver_naked`, `naked_probe`, `driver_solo`) sweeps MUST start at >= 800 Hz with no override.
 - **D12 (Informational pair match):** `xo_pair_match` is strictly informational during passive tuning; residual smooth L/R spread is handled by final FIR matching (X12) rather than chasing passive parts.
 
+## Build-Thread & Progress Documentation Procedure (diyAudio / Forum-Ready Report)
+- **Record every milestone step with `xo_note`:** Whenever a bench phase completes (baseline analysis, driver characterization, circuit decision, listening check, or unexpected finding), log a concise human-readable note linked to `side`, `state`, and/or `measurement` (plus `rating_1_to_5` and `music` for listening impressions).
+- **Document intent on every state:** Always populate `rationale`, `hypothesis`, and `expected` deltas on `xo_state_create` so the automated build log explains *why* each change was tried and *what* it achieved.
+- **Attach bench photos with `xo_attach`:** Store breadboard/soldering/mic-setup photos linked to the active state so captions and paths appear in the report.
+- **Regenerate `xo_report` at every milestone:** `xo_report` renders the full human-readable Markdown build log (`Step-by-Step Build & Design Log`, `Driver Characterization & Bench Notes`, `Chronological Project Journal`) plus up to 5 vector SVG graphs (`summed_and_null`, `naked_drivers`, `progression` baseline-to-latest overlay, `electrical_transfer`, and `impedance`) ready to post on diyAudio.
+
 ## Iterative Loop
 1. **Initialize:** `xo_repo_init` (once) -> `xo_project_init` -> `xo_session_start(side="left")`.
 2. **Establish Baseline & Repeatability:** Follow `xo_measurement_plan(side="left")` (naked control + solos + summed + reverse-null + one repeat sweep). Capture directly via `xo_measurement_capture` (preview first with `plan_only=true`, then `confirm_playback=true`, optionally with `acoustic_timing_ref=true`; by default `xo_detail_sweep=true` automatically runs a second high-resolution 4 s sweep across the crossover band and splices it into the composite IR for maximum accuracy) or import REW exports via `xo_measurement_import` (digests compute immediately).

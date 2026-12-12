@@ -3,26 +3,29 @@
 
 //! Human-readable Markdown + vector SVG report generator for crossover projects (`xo_report`, Step X11).
 //!
-//! Emits a self-contained report with:
-//! - Executive status (active & champion states per side, open problems, missing measurements)
-//! - State tree table
-//! - Current circuit description + ASCII ladder (`describe_state`)
-//! - Vector SVG charts (`<slug>_summed_and_null.svg` and `<slug>_electrical_transfer.svg`)
-//! - Persistent problems ledger table
-//! - Comparison & verdict history table
+//! Emits a self-contained, forum-ready (e.g. diyAudio) build-thread report with:
+//! - Project & driver overview (drivers, crossover targets, measurement rig & positions)
+//! - Vector SVG charts (`<slug>_summed_and_null.svg`, `<slug>_naked_drivers.svg`,
+//!   `<slug>_progression.svg`, `<slug>_electrical_transfer.svg`, `<slug>_impedance.svg`)
+//! - Step-by-step build & design progression (rationale, hypothesis, ops, measurements, notes, photos, verdicts)
+//! - Bench notes & listening impressions
+//! - State tree table & current circuit description + ASCII ladder (`describe_state`)
+//! - Persistent problems ledger, comparison/verdict history, and chronological project journal
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::xover::describe::describe_state;
-use crate::xover::digest::load_curves;
+use crate::xover::digest::{load_curves, load_digest};
 use crate::xover::ingest::list_measurements;
 use crate::xover::null_test::meas_id_num;
 use crate::xover::plan::project_status;
 use crate::xover::problems::load_problems_ledger;
-use crate::xover::schema::{MeasurementKind, Side, XoComparison};
+use crate::xover::provenance::{AttachmentRecord, AttachmentsIndex, NoteEntry};
+use crate::xover::schema::{MeasurementKind, Side, XoCaptureMeta, XoComparison};
 use crate::xover::simulate::simulate_state;
 use crate::xover::store::{XoProjectStore, atomic_write_str};
 
@@ -74,11 +77,15 @@ pub fn generate_xo_report(
         }
     };
     let state = store.load_state(&state_id)?;
+    let all_states = store.load_all_states()?;
     let status = project_status(store, None)?;
     let states = store.list_states(None)?;
     let desc = describe_state(&state, Some(&project))?;
     let ledger = load_problems_ledger(store)?;
     let comparisons = load_all_comparisons(store)?;
+    let notes = load_all_notes(store)?;
+    let attachments = load_all_attachments(store)?;
+    let journal = store.read_journal().unwrap_or_default();
 
     let out_dir = out_dir_override
         .map(PathBuf::from)
@@ -89,12 +96,16 @@ pub fn generate_xo_report(
 
     let slug = store.slug();
     let sum_svg_name = format!("{slug}_summed_and_null.svg");
+    let naked_svg_name = format!("{slug}_naked_drivers.svg");
+    let prog_svg_name = format!("{slug}_progression.svg");
     let xfer_svg_name = format!("{slug}_electrical_transfer.svg");
+    let imp_svg_name = format!("{slug}_impedance.svg");
+    let xo_markers: Vec<f64> = project.crossovers.iter().map(|c| c.target_hz).collect();
 
     let mut chart_paths = Vec::new();
     let mut chart_md_links: Vec<(&str, String)> = Vec::new();
 
-    // Chart 1: Latest summed & reverse-null curves for (side, state_id) sorted numerically (D-25)
+    // Chart 1: Latest summed, reverse-null, and active-way solo curves for (side, state_id) (D-25)
     let all_meas = list_measurements(store)?;
     let latest_sum = all_meas
         .iter()
@@ -118,7 +129,7 @@ pub fn generate_xo_report(
     if let Some(sum_m) = latest_sum
         && let Ok(sum_c) = load_curves(store, &sum_m.id)
     {
-        let mut series: Vec<(&str, &str, Vec<(f64, f64)>)> = Vec::new();
+        let mut owned_series: Vec<(String, &'static str, Vec<(f64, f64)>)> = Vec::new();
         let sum_pts: Vec<(f64, f64)> = sum_c
             .rows
             .iter()
@@ -126,7 +137,7 @@ pub fn generate_xo_report(
             .map(|r| (r.freq_hz, r.spl_db))
             .collect();
         if !sum_pts.is_empty() {
-            series.push(("Summed (SPL dB)", "#2563eb", sum_pts));
+            owned_series.push((format!("Summed {} (SPL dB)", sum_m.id), "#2563eb", sum_pts));
         }
         if let Some(null_m) = latest_null
             && let Ok(null_c) = load_curves(store, &null_m.id)
@@ -138,20 +149,52 @@ pub fn generate_xo_report(
                 .map(|r| (r.freq_hz, r.spl_db))
                 .collect();
             if !null_pts.is_empty() {
-                series.push(("Reverse Null (SPL dB)", "#dc2626", null_pts));
+                owned_series.push((format!("Reverse Null {} (SPL dB)", null_m.id), "#dc2626", null_pts));
             }
         }
-        if !series.is_empty() {
-            let xo_markers: Vec<f64> = project.crossovers.iter().map(|c| c.target_hz).collect();
+        let solo_palette = ["#059669", "#7c3aed", "#d97706", "#0284c7"];
+        for (idx, way_id) in project.speaker.ways.iter().enumerate() {
+            if let Some(solo_m) = all_meas
+                .iter()
+                .filter(|m| {
+                    m.side == side
+                        && m.state.as_deref() == Some(state_id.as_str())
+                        && m.kind == MeasurementKind::DriverSolo
+                        && m.active_ways.len() == 1
+                        && m.active_ways[0] == *way_id
+                })
+                .max_by(|a, b| meas_id_num(&a.id).cmp(&meas_id_num(&b.id)).then_with(|| a.id.cmp(&b.id)))
+                && let Ok(solo_c) = load_curves(store, &solo_m.id)
+            {
+                let pts: Vec<(f64, f64)> = solo_c
+                    .rows
+                    .iter()
+                    .filter(|r| r.valid && r.freq_hz >= 20.0 && r.freq_hz <= 20_000.0)
+                    .map(|r| (r.freq_hz, r.spl_db))
+                    .collect();
+                if !pts.is_empty() {
+                    owned_series.push((
+                        format!("Solo {way_id} {} (SPL dB)", solo_m.id),
+                        solo_palette[idx % solo_palette.len()],
+                        pts,
+                    ));
+                }
+            }
+        }
+        if !owned_series.is_empty() {
+            let refs: Vec<(&str, &str, Vec<(f64, f64)>)> = owned_series
+                .iter()
+                .map(|(n, c, pts)| (n.as_str(), *c, pts.clone()))
+                .collect();
             let svg = render_log_freq_svg(
-                &format!("{} — {} ({}) Summed & Reverse Null", project.name, state_id, side.as_str()),
+                &format!("{} — {} ({}) Acoustic Response", project.name, state_id, side.as_str()),
                 "SPL (dB)",
-                &series,
+                &refs,
                 &xo_markers,
             );
             atomic_write_str(&sum_svg_path, &svg)?;
             chart_paths.push(sum_svg_path.to_string_lossy().into_owned());
-            chart_md_links.push(("Summed & Reverse-Null Response", format!("charts/{sum_svg_name}")));
+            chart_md_links.push(("Summed, Solo & Reverse-Null Response", format!("charts/{sum_svg_name}")));
             wrote_sum_chart = true;
         }
     }
@@ -160,8 +203,149 @@ pub fn generate_xo_report(
         let _ = fs::remove_file(&sum_svg_path);
     }
 
-    // Chart 2: Simulated electrical transfer
+    // Chart 2: Latest naked driver acoustic curves per way on focus side
+    let naked_svg_path = charts_dir.join(&naked_svg_name);
+    let mut wrote_naked_chart = false;
+    {
+        let mut owned_series: Vec<(String, &'static str, Vec<(f64, f64)>)> = Vec::new();
+        let palette = ["#059669", "#7c3aed", "#d97706", "#0284c7"];
+        for (idx, way_id) in project.speaker.ways.iter().enumerate() {
+            if let Some(nk_m) = all_meas
+                .iter()
+                .filter(|m| {
+                    m.side == side
+                        && m.kind == MeasurementKind::DriverNaked
+                        && m.active_ways.len() == 1
+                        && m.active_ways[0] == *way_id
+                })
+                .max_by(|a, b| meas_id_num(&a.id).cmp(&meas_id_num(&b.id)).then_with(|| a.id.cmp(&b.id)))
+                && let Ok(nk_c) = load_curves(store, &nk_m.id)
+            {
+                let pts: Vec<(f64, f64)> = nk_c
+                    .rows
+                    .iter()
+                    .filter(|r| r.valid && r.freq_hz >= 20.0 && r.freq_hz <= 20_000.0)
+                    .map(|r| (r.freq_hz, r.spl_db))
+                    .collect();
+                if !pts.is_empty() {
+                    owned_series.push((
+                        format!("Naked {way_id} {} (SPL dB)", nk_m.id),
+                        palette[idx % palette.len()],
+                        pts,
+                    ));
+                }
+            }
+        }
+        if !owned_series.is_empty() {
+            let refs: Vec<(&str, &str, Vec<(f64, f64)>)> = owned_series
+                .iter()
+                .map(|(n, c, pts)| (n.as_str(), *c, pts.clone()))
+                .collect();
+            let svg = render_log_freq_svg(
+                &format!("{} — ({}) Naked Driver Responses", project.name, side.as_str()),
+                "SPL (dB)",
+                &refs,
+                &xo_markers,
+            );
+            atomic_write_str(&naked_svg_path, &svg)?;
+            chart_paths.push(naked_svg_path.to_string_lossy().into_owned());
+            chart_md_links.push(("Naked Driver Responses (Unfiltered)", format!("charts/{naked_svg_name}")));
+            wrote_naked_chart = true;
+        }
+    }
+    if !wrote_naked_chart && naked_svg_path.is_file() {
+        let _ = fs::remove_file(&naked_svg_path);
+    }
+
+    // Chart 3: Iteration progression (baseline -> intermediate -> latest summed response on focus side)
+    let prog_svg_path = charts_dir.join(&prog_svg_name);
+    let mut wrote_prog_chart = false;
+    {
+        let mut side_states: Vec<&String> = all_states
+            .iter()
+            .filter(|(_, s)| s.side == Some(side))
+            .map(|(id, _)| id)
+            .collect();
+        side_states.sort_by(|a, b| meas_id_num(a).cmp(&meas_id_num(b)).then_with(|| a.cmp(b)));
+
+        let mut measured_states: Vec<(String, String, Vec<(f64, f64)>)> = Vec::new();
+        for sid in side_states {
+            if let Some(m) = all_meas
+                .iter()
+                .filter(|m| {
+                    m.side == side
+                        && m.state.as_deref() == Some(sid.as_str())
+                        && m.kind == MeasurementKind::Summed
+                })
+                .max_by(|a, b| meas_id_num(&a.id).cmp(&meas_id_num(&b.id)).then_with(|| a.id.cmp(&b.id)))
+                && let Ok(c) = load_curves(store, &m.id)
+            {
+                let pts: Vec<(f64, f64)> = c
+                    .rows
+                    .iter()
+                    .filter(|r| r.valid && r.freq_hz >= 20.0 && r.freq_hz <= 20_000.0)
+                    .map(|r| (r.freq_hz, r.spl_db))
+                    .collect();
+                if !pts.is_empty() {
+                    measured_states.push((sid.clone(), m.id.clone(), pts));
+                }
+            }
+        }
+        if measured_states.len() >= 2 {
+            // Keep first (baseline), up to 3 intermediate, and latest so the plot stays readable
+            let selected: Vec<(String, String, Vec<(f64, f64)>)> = if measured_states.len() <= 5 {
+                measured_states
+            } else {
+                let last_idx = measured_states.len() - 1;
+                let mut picks = vec![0usize];
+                for step in 1..4 {
+                    let idx = (step * last_idx) / 4;
+                    if !picks.contains(&idx) {
+                        picks.push(idx);
+                    }
+                }
+                if !picks.contains(&last_idx) {
+                    picks.push(last_idx);
+                }
+                picks.into_iter().map(|i| measured_states[i].clone()).collect()
+            };
+            let palette = ["#94a3b8", "#f59e0b", "#059669", "#7c3aed", "#2563eb"];
+            let owned_series: Vec<(String, &'static str, Vec<(f64, f64)>)> = selected
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (sid, mid, pts))| {
+                    let color = if idx + 1 == 1 {
+                        palette[0]
+                    } else {
+                        palette[1 + ((idx - 1) % (palette.len() - 1))]
+                    };
+                    (format!("{sid} ({mid})"), color, pts)
+                })
+                .collect();
+            let refs: Vec<(&str, &str, Vec<(f64, f64)>)> = owned_series
+                .iter()
+                .map(|(n, c, pts)| (n.as_str(), *c, pts.clone()))
+                .collect();
+            let svg = render_log_freq_svg(
+                &format!("{} — ({}) Iteration Progression (Summed SPL)", project.name, side.as_str()),
+                "SPL (dB)",
+                &refs,
+                &xo_markers,
+            );
+            atomic_write_str(&prog_svg_path, &svg)?;
+            chart_paths.push(prog_svg_path.to_string_lossy().into_owned());
+            chart_md_links.push(("Iteration Progression (Baseline to Latest)", format!("charts/{prog_svg_name}")));
+            wrote_prog_chart = true;
+        }
+    }
+    if !wrote_prog_chart && prog_svg_path.is_file() {
+        let _ = fs::remove_file(&prog_svg_path);
+    }
+
+    // Chart 4 & 5: Simulated electrical transfer & input impedance |Z_in(f)|
     let xfer_svg_path = charts_dir.join(&xfer_svg_name);
+    let imp_svg_path = charts_dir.join(&imp_svg_name);
+    let mut wrote_imp_chart = false;
     if let Ok(sim) = simulate_state(store, &state_id, None) {
         let mut series: Vec<(String, &'static str, Vec<(f64, f64)>)> = Vec::new();
         let palette = ["#059669", "#7c3aed", "#d97706", "#0284c7"];
@@ -184,9 +368,11 @@ pub fn generate_xo_report(
                 .iter()
                 .map(|(n, c, pts)| (n.as_str(), *c, pts.clone()))
                 .collect();
-            let xo_markers: Vec<f64> = project.crossovers.iter().map(|c| c.target_hz).collect();
             let svg = render_log_freq_svg(
-                &format!("{} — {} Electrical Transfer (Z_min={:.1} Ohm)", project.name, state_id, sim.input_impedance.z_min_ohm),
+                &format!(
+                    "{} — {} Electrical Transfer (Z_min={:.2} Ohm, EPDR={:.2} Ohm)",
+                    project.name, state_id, sim.input_impedance.z_min_ohm, sim.input_impedance.epdr_min_ohm
+                ),
                 "Transfer (dB)",
                 &refs,
                 &xo_markers,
@@ -195,14 +381,49 @@ pub fn generate_xo_report(
             chart_paths.push(xfer_svg_path.to_string_lossy().into_owned());
             chart_md_links.push(("Simulated Electrical Transfer", format!("charts/{xfer_svg_name}")));
         }
+
+        let z_pts: Vec<(f64, f64)> = sim
+            .input_impedance
+            .z_mag_sample
+            .iter()
+            .map(|p| (p[0], p[1]))
+            .collect();
+        if !z_pts.is_empty() {
+            let z_series = vec![("|Z_in| (Ohm)", "#0284c7", z_pts)];
+            let svg = render_log_freq_svg(
+                &format!(
+                    "{} — {} Input Impedance (Z_min={:.2} Ohm @ {:.0} Hz, EPDR={:.2} Ohm)",
+                    project.name,
+                    state_id,
+                    sim.input_impedance.z_min_ohm,
+                    sim.input_impedance.z_min_freq_hz,
+                    sim.input_impedance.epdr_min_ohm
+                ),
+                "Impedance (Ohm)",
+                &z_series,
+                &xo_markers,
+            );
+            atomic_write_str(&imp_svg_path, &svg)?;
+            chart_paths.push(imp_svg_path.to_string_lossy().into_owned());
+            chart_md_links.push(("Simulated Input Impedance & EPDR", format!("charts/{imp_svg_name}")));
+            wrote_imp_chart = true;
+        }
+    }
+    if !wrote_imp_chart && imp_svg_path.is_file() {
+        let _ = fs::remove_file(&imp_svg_path);
     }
 
     // Assemble Markdown document (all user text escaped for table/Markdown safety)
     let mut md = String::new();
     md.push_str(&format!("# Crossover Development Report — {}\n\n", escape_md(&project.name)));
+    if let Some(ref pdesc) = project.description
+        && !pdesc.trim().is_empty()
+    {
+        md.push_str(&format!("{}\n\n", escape_md_block(pdesc)));
+    }
     md.push_str(&format!("**Summary:** {}\n\n", escape_md(&status.summary)));
     md.push_str(&format!(
-        "- **Project slug:** `{}`\n- **Focus side / state:** `{}` / `{}` ({})\n- **States:** {} | **Measurements:** {} | **Stale digests:** {}\n\n",
+        "- **Project slug:** `{}`\n- **Focus side / state:** `{}` / `{}` ({})\n- **States:** {} | **Measurements:** {} | **Stale digests:** {}\n",
         escape_md(store.slug()),
         side.as_str(),
         escape_md(&state_id),
@@ -211,12 +432,394 @@ pub fn generate_xo_report(
         status.measurement_count,
         status.stale_digest_count
     ));
+    if let Some(ref mic) = project.measurement.mic {
+        md.push_str(&format!("- **Measurement mic:** {}\n", escape_md(mic)));
+    }
+    if !project.crossovers.is_empty() {
+        let xo_str: Vec<String> = project
+            .crossovers
+            .iter()
+            .map(|c| {
+                format!(
+                    "`{}` ({} ↔ {} @ {:.0} Hz, min null {:.0} dB)",
+                    escape_md(&c.id),
+                    escape_md(&c.between[0]),
+                    escape_md(&c.between[1]),
+                    c.target_hz,
+                    c.min_null_depth_db
+                )
+            })
+            .collect();
+        md.push_str(&format!("- **Target crossovers:** {}\n", xo_str.join("; ")));
+    }
+    if !project.drivers.is_empty() {
+        md.push_str("- **Drivers:**\n");
+        for (way_id, drv) in &project.drivers {
+            let nom = drv
+                .nominal_impedance_ohm
+                .map(|z| format!("{z:.1} Ω nom"))
+                .unwrap_or_else(|| "Z_nom unspecified".to_string());
+            let ds_note = drv
+                .datasheet
+                .as_ref()
+                .map(|d| {
+                    let mut parts = Vec::new();
+                    if let Some(re) = d.re_ohm {
+                        parts.push(format!("Re={re:.2} Ω"));
+                    }
+                    if let Some(fs) = d.fs_hz {
+                        parts.push(format!("fs={fs:.0} Hz"));
+                    }
+                    if let Some(sens) = d.sensitivity_db {
+                        parts.push(format!("{sens:.1} dB"));
+                    }
+                    if parts.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", parts.join(", "))
+                    }
+                })
+                .unwrap_or_default();
+            md.push_str(&format!(
+                "  - `{}`: {} — {}{}\n",
+                escape_md(way_id),
+                escape_md(&drv.model),
+                nom,
+                ds_note
+            ));
+        }
+    }
+    if !project.measurement.positions.is_empty() {
+        md.push_str("- **Mic positions:**\n");
+        for (pid, pos) in &project.measurement.positions {
+            md.push_str(&format!(
+                "  - `{}`: {}\n",
+                escape_md(pid),
+                escape_md(pos.description.as_deref().unwrap_or("reference position"))
+            ));
+        }
+    }
+    md.push('\n');
 
     // Charts
     if !chart_md_links.is_empty() {
         md.push_str("## Acoustic & Electrical Curves\n\n");
         for (title, rel) in &chart_md_links {
             md.push_str(&format!("### {title}\n\n![{title}]({rel})\n\n"));
+        }
+    }
+
+    // Step-by-Step Build & Design Progression (DIYaudio build-log section)
+    md.push_str(&format!(
+        "## Step-by-Step Build & Design Log (`{}` side)\n\n",
+        side.as_str()
+    ));
+    let mut side_states_sorted: Vec<&crate::xover::schema::XoState> = all_states
+        .values()
+        .filter(|s| s.side == Some(side))
+        .collect();
+    side_states_sorted.sort_by(|a, b| {
+        meas_id_num(&a.id)
+            .cmp(&meas_id_num(&b.id))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut shown_note_ids: BTreeSet<String> = BTreeSet::new();
+    let mut shown_att_ids: BTreeSet<String> = BTreeSet::new();
+
+    if side_states_sorted.is_empty() {
+        md.push_str("_No states recorded for this side yet._\n\n");
+    } else {
+        for (step_idx, st) in side_states_sorted.iter().enumerate() {
+            let mut badges = Vec::new();
+            if project.active_state.get(&side).and_then(|v| v.as_deref()) == Some(st.id.as_str()) {
+                badges.push("ACTIVE");
+            }
+            if project.champion_state.get(&side).and_then(|v| v.as_deref()) == Some(st.id.as_str())
+            {
+                badges.push("CHAMPION");
+            }
+            let badge_str = if badges.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", badges.join(", "))
+            };
+            let date_str = st.created.split('T').next().unwrap_or(&st.created);
+            md.push_str(&format!(
+                "### Step {} — `{}`: {}{} ({})\n\n",
+                step_idx + 1,
+                escape_md(&st.id),
+                escape_md(&st.title),
+                badge_str,
+                escape_md(date_str)
+            ));
+            if let Some(ref parent_id) = st.parent {
+                md.push_str(&format!("- **Parent state:** `{}`\n", escape_md(parent_id)));
+            }
+            if let Some(ref rat) = st.rationale
+                && !rat.trim().is_empty()
+            {
+                md.push_str(&format!("- **Rationale:** {}\n", escape_md(rat)));
+            }
+            if let Some(ref ch) = st.change {
+                if !ch.summary.trim().is_empty() {
+                    md.push_str(&format!("- **Change:** {}\n", escape_md(&ch.summary)));
+                }
+                if let Some(ref hyp) = ch.hypothesis
+                    && !hyp.trim().is_empty()
+                {
+                    md.push_str(&format!("- **Hypothesis:** {}\n", escape_md(hyp)));
+                }
+                if !ch.expected.is_empty() {
+                    let exp_list: Vec<String> = ch
+                        .expected
+                        .iter()
+                        .map(|e| {
+                            let band_str = e
+                                .band_hz
+                                .map(|b| format!(" @ {:.0}–{:.0} Hz", b[0], b[1]))
+                                .unwrap_or_default();
+                            let amt_str = e
+                                .amount_db
+                                .map(|a| format!(" ({a:+.1} dB)"))
+                                .unwrap_or_default();
+                            format!(
+                                "{} {:?}{}{}",
+                                escape_md(&e.metric),
+                                e.direction,
+                                band_str,
+                                amt_str
+                            )
+                        })
+                        .collect();
+                    md.push_str(&format!("- **Expected:** {}\n", exp_list.join("; ")));
+                }
+            }
+
+            // Measurements taken on this state
+            let mut st_meas: Vec<_> = all_meas
+                .iter()
+                .filter(|m| m.side == side && m.state.as_deref() == Some(st.id.as_str()))
+                .collect();
+            st_meas.sort_by(|a, b| {
+                meas_id_num(&a.id)
+                    .cmp(&meas_id_num(&b.id))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            if !st_meas.is_empty() {
+                md.push_str("- **Measurements:**\n");
+                for m in &st_meas {
+                    let mut details = Vec::new();
+                    if let Some(ref mic) = m.mic {
+                        details.push(format!("cal=`{}`", escape_md(&mic.cal)));
+                    }
+                    if let Ok(cap) = load_capture_meta(store, &m.id) {
+                        if let (Some(lo), Some(hi), Some(snr2)) = (
+                            cap.xo_detail_start_hz,
+                            cap.xo_detail_end_hz,
+                            cap.xo_detail_snr_db,
+                        ) {
+                            details.push(format!(
+                                "2-pass XO {lo:.0}–{hi:.0} Hz (SNR {snr2:.1} dB)"
+                            ));
+                        }
+                    }
+                    if let Ok(dig) = load_digest(store, &m.id) {
+                        if let Some(snr) = dig.quality.snr_db {
+                            details.push(format!("gated SNR {snr:.1} dB"));
+                        }
+                        if let Some(ref xo) = dig.crossover_eval {
+                            details.push(format!(
+                                "XO {:.0} Hz, slopes {:.1}/{:.1} dB/oct, phase {:?}°",
+                                xo.acoustic_xo_hz,
+                                xo.slope_a_db_oct,
+                                xo.slope_b_db_oct,
+                                xo.phase_diff_at_xo_deg
+                            ));
+                        }
+                        if let Some(ref nt) = dig.null_test {
+                            details.push(format!(
+                                "null {:.1} dB @ {:.0} Hz",
+                                nt.null_depth_db, nt.null_freq_hz
+                            ));
+                        }
+                    }
+                    let detail_suffix = if details.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {}", details.join(", "))
+                    };
+                    md.push_str(&format!(
+                        "  - `{}` (`{:?}`, ways `[{}]`, pos `{}`){}\n",
+                        escape_md(&m.id),
+                        m.kind,
+                        escape_md(&m.active_ways.join(", ")),
+                        escape_md(&m.position),
+                        detail_suffix
+                    ));
+                }
+            }
+
+            // Comparisons targeting this state
+            let st_cmps: Vec<_> = comparisons
+                .iter()
+                .filter(|c| c.b.state.as_deref() == Some(st.id.as_str()))
+                .collect();
+            for c in st_cmps {
+                md.push_str(&format!(
+                    "- **Verdict (`{}` vs `{}`):** `{:?}` ({:?}) — {}\n",
+                    escape_md(&c.id),
+                    escape_md(c.a.state.as_deref().unwrap_or(&c.a.measurement)),
+                    c.verdict,
+                    c.confidence,
+                    escape_md(&c.summary)
+                ));
+            }
+
+            // Linked notes for this state
+            let st_notes: Vec<_> = notes
+                .iter()
+                .filter(|n| n.state_id.as_deref() == Some(st.id.as_str()))
+                .collect();
+            if !st_notes.is_empty() {
+                md.push_str("- **Bench notes & impressions:**\n");
+                for n in st_notes {
+                    shown_note_ids.insert(n.id.clone());
+                    let rating = n
+                        .rating_1_to_5
+                        .map(|r| format!(" [{r}/5]"))
+                        .unwrap_or_default();
+                    let music = n
+                        .music
+                        .as_deref()
+                        .map(|m| format!(" (track: {})", escape_md(m)))
+                        .unwrap_or_default();
+                    md.push_str(&format!(
+                        "  - `{}` ({}){}{}: {}\n",
+                        escape_md(&n.id),
+                        escape_md(n.created.split('T').next().unwrap_or(&n.created)),
+                        rating,
+                        music,
+                        escape_md(&n.text)
+                    ));
+                }
+            }
+
+            // Linked attachments for this state
+            let st_atts: Vec<_> = attachments
+                .iter()
+                .filter(|a| a.state_id.as_deref() == Some(st.id.as_str()))
+                .collect();
+            if !st_atts.is_empty() {
+                md.push_str("- **Attachments:**\n");
+                for a in st_atts {
+                    shown_att_ids.insert(a.id.clone());
+                    md.push_str(&format!(
+                        "  - `{}`: {} (`{}`)\n",
+                        escape_md(&a.id),
+                        escape_md(&a.caption),
+                        escape_md(&a.rel_path)
+                    ));
+                }
+            }
+            md.push('\n');
+        }
+    }
+
+    // Naked / Unlinked Measurements & General Bench Notes
+    let unlinked_notes: Vec<_> = notes
+        .iter()
+        .filter(|n| !shown_note_ids.contains(&n.id))
+        .collect();
+    let unlinked_atts: Vec<_> = attachments
+        .iter()
+        .filter(|a| !shown_att_ids.contains(&a.id))
+        .collect();
+    let naked_meas: Vec<_> = all_meas
+        .iter()
+        .filter(|m| m.side == side && m.state.is_none())
+        .collect();
+    if !unlinked_notes.is_empty() || !unlinked_atts.is_empty() || !naked_meas.is_empty() {
+        md.push_str("## Driver Characterization & Bench Notes\n\n");
+        if !naked_meas.is_empty() {
+            md.push_str("### Unfiltered Driver & Probe Measurements\n\n");
+            for m in &naked_meas {
+                let mut details = Vec::new();
+                if let Some(ref mic) = m.mic {
+                    details.push(format!("cal=`{}`", escape_md(&mic.cal)));
+                }
+                if let Ok(cap) = load_capture_meta(store, &m.id)
+                    && let (Some(lo), Some(hi), Some(snr2)) = (
+                        cap.xo_detail_start_hz,
+                        cap.xo_detail_end_hz,
+                        cap.xo_detail_snr_db,
+                    )
+                {
+                    let rms_s = cap
+                        .xo_detail_agreement_rms_db
+                        .map(|r| format!(", pass1/2 RMS {r:.2} dB"))
+                        .unwrap_or_default();
+                    details.push(format!(
+                        "2-pass XO {lo:.0}–{hi:.0} Hz (SNR {snr2:.1} dB{rms_s})"
+                    ));
+                }
+                if let Ok(dig) = load_digest(store, &m.id) {
+                    if let Some(snr) = dig.quality.snr_db {
+                        details.push(format!("gated SNR {snr:.1} dB"));
+                    }
+                    if let Some(f6h) = dig.facts.bandwidth.f6_high_hz {
+                        details.push(format!("f6_hi={f6h:.0} Hz"));
+                    }
+                }
+                let detail_suffix = if details.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", details.join(", "))
+                };
+                md.push_str(&format!(
+                    "- `{}` (`{:?}`, ways `[{}]`, pos `{}`){}\n",
+                    escape_md(&m.id),
+                    m.kind,
+                    escape_md(&m.active_ways.join(", ")),
+                    escape_md(&m.position),
+                    detail_suffix
+                ));
+            }
+            md.push('\n');
+        }
+        if !unlinked_notes.is_empty() {
+            md.push_str("### Bench Notes & Observations\n\n");
+            for n in unlinked_notes {
+                let ref_tag = n
+                    .measurement_id
+                    .as_deref()
+                    .map(|id| format!(" [`{}`]", escape_md(id)))
+                    .unwrap_or_default();
+                let rating = n
+                    .rating_1_to_5
+                    .map(|r| format!(" [{r}/5]"))
+                    .unwrap_or_default();
+                md.push_str(&format!(
+                    "- **`{}`** ({}){}{}: {}\n",
+                    escape_md(&n.id),
+                    escape_md(n.created.split('T').next().unwrap_or(&n.created)),
+                    ref_tag,
+                    rating,
+                    escape_md(&n.text)
+                ));
+            }
+            md.push('\n');
+        }
+        if !unlinked_atts.is_empty() {
+            md.push_str("### Photos & Bench Attachments\n\n");
+            for a in unlinked_atts {
+                md.push_str(&format!(
+                    "- `{}`: {} (`{}`)\n",
+                    escape_md(&a.id),
+                    escape_md(&a.caption),
+                    escape_md(&a.rel_path)
+                ));
+            }
+            md.push('\n');
         }
     }
 
@@ -305,6 +908,26 @@ pub fn generate_xo_report(
         md.push('\n');
     }
 
+    // Chronological Project Journal (complete provenance timeline)
+    md.push_str("## Chronological Project Journal\n\n");
+    if journal.is_empty() {
+        md.push_str("_No journal events recorded._\n\n");
+    } else {
+        md.push_str("| Timestamp (UTC) | Action | Side | Object | Summary |\n");
+        md.push_str("|---|---|---|---|---|\n");
+        for ev in &journal {
+            md.push_str(&format!(
+                "| `{}` | `{}` | {} | `{}` | {} |\n",
+                escape_md(&ev.timestamp),
+                escape_md(&ev.action),
+                ev.side.map(|s| s.as_str()).unwrap_or("-"),
+                escape_md(ev.object_id.as_deref().unwrap_or("-")),
+                escape_md(&ev.summary)
+            ));
+        }
+        md.push('\n');
+    }
+
     let md_path = out_dir.join(format!("{}_report.md", store.slug()));
     atomic_write_str(&md_path, &md)?;
 
@@ -347,6 +970,56 @@ fn load_all_comparisons(store: &XoProjectStore) -> Result<Vec<XoComparison>, Str
         }
     }
     Ok(out)
+}
+
+fn load_all_notes(store: &XoProjectStore) -> Result<Vec<NoteEntry>, String> {
+    let dir = store.root().join("notes");
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .map_err(|e| format!("read_dir notes: {e}"))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("yaml"))
+        .collect();
+    files.sort();
+    let mut out = Vec::new();
+    for f in files {
+        if let Ok(txt) = fs::read_to_string(&f)
+            && let Ok(n) = serde_yaml::from_str::<NoteEntry>(&txt)
+        {
+            out.push(n);
+        }
+    }
+    out.sort_by(|a, b| {
+        meas_id_num(&a.id)
+            .cmp(&meas_id_num(&b.id))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(out)
+}
+
+fn load_all_attachments(store: &XoProjectStore) -> Result<Vec<AttachmentRecord>, String> {
+    let path = store.root().join("attachments/attachments.yaml");
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let txt = fs::read_to_string(&path)
+        .map_err(|e| format!("read attachments.yaml: {e}"))?;
+    let idx: AttachmentsIndex = serde_yaml::from_str(&txt)
+        .map_err(|e| format!("parse attachments.yaml: {e}"))?;
+    Ok(idx.attachments)
+}
+
+fn load_capture_meta(store: &XoProjectStore, meas_id: &str) -> Result<XoCaptureMeta, String> {
+    let path = store
+        .root()
+        .join("measurements")
+        .join(meas_id)
+        .join("capture.yaml");
+    let txt = fs::read_to_string(&path).map_err(|e| format!("read capture.yaml: {e}"))?;
+    serde_yaml::from_str(&txt).map_err(|e| format!("parse capture.yaml: {e}"))
 }
 
 /// Render a clean, XML-valid, XSS-safe log-frequency (20 Hz - 20 kHz) SVG plot.
