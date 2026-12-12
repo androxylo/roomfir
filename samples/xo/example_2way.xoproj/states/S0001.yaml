@@ -20,19 +20,19 @@ ways:
       order: 4
       parts:
         C1:
-          C: 4.7uF
-          measured: 4.68uF
+          C: 6.8uF
+          measured: 6.82uF
         L1:
-          L: 0.47mH
-          measured: 0.472mH
-          dcr: 0.35R
-        C2:
-          C: 10uF
-          measured: 10.05uF
-        L2:
-          L: 0.27mH
-          measured: 0.271mH
+          L: 0.33mH
+          measured: 0.332mH
           dcr: 0.25R
+        C2:
+          C: 15uF
+          measured: 14.95uF
+        L2:
+          L: 1.5mH
+          measured: 1.51mH
+          dcr: 0.42R
     - block: lpad
       id: T_PAD
       parts:
@@ -54,16 +54,16 @@ ways:
       order: 4
       parts:
         L1:
-          L: 1.5mH
-          measured: 1.51mH
-          dcr: 0.42R
+          L: 1.0mH
+          measured: 1.08mH
+          dcr: 0.34R
         C1:
           C: 15uF
-          measured: 14.98uF
+          measured: 14.45uF
         L2:
-          L: 0.82mH
-          measured: 0.818mH
-          dcr: 0.28R
+          L: 0.56mH
+          measured: 0.552mH
+          dcr: 0.24R
         C2:
-          C: 6.8uF
-          measured: 6.82uF
+          C: 3.3uF
+          measured: 3.22uF

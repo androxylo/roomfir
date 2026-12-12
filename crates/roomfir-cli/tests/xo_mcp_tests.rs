@@ -472,3 +472,132 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn r8_mcp_compact_summary_first_schemas_strict_parsing_and_error_contracts() {
+    let mut tmp = PathBuf::from(std::env::temp_dir());
+    tmp.push(format!("roomfir_xo_mcp_r8_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let repo_dir = tmp.join("xo_projects");
+
+    let mut child = Command::new(bin_path())
+        .args(["mcp", "--xo-root", repo_dir.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn roomfir mcp --xo-root");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut next_id = 1u64;
+    let mut rpc = |method: &str, params: Value| -> Value {
+        let id = next_id;
+        next_id += 1;
+        let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        writeln!(stdin, "{}", serde_json::to_string(&req).unwrap()).unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        assert!(stdout.read_line(&mut line).unwrap() > 0);
+        let resp: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(resp["id"], id);
+        resp
+    };
+
+    // F-20: initialize.instructions covers xo_* + playbook, and playbook covers X9-X12
+    let init = rpc("initialize", json!({ "protocolVersion": "2024-11-05" }));
+    let instr = init["result"]["instructions"].as_str().unwrap();
+    assert!(instr.contains("xo_*"), "F-20: initialize.instructions should mention xo_*");
+    assert!(instr.contains("roomfir://xo/playbook"), "F-20: initialize.instructions should mention xo playbook");
+
+    let pb = rpc("resources/read", json!({ "uri": "roomfir://xo/playbook" }));
+    let pb_text = pb["result"]["contents"][0]["text"].as_str().unwrap();
+    for tool_name in ["xo_measurement_capture", "xo_what_if", "xo_simulate", "xo_report", "xo_pair_fir"] {
+        assert!(pb_text.contains(tool_name), "F-20: playbook missing {tool_name}");
+    }
+
+    // F-10 & F-12: tools/list exposes typed ChangeOp / ImportMappingItem schemas and missing properties
+    let tools_resp = rpc("tools/list", json!({}));
+    let tools = tools_resp["result"]["tools"].as_array().unwrap();
+    let find_tool = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("missing tool {name}"))
+    };
+    let st_create = find_tool("xo_state_create");
+    assert!(st_create["inputSchema"]["properties"]["allow_noop"].is_object());
+    assert!(st_create["inputSchema"]["properties"]["ops"]["items"]["properties"]["op"]["enum"].is_array());
+
+    let what_if = find_tool("xo_what_if");
+    assert!(what_if["inputSchema"]["properties"]["state"].is_object());
+    assert!(what_if["inputSchema"]["properties"]["ops"]["items"]["properties"]["op"]["enum"].is_array());
+
+    let meas_imp = find_tool("xo_measurement_import");
+    assert!(meas_imp["inputSchema"]["properties"]["mappings"]["items"]["properties"]["kind"]["enum"].is_array());
+    assert!(meas_imp["inputSchema"]["properties"]["mappings"]["items"]["properties"]["repeat_of"].is_object());
+
+    let meas_cap = find_tool("xo_measurement_capture");
+    assert!(meas_cap["inputSchema"]["properties"]["kind"]["enum"].is_array());
+    assert!(meas_cap["inputSchema"]["properties"]["playback_gain_db"].is_object());
+    assert!(meas_cap["inputSchema"]["properties"]["repeat_of"].is_object());
+
+    // Create a minimal project to exercise tool payloads & strict errors
+    let init_proj = rpc(
+        "tools/call",
+        json!({
+            "name": "xo_project_init",
+            "arguments": { "slug": "r8-proj", "name": "R8 Test", "ways": ["woofer", "tweeter"], "xo_hz": 2200.0 }
+        }),
+    );
+    assert_eq!(init_proj["result"]["isError"], false);
+    // F-11: compact JSON with `"summary"` first
+    let raw_text = init_proj["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!raw_text.contains('\n'), "F-11: tool payload should be compact JSON");
+    assert!(
+        raw_text.starts_with(r#"{"summary":"#),
+        "F-11: tool payload must start with {{\"summary\":, got: {}",
+        &raw_text[..raw_text.len().min(60)]
+    );
+
+    // F-17: xo_state_validate on malformed YAML returns structured valid:false (isError=false)
+    let bad_yaml_val = rpc(
+        "tools/call",
+        json!({
+            "name": "xo_state_validate",
+            "arguments": { "project": "r8-proj", "yaml": ":::not valid yaml[[[" }
+        }),
+    );
+    assert_eq!(bad_yaml_val["result"]["isError"], false, "F-17: parse error must be structured validation result");
+    let bad_yaml_json: Value = serde_json::from_str(bad_yaml_val["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(bad_yaml_json["validation"]["valid"], false);
+    assert_eq!(bad_yaml_json["validation"]["errors"][0]["code"], "yaml_parse_error");
+
+    // F-17: prompts/get crossover_iteration_step on unknown project returns JSON-RPC -32602
+    let bad_prompt = rpc(
+        "prompts/get",
+        json!({ "name": "crossover_iteration_step", "arguments": { "project": "no-such-project", "side": "left" } }),
+    );
+    assert_eq!(bad_prompt["error"]["code"], -32602, "F-17: unknown project prompt must return -32602");
+
+    // F-13: strict parameter validation rejects wrong-typed position, malformed range_hz/band_hz, and empty strings
+    for (tool, args) in [
+        ("xo_pair_match", json!({ "project": "r8-proj", "position": 5 })),
+        ("xo_measurement_curves", json!({ "project": "r8-proj", "measurement": "M0001", "range_hz": [100.0, 200.0, 300.0] })),
+        ("xo_pair_fir", json!({ "project": "r8-proj", "band_hz": "not-a-pair" })),
+        ("xo_sensitivity", json!({ "project": "r8-proj", "state": "S0001", "band": 123 })),
+        ("xo_state_mirror", json!({ "project": "r8-proj", "from": "S0001", "to_side": "" })),
+    ] {
+        let resp = rpc("tools/call", json!({ "name": tool, "arguments": args }));
+        assert_eq!(
+            resp["result"]["isError"], true,
+            "F-13: expected isError=true for {tool} with invalid args {args}, got {resp}"
+        );
+    }
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    let _ = fs::remove_dir_all(&tmp);
+}

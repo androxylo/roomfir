@@ -150,9 +150,44 @@ pub fn dispatch_xo_tool(
         "xo_pair_fir" => call_xo_pair_fir(args, default_xo_root)?,
         other => return Err(format!("Unknown crossover tool: '{other}'")),
     };
-    let text =
-        serde_json::to_string_pretty(&payload).map_err(|e| format!("JSON serialize error: {e}"))?;
+    let text = serialize_compact_summary_first(&payload)?;
     Ok((text, false))
+}
+
+/// F-11: Emit compact JSON with `"summary"` guaranteed first when present so token budgets and
+/// client truncation always preserve the executive summary.
+fn serialize_compact_summary_first(val: &Value) -> Result<String, String> {
+    let Some(obj) = val.as_object() else {
+        return serde_json::to_string(val).map_err(|e| format!("JSON serialize error: {e}"));
+    };
+    if !obj.contains_key("summary") {
+        return serde_json::to_string(val).map_err(|e| format!("JSON serialize error: {e}"));
+    }
+    let mut out = String::from("{");
+    let mut first = true;
+    let mut write_kv = |k: &str, v: &Value| -> Result<(), String> {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        let ks = serde_json::to_string(k).map_err(|e| format!("JSON key error: {e}"))?;
+        let vs = serde_json::to_string(v).map_err(|e| format!("JSON val error: {e}"))?;
+        out.push_str(&ks);
+        out.push(':');
+        out.push_str(&vs);
+        Ok(())
+    };
+    if let Some(sv) = obj.get("summary") {
+        write_kv("summary", sv)?;
+    }
+    for (k, v) in obj {
+        if k == "summary" {
+            continue;
+        }
+        write_kv(k, v)?;
+    }
+    out.push('}');
+    Ok(out)
 }
 
 pub fn xo_resource_definitions() -> Vec<Value> {
@@ -287,13 +322,18 @@ pub fn handle_xo_prompt_get(
     let (store, root_source) = match open_xo_store(project, xo_root_arg.as_deref(), default_xo_root)
     {
         Ok(v) => v,
-        Err(e) => return Some(Err((-32603, e))),
+        // F-17: unknown/unopenable caller-supplied project is -32602 (Invalid params), not -32603
+        Err(e) => return Some(Err((-32602, e))),
     };
     let status = match project_status(&store, root_source) {
         Ok(s) => s,
         Err(e) => return Some(Err((-32603, e))),
     };
-    let ledger = load_problems_ledger(&store).unwrap_or_default();
+    // F-18: do not silently swallow a corrupt problems ledger
+    let ledger = match load_problems_ledger(&store) {
+        Ok(l) => l,
+        Err(e) => return Some(Err((-32603, format!("failed to load problems ledger: {e}")))),
+    };
     let target_side = ProblemSide::from(side);
     let mut top_probs: Vec<String> = ledger
         .problems
@@ -734,17 +774,34 @@ fn call_xo_state_validate(args: &Value, default_xo_root: Option<&Path>) -> Resul
     } else {
         None
     };
-    let report = validate_yaml_str(yaml, proj_yaml.as_deref())?;
-    let summary = format!(
-        "Validation {}: {} error(s), {} warning(s).",
-        if report.valid { "PASSED" } else { "FAILED" },
-        report.errors.len(),
-        report.warnings.len()
-    );
-    Ok(json!({
-        "summary": summary,
-        "validation": report,
-    }))
+    // F-17: structural YAML deserialization failures return valid:false with errors[] rather than isError:true
+    match validate_yaml_str(yaml, proj_yaml.as_deref()) {
+        Ok(report) => {
+            let summary = format!(
+                "Validation {}: {} error(s), {} warning(s).",
+                if report.valid { "PASSED" } else { "FAILED" },
+                report.errors.len(),
+                report.warnings.len()
+            );
+            Ok(json!({
+                "summary": summary,
+                "validation": report,
+            }))
+        }
+        Err(parse_err) => Ok(json!({
+            "summary": format!("Validation FAILED: 1 error(s), 0 warning(s) ({parse_err})."),
+            "validation": {
+                "valid": false,
+                "errors": [{
+                    "severity": "error",
+                    "code": "yaml_parse_error",
+                    "path": "$",
+                    "message": parse_err
+                }],
+                "warnings": []
+            },
+        })),
+    }
 }
 
 fn call_xo_state_create(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
@@ -891,7 +948,7 @@ fn call_xo_state_list(args: &Value, default_xo_root: Option<&Path>) -> Result<Va
     let (store, _) = open_from_args(args, default_xo_root)?;
     let side = opt_side(args)?;
     let rows = store.list_states(side)?;
-    let all_meas = list_measurements(&store).unwrap_or_default();
+    let all_meas = list_measurements(&store)?;
     let mut meas_counts: BTreeMap<String, usize> = BTreeMap::new();
     for m in &all_meas {
         if let Some(sid) = &m.state {
@@ -1016,13 +1073,15 @@ fn call_xo_measurement_import(
     for meta in &imported.value {
         match compute_and_store_digest(&store, &meta.id, false, AuthorKind::Mcp) {
             Ok(run) => {
-                let _ = reconcile_problems_for_digest(
+                if let Err(e) = reconcile_problems_for_digest(
                     &store,
                     &run.digest,
                     &proj,
                     &bands,
                     AuthorKind::Mcp,
-                );
+                ) {
+                    all_warnings.push(format!("problem reconciliation for '{}' failed: {e}", meta.id));
+                }
                 digest_summaries.push(json!({
                     "id": meta.id,
                     "side": meta.side,
@@ -1040,9 +1099,11 @@ fn call_xo_measurement_import(
     }
     let ids: Vec<&str> = imported.value.iter().map(|m| m.id.as_str()).collect();
     let summary = format!(
-        "Imported {} measurement(s) [{}] and computed digests immediately.",
+        "Imported {} measurement(s) [{}]; computed {}/{} digest(s).",
         ids.len(),
-        ids.join(", ")
+        ids.join(", "),
+        digest_summaries.len(),
+        ids.len()
     );
     Ok(json!({
         "summary": summary,
@@ -1063,7 +1124,7 @@ fn call_xo_measurement_capture(
         .ok_or_else(|| "missing required parameter 'kind'".to_string())?;
     let active_ways = opt_string_array(args, "active_ways")?
         .ok_or_else(|| "missing required string array 'active_ways'".to_string())?;
-    let position = resolve_position(args, &proj);
+    let position = resolve_position(args, &proj)?;
     let state = opt_str(args, "state")?.map(str::to_string).or_else(|| {
         if !kind.is_networkless() {
             proj.active_state.get(&side).cloned().flatten()
@@ -1405,7 +1466,7 @@ fn call_xo_crossover_evaluate(
         .map(str::to_string)
         .or_else(|| proj.crossovers.first().map(|c| c.id.clone()))
         .ok_or_else(|| "project has no crossovers defined".to_string())?;
-    let position = resolve_position(args, &proj);
+    let position = resolve_position(args, &proj)?;
     let res = evaluate_crossover(&store, side, &state_id, &crossover, &position, AuthorKind::Mcp)?;
     let summary = format!(
         "Crossover {} ({} {}, pos={}): acoustic xo {:.0} Hz, slopes {:.1}/{:.1} dB/oct, phase_diff={:?} deg (basis={:?}).",
@@ -1438,7 +1499,7 @@ fn call_xo_compare(args: &Value, default_xo_root: Option<&Path>) -> Result<Value
         (a.to_string(), b.to_string())
     } else if a.starts_with('S') && b.starts_with('S') {
         let kind = opt_measurement_kind(args, "kind")?.unwrap_or(MeasurementKind::Summed);
-        let pos = resolve_position(args, &proj);
+        let pos = resolve_position(args, &proj)?;
         let all = list_measurements(&store)?;
         let pick = |sid: &str| -> Result<String, String> {
             all.iter()
@@ -1495,7 +1556,7 @@ fn call_xo_iteration_verdict(
             .clone()
             .ok_or_else(|| format!("state '{state_b}' has no parent; pass explicit 'parent'"))?,
     };
-    let position = resolve_position(args, &proj);
+    let position = resolve_position(args, &proj)?;
     let rep =
         evaluate_iteration_verdict(&store, side, &state_a, &state_b, &position, AuthorKind::Mcp)?;
     let summary = format!(
@@ -1600,7 +1661,7 @@ fn call_xo_pair_match(args: &Value, default_xo_root: Option<&Path>) -> Result<Va
     let (store, _) = open_from_args(args, default_xo_root)?;
     let proj = store.load_project()?;
     let kind = opt_measurement_kind(args, "kind")?.unwrap_or(MeasurementKind::Summed);
-    let pos = resolve_position(args, &proj);
+    let pos = resolve_position(args, &proj)?;
     let left_state = opt_str(args, "left_state")?;
     let right_state = opt_str(args, "right_state")?;
     let res = evaluate_pair_match(&store, kind, &pos, left_state, right_state, AuthorKind::Mcp)?;
@@ -1617,7 +1678,7 @@ fn call_xo_session_start(args: &Value, default_xo_root: Option<&Path>) -> Result
     let (store, _) = open_from_args(args, default_xo_root)?;
     let proj = store.load_project()?;
     let side = require_side(args)?;
-    let position = resolve_position(args, &proj);
+    let position = resolve_position(args, &proj)?;
     let notes = opt_str(args, "notes")?.map(str::to_string);
     let rec = start_session(&store, side, position.clone(), notes, AuthorKind::Mcp)?;
     let plan = build_measurement_plan(&store, side, None, Some(&position)).ok();
@@ -1694,7 +1755,7 @@ fn call_xo_timing_fit(args: &Value, default_xo_root: Option<&Path>) -> Result<Va
     let crossover = opt_str(args, "crossover")?
         .map(str::to_string)
         .or_else(|| proj.crossovers.first().map(|c| c.id.clone()));
-    let position = resolve_position(args, &proj);
+    let position = resolve_position(args, &proj)?;
 
     if run {
         let state_id = resolve_state_id(args, &proj)?;
@@ -1883,10 +1944,24 @@ fn call_xo_pair_fir(args: &Value, default_xo_root: Option<&Path>) -> Result<Valu
     req.left_state = opt_str(args, "left_state")?.map(str::to_string);
     req.right_state = opt_str(args, "right_state")?.map(str::to_string);
     req.position = opt_str(args, "position")?.map(str::to_string);
-    if let Some(Value::Array(arr)) = args.get("band_hz")
-        && arr.len() == 2
-        && let (Some(lo), Some(hi)) = (arr[0].as_f64(), arr[1].as_f64())
+    if let Some(v) = args.get("band_hz")
+        && !v.is_null()
     {
+        let arr = v
+            .as_array()
+            .filter(|a| a.len() == 2)
+            .ok_or_else(|| "'band_hz' must be a 2-element array [f_lo, f_hi]".to_string())?;
+        let lo = arr[0]
+            .as_f64()
+            .filter(|f| f.is_finite())
+            .ok_or_else(|| "'band_hz[0]' must be a finite number".to_string())?;
+        let hi = arr[1]
+            .as_f64()
+            .filter(|f| f.is_finite())
+            .ok_or_else(|| "'band_hz[1]' must be a finite number".to_string())?;
+        if lo <= 0.0 || hi <= lo {
+            return Err("'band_hz' must satisfy 0 < f_lo < f_hi".to_string());
+        }
         req.band_hz = [lo, hi];
     }
     if let Some(cap) = opt_f64(args, "max_correction_db")? {
@@ -1941,8 +2016,8 @@ fn require_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
 fn opt_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) if !s.is_empty() => Ok(Some(s.as_str())),
-        Some(Value::String(_)) => Ok(None),
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
+        Some(Value::String(_)) => Err(format!("parameter '{key}' must not be an empty string")),
         Some(_) => Err(format!("parameter '{key}' must be a string")),
     }
 }
@@ -2043,27 +2118,34 @@ fn resolve_state_id(args: &Value, proj: &XoProject) -> Result<String, String> {
         .ok_or_else(|| format!("no active state on side '{}'", side.as_str()))
 }
 
-fn resolve_position(args: &Value, proj: &XoProject) -> String {
-    if let Ok(Some(p)) = opt_str(args, "position") {
-        return p.to_string();
+fn resolve_position(args: &Value, proj: &XoProject) -> Result<String, String> {
+    if let Some(p) = opt_str(args, "position")? {
+        return Ok(p.to_string());
     }
-    proj.measurement
+    Ok(proj
+        .measurement
         .default_position
         .clone()
         .or_else(|| proj.measurement.positions.keys().next().cloned())
-        .unwrap_or_else(|| "P1".to_string())
+        .unwrap_or_else(|| "P1".to_string()))
 }
 
 fn resolve_band_freq_range(args: &Value, proj: &XoProject) -> Result<(f64, f64), String> {
-    if let Some(Value::Array(arr)) = args.get("range_hz")
-        && arr.len() == 2
+    if let Some(v) = args.get("range_hz")
+        && !v.is_null()
     {
+        let arr = v
+            .as_array()
+            .filter(|a| a.len() == 2)
+            .ok_or_else(|| "'range_hz' must be a 2-element array [f_lo, f_hi]".to_string())?;
         let lo = arr[0]
             .as_f64()
-            .ok_or_else(|| "'range_hz[0]' must be a number".to_string())?;
+            .filter(|f| f.is_finite())
+            .ok_or_else(|| "'range_hz[0]' must be a finite number".to_string())?;
         let hi = arr[1]
             .as_f64()
-            .ok_or_else(|| "'range_hz[1]' must be a number".to_string())?;
+            .filter(|f| f.is_finite())
+            .ok_or_else(|| "'range_hz[1]' must be a finite number".to_string())?;
         if lo <= 0.0 || hi <= lo {
             return Err("'range_hz' must satisfy 0 < f_lo < f_hi".to_string());
         }
@@ -2099,6 +2181,74 @@ fn decimate_rows<'a, T>(rows: &'a [&'a T], max_points: usize) -> Vec<&'a T> {
 // ---------------------------------------------------------------------------
 // JSON Schemas for the 32 X8 MCP tools
 // ---------------------------------------------------------------------------
+
+fn measurement_kind_enum() -> Value {
+    json!([
+        "summed",
+        "pair_sum",
+        "driver_solo",
+        "null_reverse",
+        "driver_naked",
+        "naked_probe",
+        "nearfield",
+        "port",
+        "impedance",
+        "distortion",
+        "off_axis"
+    ])
+}
+
+/// F-10: Discoverable JSON schema for `ChangeOp` tagged union (used by `xo_state_create` & `xo_what_if`).
+fn change_op_item_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["op"],
+        "properties": {
+            "op": {
+                "type": "string",
+                "enum": [
+                    "set_value", "replace_part", "bypass", "unbypass", "set_polarity",
+                    "add_block", "remove_block", "replace_block", "move_block",
+                    "set_param", "set_intent", "add_way", "remove_way", "set_driver"
+                ]
+            },
+            "target": { "type": "string", "description": "Dot path e.g. 'tweeter.T_PAD.series' or 'woofer.W_LP.L1'." },
+            "from": { "description": "Optional previous value guard for set_value/set_param." },
+            "to": { "description": "New value with unit (e.g. '4.7R', '6.8uF', '1.2mH') or polarity/spec." },
+            "mode": { "type": "string", "enum": ["short", "open"] },
+            "way": { "type": "string" },
+            "block": { "type": "object" },
+            "block_id": { "type": "string" },
+            "after": { "type": "string", "description": "Insert position ('start' or existing block ID)." },
+            "polarity": { "type": "string", "enum": ["normal", "inverted"] },
+            "driver": { "type": "string" }
+        }
+    })
+}
+
+/// F-10: Discoverable JSON schema for `ImportMappingItem` (used by `xo_measurement_import`).
+fn import_mapping_item_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["side", "kind", "active_ways", "position"],
+        "properties": {
+            "rew_index": { "type": "integer", "minimum": 0, "default": 0 },
+            "side": { "type": "string", "enum": ["left", "right"] },
+            "state": { "type": "string", "description": "State ID Sxxxx (required for networked kinds, omitted for networkless)." },
+            "session": { "type": "string" },
+            "kind": { "type": "string", "enum": measurement_kind_enum() },
+            "active_ways": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "inactive_handling": { "type": "string", "enum": ["disconnected", "shorted", "muted_amp", "active_other_way"] },
+            "polarity_override": { "type": "object", "additionalProperties": { "type": "string", "enum": ["normal", "inverted"] } },
+            "crossover": { "type": "string", "description": "Crossover ID e.g. 'X1' (required for null_reverse/pair_sum)." },
+            "position": { "type": "string" },
+            "mounting": { "type": "string", "enum": ["in_cabinet", "free_air", "baffle"] },
+            "probe": { "type": "object", "properties": { "r": { "type": "string" }, "measured": { "type": "string" } }, "required": ["r"] },
+            "fir": { "type": "string" },
+            "repeat_of": { "type": "string" }
+        }
+    })
+}
 
 pub fn xo_tool_definitions() -> Vec<Value> {
     vec![
@@ -2219,7 +2369,8 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                     "parent": { "type": "string" },
                     "side": { "type": "string", "enum": ["left", "right"] },
                     "title": { "type": "string" },
-                    "ops": { "type": "array", "items": { "type": "object" } },
+                    "ops": { "type": "array", "items": change_op_item_schema(), "minItems": 1 },
+                    "allow_noop": { "type": "boolean", "default": false, "description": "Explicitly allow empty ops (e.g. repeatability clone)." },
                     "rationale": { "type": "string" },
                     "hypothesis": { "type": "string" },
                     "expected": { "type": "array", "items": { "type": "object" } },
@@ -2336,14 +2487,14 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                     "project": { "type": "string" },
                     "xo_root": { "type": "string" },
                     "path": { "type": "string" },
-                    "mappings": { "type": "array", "items": { "type": "object" }, "minItems": 1 }
+                    "mappings": { "type": "array", "items": import_mapping_item_schema(), "minItems": 1 }
                 },
                 "required": ["project", "path", "mappings"]
             }
         }),
         json!({
             "name": "xo_measurement_capture",
-            "description": "Live single-channel crossover measurement capture via WASAPI Exclusive DAC + UMIK microphone (requires confirm_playback=true; enforces D11 hardcoded 800 Hz tweeter floor and stores full mic recording + capture.yaml + digest; supports optional opposite-channel acoustic timing ref chirp).",
+            "description": "Live single-channel crossover measurement capture via WASAPI Exclusive DAC + UMIK microphone (requires confirm_playback=true; enforces D11 hardcoded 800 Hz tweeter floor and -6 dBFS ceiling, stores full mic recording + capture.yaml + digest; supports optional opposite-channel acoustic timing ref chirp).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2352,17 +2503,20 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                     "side": { "type": "string", "enum": ["left", "right"] },
                     "state": { "type": "string" },
                     "session": { "type": "string" },
-                    "kind": { "type": "string" },
+                    "kind": { "type": "string", "enum": measurement_kind_enum() },
                     "active_ways": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
                     "crossover": { "type": "string" },
-                    "polarity_override": { "type": "object" },
+                    "polarity_override": { "type": "object", "additionalProperties": { "type": "string", "enum": ["normal", "inverted"] } },
                     "position": { "type": "string" },
-                    "mounting": { "type": "string" },
-                    "probe": { "type": "object" },
+                    "mounting": { "type": "string", "enum": ["in_cabinet", "free_air", "baffle"] },
+                    "probe": { "type": "object", "properties": { "r": { "type": "string" }, "measured": { "type": "string" } }, "required": ["r"] },
+                    "fir": { "type": "string" },
+                    "repeat_of": { "type": "string" },
                     "start_hz": { "type": "number", "default": DEFAULT_XO_CAPTURE_START_HZ },
                     "end_hz": { "type": "number", "default": DEFAULT_XO_CAPTURE_END_HZ },
                     "duration_s": { "type": "number", "default": DEFAULT_XO_CAPTURE_DURATION_S },
-                    "level_dbfs": { "type": "number", "default": DEFAULT_XO_CAPTURE_LEVEL_DBFS },
+                    "level_dbfs": { "type": "number", "maximum": -6.0, "default": DEFAULT_XO_CAPTURE_LEVEL_DBFS },
+                    "playback_gain_db": { "type": "number", "maximum": 0.0, "default": DEFAULT_XO_PLAYBACK_GAIN_DB },
                     "acoustic_timing_ref": { "type": "boolean", "default": false },
                     "dac_filter": { "type": "string" },
                     "mic_filter": { "type": "string" },
@@ -2384,7 +2538,7 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                     "xo_root": { "type": "string" },
                     "side": { "type": "string", "enum": ["left", "right"] },
                     "state": { "type": "string" },
-                    "kind": { "type": "string" },
+                    "kind": { "type": "string", "enum": measurement_kind_enum() },
                     "position": { "type": "string" },
                     "crossover": { "type": "string" }
                 },
@@ -2660,8 +2814,9 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                     "project": { "type": "string" },
                     "xo_root": { "type": "string" },
                     "parent": { "type": "string" },
+                    "state": { "type": "string", "description": "Alias for parent state ID." },
                     "side": { "type": "string", "enum": ["left", "right"] },
-                    "ops": { "type": "array", "items": { "type": "object" }, "minItems": 1 },
+                    "ops": { "type": "array", "items": change_op_item_schema(), "minItems": 1 },
                     "position": { "type": "string" }
                 },
                 "required": ["project", "ops"]
@@ -2913,10 +3068,11 @@ const XO_PLAYBOOK_MD: &str = r#"# RoomFIR Passive Crossover AI-Agent Playbook
 
 ## Iterative Loop
 1. **Initialize:** `xo_repo_init` (once) -> `xo_project_init` -> `xo_session_start(side="left")`.
-2. **Establish Baseline & Repeatability:** Follow `xo_measurement_plan(side="left")` (naked control + solos + summed + reverse-null + one repeat sweep).
-3. **Inspect & Prioritize:** Run `xo_project_status`, `xo_problems`, `xo_null_test`, `xo_crossover_evaluate`, and `xo_suggest_next`.
-4. **Hypothesize & Make ONE Change:** Call `xo_state_create` with a single physical `ChangeOp`, explicit `hypothesis`, and `expected` deltas. Echo the returned `describe_text` to the human for soldering.
-5. **Measure & Judge:** Follow `xo_measurement_plan`, import with `xo_measurement_import` (digests compute immediately), then run `xo_iteration_verdict`.
-6. **Keep or Revert:** Promote improvements with `xo_state_promote`; revert regressions by branching from the parent state.
-7. **Mirror to Right & Handoff:** Once left converges, call `xo_state_mirror` -> measure right -> run `xo_pair_match` -> check for network faults -> proceed to X12 FIR pair match.
+2. **Establish Baseline & Repeatability:** Follow `xo_measurement_plan(side="left")` (naked control + solos + summed + reverse-null + one repeat sweep). Capture directly via `xo_measurement_capture` (preview first with `plan_only=true`, then `confirm_playback=true`, optionally with `acoustic_timing_ref=true`) or import REW exports via `xo_measurement_import` (digests compute immediately).
+3. **Characterize Drivers & Simulate (X10):** Fit parametric driver impedance `Z(f)` from naked + series-probe + solo ratios via `xo_impedance_estimate`, inspect whole-speaker `Z_in`, EPDR, and resistor power stress via `xo_simulate`, and rank the highest-leverage parts with `xo_sensitivity`.
+4. **Inspect & Prioritize:** Run `xo_project_status`, `xo_problems`, `xo_null_test`, `xo_crossover_evaluate`, and `xo_suggest_next`.
+5. **Predict Before Soldering & Make ONE Change:** Preview candidate `ChangeOp`s with `xo_what_if` (checks predicted band deltas, null depth/freq, and `Z_min`) BEFORE soldering. Then call `xo_state_create` with a single physical `ChangeOp`, explicit `hypothesis`, and `expected` deltas. Echo the returned `describe_text` to the human for soldering.
+6. **Measure & Judge:** Follow `xo_measurement_plan`, capture/import measurements, then run `xo_iteration_verdict`.
+7. **Keep or Revert:** Promote improvements with `xo_state_promote`; revert regressions by branching from the parent state.
+8. **Mirror to Right, Report & Final FIR Pair Match (X11–X12):** Once left converges, call `xo_state_mirror` -> measure right -> run `xo_pair_match` -> check for network faults -> generate a Markdown + SVG report with `xo_report` -> design final L/R matching FIR filters with `xo_pair_fir` and verify with `xo_pair_fir(verify_fir_id=...)`.
 "#;

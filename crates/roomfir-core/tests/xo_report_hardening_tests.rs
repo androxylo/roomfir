@@ -19,6 +19,7 @@ use roomfir_core::xover::ingest::{ImportMappingItem, import_measurements};
 use roomfir_core::xover::plan::project_status;
 use roomfir_core::xover::provenance::{now_utc_iso8601, validate_ntfs_safe_name};
 use roomfir_core::xover::report::generate_xo_report;
+use roomfir_core::xover::simulate::simulate_state;
 use roomfir_core::xover::schema::{
     AuthorKind, BandPlanSpec, CrossoverPoint, DriverSpec, MeasurementDefaults, MeasurementKind,
     MicPosition, Polarity, ProjectGoals, Side, SpeakerSpec, TargetGoal, TargetGoalKind,
@@ -159,8 +160,10 @@ fn x11_example_project_validates_and_xo_report_emits_clean_markdown_and_svg() {
     assert!(md.contains("## Current Circuit Description"));
     assert!(md.contains("## Problems Ledger"));
     assert!(md.contains("## Comparison & Verdict History"));
-    assert!(md.contains("charts/summed_and_null.svg"));
-    assert!(md.contains("charts/electrical_transfer.svg"));
+    assert!(md.contains("charts/report-demo_summed_and_null.svg"));
+    assert!(md.contains("charts/report-demo_electrical_transfer.svg"));
+    assert!(!md.contains("<script>"), "Markdown must escape raw '<script>' tags");
+    assert!(md.contains("&lt;script&gt;"), "expected HTML-escaped title in Markdown");
 
     for cp in &rep.chart_paths {
         let svg = fs::read_to_string(cp).unwrap();
@@ -364,6 +367,81 @@ fn x11_performance_100_measurements_status_under_200ms_and_full_refresh_under_30
         "X11 perf failed: project_status over 100 measurements took {} ms (budget < 200 ms)",
         st_elapsed.as_millis()
     );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn r8_report_markdown_escaping_side_derivation_and_example_lr4_values() {
+    // A-29: Verify checked-in samples/xo/example_2way.xoproj S0001 has textbook ~2200 Hz LR4 corners
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let ex_dir = workspace_root.join("samples/xo/example_2way.xoproj");
+    let ex_store = XoProjectStore::open(&ex_dir).expect("open example project");
+    let sim = simulate_state(&ex_store, "S0001", None).expect("simulate S0001");
+    let w_m6 = sim.ways["woofer"].minus_6db_hz.expect("woofer -6 dB corner");
+    let t_m6 = sim.ways["tweeter"].minus_6db_hz.expect("tweeter -6 dB corner");
+    assert!(
+        (w_m6 - 2200.0).abs() < 300.0,
+        "A-29: example S0001 woofer -6 dB should be near 2200 Hz, got {w_m6:.1} Hz"
+    );
+    assert!(
+        (t_m6 - 2200.0).abs() < 300.0,
+        "A-29: example S0001 tweeter -6 dB should be near 2200 Hz, got {t_m6:.1} Hz"
+    );
+
+    // D-20 & D-21: Markdown escaping of HTML/links/backticks/fences + side derived from state_override + stale chart cleanup
+    let mut tmp = PathBuf::from(std::env::temp_dir());
+    tmp.push(format!("roomfir_xo_r8_report_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let ex_proj = ex_store.load_project().unwrap();
+    let mut s1 = ex_store.load_state("S0001").unwrap();
+    s1.title = "Evil <img src=x onerror=1> [link](javascript:x) ```fence```".into();
+    let mut s2 = ex_store.load_state("S0002").unwrap();
+    s2.title = "Right side <b>clean</b>".into();
+
+    let store = XoProjectStore::init(
+        &tmp,
+        "r8-demo",
+        ex_proj,
+        Some(s1),
+        Some(s2),
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+
+    // Report for S0001 escapes dangerous HTML/link/backtick chars in Markdown
+    let rep_left = generate_xo_report(&store, Some(Side::Left), Some("S0001"), None).unwrap();
+    let md_left = fs::read_to_string(&rep_left.markdown_path).unwrap();
+    assert!(!md_left.contains("<img"), "D-20: raw <img> must be escaped");
+    assert!(md_left.contains("&lt;img"), "D-20: expected HTML-escaped <img>");
+    assert!(!md_left.contains("[link](javascript:x)"), "D-20: markdown link must be escaped");
+
+    // Pre-create a stale summed chart for r8-demo and verify generate_xo_report(side=None, state=Some("S0002"))
+    // derives Side::Right and deletes the stale summed chart since S0002 has no measurements.
+    let stale_chart = store.root().join("reports/charts/r8-demo_summed_and_null.svg");
+    fs::create_dir_all(stale_chart.parent().unwrap()).unwrap();
+    fs::write(&stale_chart, "<svg>stale</svg>").unwrap();
+
+    let rep_right = generate_xo_report(&store, None, Some("S0002"), None).unwrap();
+    assert_eq!(rep_right.side, Side::Right, "D-21: side must be derived from state_override S0002");
+    assert!(!stale_chart.exists(), "D-21: stale summed chart must be deleted when absent");
+    assert_eq!(rep_right.chart_paths.len(), 1);
+    assert!(
+        rep_right.chart_paths[0].ends_with("r8-demo_electrical_transfer.svg"),
+        "D-21: expected slug-scoped chart filename, got {}",
+        rep_right.chart_paths[0]
+    );
+    let md_right = fs::read_to_string(&rep_right.markdown_path).unwrap();
+    assert!(!md_right.contains("<b>clean</b>"), "D-20: raw <b> must be escaped");
+    assert!(md_right.contains("&lt;b&gt;clean&lt;/b&gt;"));
 
     let _ = fs::remove_dir_all(&tmp);
 }

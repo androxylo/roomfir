@@ -208,3 +208,133 @@ fn cli_xo_init_state_create_list_and_diff_on_real_folder() {
 
     let _ = std::fs::remove_dir_all(&xo_root);
 }
+
+#[test]
+fn r8_cli_capture_options_and_project_defaults() {
+    let xo_root = std::env::temp_dir().join(format!("roomfir_xo_cli_r8_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&xo_root);
+    std::fs::create_dir_all(&xo_root).unwrap();
+
+    // Init project
+    let init_out = Command::new(roomfir_bin())
+        .args([
+            "xo",
+            "init",
+            "r8-bench",
+            "--xo-root",
+            xo_root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(init_out.status.success(), "xo init failed: {}", String::from_utf8_lossy(&init_out.stderr));
+
+    // Add a tweeter high-pass filter so S0003 is D11-protected for full-range null_reverse capture
+    let hp_out = Command::new(roomfir_bin())
+        .args([
+            "xo",
+            "state",
+            "create",
+            "--project",
+            "r8-bench",
+            "--xo-root",
+            xo_root.to_str().unwrap(),
+            "--parent",
+            "S0001",
+            "--title",
+            "Add tweeter HP",
+            "--ops-json",
+            r#"[{"op":"add_block","way":"tweeter","block":{"block":"highpass","id":"HP","order":2,"parts":{"C1":{"C":"6.8uF"},"L1":{"L":"0.47mH"}}}}]"#,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(hp_out.status.success(), "add HP state failed: {}", String::from_utf8_lossy(&hp_out.stderr));
+
+    // F-7: xo capture --kind null_reverse --polarity-override tweeter=inverted --plan-only --json
+    let cap_null = Command::new(roomfir_bin())
+        .args([
+            "xo",
+            "capture",
+            "--project",
+            "r8-bench",
+            "--xo-root",
+            xo_root.to_str().unwrap(),
+            "--side",
+            "left",
+            "--state",
+            "S0003",
+            "--kind",
+            "null_reverse",
+            "--ways",
+            "woofer,tweeter",
+            "--polarity-override",
+            "tweeter=inverted",
+            "--crossover",
+            "X1",
+            "--plan-only",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cap_null.status.success(),
+        "F-7 null_reverse plan_only failed: {}",
+        String::from_utf8_lossy(&cap_null.stderr)
+    );
+    let null_json: serde_json::Value = serde_json::from_slice(&cap_null.stdout).unwrap();
+    assert_eq!(null_json["confirm_playback_required"], true);
+    assert!(null_json["wiring_prompt"].as_str().unwrap().contains("tweeter -> Inverted"));
+
+    // F-7: xo capture --kind naked_probe --probe-json '{"r":"10R"}' --mounting in_cabinet --plan-only --json
+    let cap_probe = Command::new(roomfir_bin())
+        .args([
+            "xo",
+            "capture",
+            "--project",
+            "r8-bench",
+            "--xo-root",
+            xo_root.to_str().unwrap(),
+            "--side",
+            "left",
+            "--kind",
+            "naked_probe",
+            "--ways",
+            "woofer",
+            "--probe-json",
+            r#"{"R":"10R"}"#,
+            "--mounting",
+            "in_cabinet",
+            "--plan-only",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cap_probe.status.success(),
+        "F-7 naked_probe plan_only failed: {}",
+        String::from_utf8_lossy(&cap_probe.stderr)
+    );
+    let probe_json: serde_json::Value = serde_json::from_slice(&cap_probe.stdout).unwrap();
+    assert_eq!(probe_json["confirm_playback_required"], true);
+    assert!(probe_json["wiring_prompt"].as_str().unwrap().contains("woofer"));
+
+    // F-8: xo compare rejects mixed Mxxxx and Sxxxx IDs
+    let cmp_bad = Command::new(roomfir_bin())
+        .args([
+            "xo",
+            "compare",
+            "--project",
+            "r8-bench",
+            "--xo-root",
+            xo_root.to_str().unwrap(),
+            "M0001",
+            "S0001",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!cmp_bad.status.success(), "F-8: mixed Mxxxx/Sxxxx compare must fail");
+
+    let _ = std::fs::remove_dir_all(&xo_root);
+}

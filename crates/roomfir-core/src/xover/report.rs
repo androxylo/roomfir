@@ -7,7 +7,7 @@
 //! - Executive status (active & champion states per side, open problems, missing measurements)
 //! - State tree table
 //! - Current circuit description + ASCII ladder (`describe_state`)
-//! - Vector SVG charts (`summed_and_null.svg` and `impedance_and_transfer.svg`)
+//! - Vector SVG charts (`<slug>_summed_and_null.svg` and `<slug>_electrical_transfer.svg`)
 //! - Persistent problems ledger table
 //! - Comparison & verdict history table
 
@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::xover::describe::describe_state;
 use crate::xover::digest::load_curves;
 use crate::xover::ingest::list_measurements;
+use crate::xover::null_test::meas_id_num;
 use crate::xover::plan::project_status;
 use crate::xover::problems::load_problems_ledger;
 use crate::xover::schema::{MeasurementKind, Side, XoComparison};
@@ -44,12 +45,34 @@ pub fn generate_xo_report(
     out_dir_override: Option<&Path>,
 ) -> Result<XoReportOutput, String> {
     let project = store.load_project()?;
-    let side = side_override.unwrap_or(Side::Left);
-    let state_id = state_override
-        .map(String::from)
-        .or_else(|| project.active_state.get(&side).cloned().flatten())
-        .or_else(|| project.active_state.values().flatten().next().cloned())
-        .ok_or_else(|| format!("no active state found for side '{}'", side.as_str()))?;
+    // D-21: derive side from explicit state_override or fallback active_state when side_override is None
+    let (side, state_id) = match (side_override, state_override) {
+        (Some(s), Some(sid)) => (s, sid.to_string()),
+        (None, Some(sid)) => {
+            let st = store.load_state(sid)?;
+            (st.side.unwrap_or(Side::Left), sid.to_string())
+        }
+        (Some(s), None) => {
+            let sid = project
+                .active_state
+                .get(&s)
+                .cloned()
+                .flatten()
+                .ok_or_else(|| format!("no active state found for side '{}'", s.as_str()))?;
+            (s, sid)
+        }
+        (None, None) => {
+            if let Some(sid) = project.active_state.get(&Side::Left).cloned().flatten() {
+                (Side::Left, sid)
+            } else if let Some((&s, Some(sid))) =
+                project.active_state.iter().find(|(_, v)| v.is_some())
+            {
+                (s, sid.clone())
+            } else {
+                return Err("no active state found in project".to_string());
+            }
+        }
+    };
     let state = store.load_state(&state_id)?;
     let status = project_status(store, None)?;
     let states = store.list_states(None)?;
@@ -64,18 +87,34 @@ pub fn generate_xo_report(
     fs::create_dir_all(&charts_dir)
         .map_err(|e| format!("create report charts dir '{}': {e}", charts_dir.display()))?;
 
+    let slug = store.slug();
+    let sum_svg_name = format!("{slug}_summed_and_null.svg");
+    let xfer_svg_name = format!("{slug}_electrical_transfer.svg");
+
     let mut chart_paths = Vec::new();
-    let mut chart_md_links = Vec::new();
+    let mut chart_md_links: Vec<(&str, String)> = Vec::new();
 
-    // Chart 1: Latest summed & reverse-null curves for (side, state_id)
+    // Chart 1: Latest summed & reverse-null curves for (side, state_id) sorted numerically (D-25)
     let all_meas = list_measurements(store)?;
-    let latest_sum = all_meas.iter().rev().find(|m| {
-        m.side == side && m.state.as_deref() == Some(state_id.as_str()) && m.kind == MeasurementKind::Summed
-    });
-    let latest_null = all_meas.iter().rev().find(|m| {
-        m.side == side && m.state.as_deref() == Some(state_id.as_str()) && m.kind == MeasurementKind::NullReverse
-    });
+    let latest_sum = all_meas
+        .iter()
+        .filter(|m| {
+            m.side == side
+                && m.state.as_deref() == Some(state_id.as_str())
+                && m.kind == MeasurementKind::Summed
+        })
+        .max_by(|a, b| meas_id_num(&a.id).cmp(&meas_id_num(&b.id)).then_with(|| a.id.cmp(&b.id)));
+    let latest_null = all_meas
+        .iter()
+        .filter(|m| {
+            m.side == side
+                && m.state.as_deref() == Some(state_id.as_str())
+                && m.kind == MeasurementKind::NullReverse
+        })
+        .max_by(|a, b| meas_id_num(&a.id).cmp(&meas_id_num(&b.id)).then_with(|| a.id.cmp(&b.id)));
 
+    let sum_svg_path = charts_dir.join(&sum_svg_name);
+    let mut wrote_sum_chart = false;
     if let Some(sum_m) = latest_sum
         && let Ok(sum_c) = load_curves(store, &sum_m.id)
     {
@@ -110,14 +149,19 @@ pub fn generate_xo_report(
                 &series,
                 &xo_markers,
             );
-            let svg_path = charts_dir.join("summed_and_null.svg");
-            atomic_write_str(&svg_path, &svg)?;
-            chart_paths.push(svg_path.to_string_lossy().into_owned());
-            chart_md_links.push(("Summed & Reverse-Null Response", "charts/summed_and_null.svg"));
+            atomic_write_str(&sum_svg_path, &svg)?;
+            chart_paths.push(sum_svg_path.to_string_lossy().into_owned());
+            chart_md_links.push(("Summed & Reverse-Null Response", format!("charts/{sum_svg_name}")));
+            wrote_sum_chart = true;
         }
     }
+    // D-21: remove any stale summed_and_null chart when the current state has no summed data
+    if !wrote_sum_chart && sum_svg_path.is_file() {
+        let _ = fs::remove_file(&sum_svg_path);
+    }
 
-    // Chart 2: Simulated transfer & speaker Z_in
+    // Chart 2: Simulated electrical transfer
+    let xfer_svg_path = charts_dir.join(&xfer_svg_name);
     if let Ok(sim) = simulate_state(store, &state_id, None) {
         let mut series: Vec<(String, &'static str, Vec<(f64, f64)>)> = Vec::new();
         let palette = ["#059669", "#7c3aed", "#d97706", "#0284c7"];
@@ -147,10 +191,9 @@ pub fn generate_xo_report(
                 &refs,
                 &xo_markers,
             );
-            let svg_path = charts_dir.join("electrical_transfer.svg");
-            atomic_write_str(&svg_path, &svg)?;
-            chart_paths.push(svg_path.to_string_lossy().into_owned());
-            chart_md_links.push(("Simulated Electrical Transfer", "charts/electrical_transfer.svg"));
+            atomic_write_str(&xfer_svg_path, &svg)?;
+            chart_paths.push(xfer_svg_path.to_string_lossy().into_owned());
+            chart_md_links.push(("Simulated Electrical Transfer", format!("charts/{xfer_svg_name}")));
         }
     }
 
@@ -201,14 +244,19 @@ pub fn generate_xo_report(
     }
     md.push('\n');
 
-    // Current Circuit Description
+    // Current Circuit Description (D-20: escape HTML/links/backticks and use dynamic fence length)
     md.push_str(&format!("## Current Circuit Description (`{}`)\n\n", escape_md(&state_id)));
-    md.push_str(&desc.text);
+    md.push_str(&escape_md_block(&desc.text));
     md.push_str("\n\n");
     if !desc.ascii.is_empty() {
         md.push_str("### ASCII Ladders\n\n");
         for (way_id, ladder) in &desc.ascii {
-            md.push_str(&format!("**Way `{}`:**\n```text\n{}\n```\n\n", escape_md(way_id), ladder));
+            let fence = safe_fence_for(ladder);
+            md.push_str(&format!(
+                "**Way `{}`:**\n{fence}text\n{}\n{fence}\n\n",
+                escape_md(way_id),
+                ladder
+            ));
         }
     }
 
@@ -461,8 +509,63 @@ fn escape_xml(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// Escape user-controlled text for safe Markdown inline/table rendering (D-20):
+/// prevents HTML injection, link injection, table breakage, and inline-code breakout.
 fn escape_md(s: &str) -> String {
-    s.replace('|', "\\|")
-        .replace('\n', " ")
-        .replace('\r', "")
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '|' => out.push_str("\\|"),
+            '[' => out.push_str("\\["),
+            ']' => out.push_str("\\]"),
+            '`' => out.push_str("\\`"),
+            '\n' => out.push(' '),
+            '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Escape multi-line prose blocks while preserving line breaks (D-20).
+fn escape_md_block(s: &str) -> String {
+    s.lines()
+        .map(|line| {
+            let mut out = String::with_capacity(line.len());
+            for ch in line.chars() {
+                match ch {
+                    '&' => out.push_str("&amp;"),
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    '[' => out.push_str("\\["),
+                    ']' => out.push_str("\\]"),
+                    '`' => out.push_str("\\`"),
+                    '\r' => {}
+                    _ => out.push(ch),
+                }
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Choose a backtick fence strictly longer than any contiguous backtick run inside `body` (D-20).
+fn safe_fence_for(body: &str) -> String {
+    let mut max_run = 0usize;
+    let mut cur = 0usize;
+    for ch in body.chars() {
+        if ch == '`' {
+            cur += 1;
+            if cur > max_run {
+                max_run = cur;
+            }
+        } else {
+            cur = 0;
+        }
+    }
+    "`".repeat(max_run.max(2) + 1)
 }

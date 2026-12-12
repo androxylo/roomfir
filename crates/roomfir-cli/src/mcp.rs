@@ -67,13 +67,18 @@ pub fn run_stdio_server(default_xo_root: Option<PathBuf>) -> Result<(), String> 
         if trimmed.is_empty() {
             continue;
         }
+        // F-17: extract JSON-RPC request `id` before catch_unwind so a recovered panic echoes it
+        let recovered_id = serde_json::from_str::<Value>(trimmed)
+            .ok()
+            .and_then(|v| v.get("id").cloned())
+            .unwrap_or(Value::Null);
         let xo_root_ref = default_xo_root.as_deref();
         let resp_opt = match catch_unwind(AssertUnwindSafe(|| {
             handle_json_line_with_root(trimmed, xo_root_ref)
         })) {
             Ok(r) => r,
             Err(_) => Some(json_rpc_error(
-                Value::Null,
+                recovered_id,
                 -32603,
                 "Internal server error (unexpected panic recovered)",
             )),
@@ -151,7 +156,7 @@ pub fn handle_json_line_with_root(line: &str, default_xo_root: Option<&Path>) ->
                     "name": "roomfir",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                "instructions": "Use agent_guide or roomfir://guide/agent-playbook for workflows. Call list_audio_devices first to discover DACs/mics, inspect_measurements or capture_room to characterize speakers (auto-detecting 3-way vs 2-way & dual <100 Hz resonances), design_filters or optimize_room to synthesize 352.8/384 kHz FIRs, and generate_room_report to emit Markdown + 5 SVG plots + structured JSON."
+                "instructions": "Room-correction workflow: read agent_guide or roomfir://guide/agent-playbook, then use list_audio_devices, inspect_measurements/capture_room, design_filters/optimize_room, and generate_room_report. Passive crossover development workflow: read roomfir://xo/playbook and roomfir://xo/language-reference first, then use the xo_* tools (xo_repo_init, xo_project_init, xo_session_start, xo_measurement_plan, xo_measurement_capture/import, xo_impedance_estimate, xo_simulate, xo_what_if, xo_sensitivity, xo_state_create, xo_null_test, xo_crossover_evaluate, xo_iteration_verdict, xo_pair_match, xo_pair_fir, xo_report)."
             }),
         )),
         "ping" => Some(json_rpc_ok(req_id, json!({}))),

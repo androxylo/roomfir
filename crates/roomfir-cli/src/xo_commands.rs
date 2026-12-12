@@ -180,10 +180,10 @@ pub enum XoCommands {
         side: CliSide,
         #[arg(long)]
         state: String,
-        #[arg(long, default_value = "X1")]
-        crossover: String,
-        #[arg(long, default_value = "P1")]
-        position: String,
+        #[arg(long)]
+        crossover: Option<String>,
+        #[arg(long)]
+        position: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -236,8 +236,23 @@ pub enum XoCommands {
         ways: String,
         #[arg(long)]
         crossover: Option<String>,
-        #[arg(long, default_value = "P1")]
-        position: String,
+        /// Optional polarity overrides for null_reverse (repeatable: `--polarity-override tweeter=inverted`, F-7).
+        #[arg(long = "polarity-override")]
+        polarity_override: Vec<String>,
+        /// Optional probe resistor JSON for naked_probe (e.g. `'{"r":"10R","measured":"9.98R"}'`, F-7).
+        #[arg(long)]
+        probe_json: Option<String>,
+        /// Optional driver mounting for naked/probe captures (`in_cabinet`, `free_air`, `baffle`, F-7).
+        #[arg(long)]
+        mounting: Option<String>,
+        /// Optional FIR filter ID (`Fxxxx`) when verifying a matched pair through convolution (F-7).
+        #[arg(long)]
+        fir: Option<String>,
+        /// Optional measurement ID (`Mxxxx`) this capture repeats for repeatability tracking (F-7).
+        #[arg(long)]
+        repeat_of: Option<String>,
+        #[arg(long)]
+        position: Option<String>,
         #[arg(long, default_value_t = DEFAULT_XO_CAPTURE_START_HZ)]
         start_hz: f64,
         #[arg(long, default_value_t = DEFAULT_XO_CAPTURE_END_HZ)]
@@ -299,6 +314,8 @@ pub enum XoCommands {
         a: String,
         b: String,
         #[arg(long)]
+        position: Option<String>,
+        #[arg(long)]
         force: bool,
         #[arg(long)]
         json: bool,
@@ -309,12 +326,12 @@ pub enum XoCommands {
         project: String,
         #[arg(long)]
         xo_root: Option<PathBuf>,
-        #[arg(long, value_enum, default_value_t = CliSide::Left)]
-        side: CliSide,
+        #[arg(long, value_enum)]
+        side: Option<CliSide>,
         #[arg(long)]
         state: Option<String>,
-        #[arg(long, default_value = "P1")]
-        position: String,
+        #[arg(long)]
+        position: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -363,8 +380,8 @@ pub enum XoCommands {
         project: String,
         #[arg(long)]
         xo_root: Option<PathBuf>,
-        #[arg(long, default_value = "P1")]
-        position: String,
+        #[arg(long)]
+        position: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -376,8 +393,8 @@ pub enum XoCommands {
         xo_root: Option<PathBuf>,
         #[arg(long, value_enum)]
         side: CliSide,
-        #[arg(long, default_value = "P1")]
-        position: String,
+        #[arg(long)]
+        position: Option<String>,
         #[arg(long)]
         notes: Option<String>,
         #[arg(long)]
@@ -427,10 +444,10 @@ pub enum XoCommands {
         side: CliSide,
         #[arg(long)]
         state: String,
-        #[arg(long, default_value = "X1")]
-        crossover: String,
-        #[arg(long, default_value = "P1")]
-        position: String,
+        #[arg(long)]
+        crossover: Option<String>,
+        #[arg(long)]
+        position: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -929,12 +946,15 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             json,
         } => {
             let store = open_store(&project, xo_root.as_deref())?;
+            let proj = store.load_project()?;
+            let xo_id = cli_resolve_crossover(crossover, &proj)?;
+            let pos = cli_resolve_position(position, &proj);
             let res = evaluate_crossover(
                 &store,
                 side.into(),
                 &state,
-                &crossover,
-                &position,
+                &xo_id,
+                &pos,
                 AuthorKind::Cli,
             )?;
             if json {
@@ -1037,6 +1057,11 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             kind,
             ways,
             crossover,
+            polarity_override,
+            probe_json,
+            mounting,
+            fir,
+            repeat_of,
             position,
             start_hz,
             end_hz,
@@ -1069,6 +1094,40 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                     None
                 }
             });
+            let mut pol_map = BTreeMap::new();
+            for entry in &polarity_override {
+                let (w, p_str) = entry.split_once('=').ok_or_else(|| {
+                    format!("invalid --polarity-override '{entry}' (expected way=normal|inverted)")
+                })?;
+                let p_val: roomfir_core::xover::schema::Polarity =
+                    serde_json::from_value(serde_json::Value::String(p_str.trim().to_string()))
+                        .map_err(|_| {
+                            format!("invalid polarity '{p_str}' in --polarity-override (expected normal|inverted)")
+                        })?;
+                pol_map.insert(w.trim().to_string(), p_val);
+            }
+            let probe = match probe_json {
+                Some(ref raw) => Some(
+                    serde_json::from_str(raw)
+                        .map_err(|e| format!("invalid --probe-json: {e}"))?,
+                ),
+                None => None,
+            };
+            let mounting_val = match mounting {
+                Some(ref raw) => Some(
+                    serde_json::from_value(serde_json::Value::String(raw.clone()))
+                        .map_err(|_| format!("invalid --mounting '{raw}' (expected in_cabinet|free_air|baffle)"))?,
+                ),
+                None => None,
+            };
+            let resolved_pos = cli_resolve_position(position, &proj);
+            let resolved_xo = crossover.or_else(|| {
+                if matches!(kind_val, MeasurementKind::NullReverse | MeasurementKind::PairSum) {
+                    proj.crossovers.first().map(|c| c.id.clone())
+                } else {
+                    None
+                }
+            });
             let req = XoCaptureRequest {
                 side: s_side,
                 state: resolved_state.clone(),
@@ -1076,14 +1135,14 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 kind: kind_val,
                 active_ways,
                 inactive_handling: Default::default(),
-                polarity_override: BTreeMap::new(),
-                crossover,
-                position,
+                polarity_override: pol_map,
+                crossover: resolved_xo,
+                position: resolved_pos,
                 angle: None,
-                mounting: None,
-                probe: None,
-                fir: None,
-                repeat_of: None,
+                mounting: mounting_val,
+                probe,
+                fir,
+                repeat_of,
                 conditions: None,
                 start_hz,
                 end_hz,
@@ -1232,22 +1291,34 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             xo_root,
             a,
             b,
+            position,
             force,
             json,
         } => {
             let store = open_store(&project, xo_root.as_deref())?;
+            let proj = store.load_project()?;
             let (ma, mb) = if a.starts_with('M') && b.starts_with('M') {
                 (a, b)
-            } else {
+            } else if a.starts_with('S') && b.starts_with('S') {
+                let pos = cli_resolve_position(position, &proj);
                 let all = list_measurements(&store)?;
                 let pick = |sid: &str| -> Result<String, String> {
                     all.iter()
                         .rev()
-                        .find(|m| m.state.as_deref() == Some(sid) && m.kind == MeasurementKind::Summed)
+                        .find(|m| {
+                            m.state.as_deref() == Some(sid)
+                                && m.kind == MeasurementKind::Summed
+                                && m.position == pos
+                        })
                         .map(|m| m.id.clone())
-                        .ok_or_else(|| format!("no summed measurement for state '{sid}'"))
+                        .ok_or_else(|| format!("no summed measurement for state '{sid}' at '{pos}'"))
                 };
                 (pick(&a)?, pick(&b)?)
+            } else {
+                return Err(
+                    "arguments 'a' and 'b' must both be measurement IDs (Mxxxx) or both be state IDs (Sxxxx)"
+                        .to_string(),
+                );
             };
             let _ = load_measurement_meta(&store, &ma)?;
             let res = compare_measurements(&store, &ma, &mb, force, None, AuthorKind::Cli)?;
@@ -1275,15 +1346,27 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
         } => {
             let store = open_store(&project, xo_root.as_deref())?;
             let proj = store.load_project()?;
-            let s: Side = side.into();
-            let sb = state
-                .or_else(|| proj.active_state.get(&s).cloned().flatten())
-                .ok_or_else(|| format!("no active state on side '{}'", s.as_str()))?;
+            let sb = match state {
+                Some(s_id) => s_id,
+                None => {
+                    let s: Side = side.map(Into::into).unwrap_or(Side::Left);
+                    proj.active_state
+                        .get(&s)
+                        .cloned()
+                        .flatten()
+                        .ok_or_else(|| format!("no active state on side '{}'", s.as_str()))?
+                }
+            };
             let st_b = store.load_state(&sb)?;
+            let s: Side = side
+                .map(Into::into)
+                .or(st_b.side)
+                .unwrap_or(Side::Left);
             let sa = st_b
                 .parent
                 .ok_or_else(|| format!("state '{sb}' has no parent"))?;
-            let rep = evaluate_iteration_verdict(&store, s, &sa, &sb, &position, AuthorKind::Cli)?;
+            let pos = cli_resolve_position(position, &proj);
+            let rep = evaluate_iteration_verdict(&store, s, &sa, &sb, &pos, AuthorKind::Cli)?;
             if json {
                 println!(
                     "{}",
@@ -1380,10 +1463,12 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             json,
         } => {
             let store = open_store(&project, xo_root.as_deref())?;
+            let proj = store.load_project()?;
+            let pos = cli_resolve_position(position, &proj);
             let res = evaluate_pair_match(
                 &store,
                 MeasurementKind::Summed,
-                &position,
+                &pos,
                 None,
                 None,
                 AuthorKind::Cli,
@@ -1408,7 +1493,9 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             json,
         } => {
             let store = open_store(&project, xo_root.as_deref())?;
-            let rec = start_session(&store, side.into(), position, notes, AuthorKind::Cli)?;
+            let proj = store.load_project()?;
+            let pos = cli_resolve_position(position, &proj);
+            let rec = start_session(&store, side.into(), pos, notes, AuthorKind::Cli)?;
             if json {
                 println!(
                     "{}",
@@ -1491,12 +1578,15 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             json,
         } => {
             let store = open_store(&project, xo_root.as_deref())?;
+            let proj = store.load_project()?;
+            let xo_id = cli_resolve_crossover(crossover, &proj)?;
+            let pos = cli_resolve_position(position, &proj);
             let eval = evaluate_crossover(
                 &store,
                 side.into(),
                 &state,
-                &crossover,
-                &position,
+                &xo_id,
+                &pos,
                 AuthorKind::Cli,
             )?;
             if json {
@@ -1956,4 +2046,25 @@ fn format_validation_human(file: &Path, report: &ValidationReport) -> String {
         ));
     }
     out
+}
+
+/// F-8: Resolve CLI position default identically to MCP (`project.default_position` -> first -> `"P1"`).
+fn cli_resolve_position(
+    position: Option<String>,
+    proj: &roomfir_core::xover::schema::XoProject,
+) -> String {
+    position
+        .or_else(|| proj.measurement.default_position.clone())
+        .or_else(|| proj.measurement.positions.keys().next().cloned())
+        .unwrap_or_else(|| "P1".to_string())
+}
+
+/// F-8: Resolve CLI crossover default identically to MCP (`project.crossovers.first()`).
+fn cli_resolve_crossover(
+    crossover: Option<String>,
+    proj: &roomfir_core::xover::schema::XoProject,
+) -> Result<String, String> {
+    crossover
+        .or_else(|| proj.crossovers.first().map(|c| c.id.clone()))
+        .ok_or_else(|| "project has no crossovers defined".to_string())
 }
