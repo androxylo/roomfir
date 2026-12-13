@@ -595,7 +595,9 @@ pub fn load_measurement_meta(
         .map_err(|e| format!("failed to parse measurement '{id}' meta.yaml: {e}"))
 }
 
-/// List all measurement metadata records in the project, sorted by ID.
+/// List all measurement metadata records in the project, sorted numerically by ID.
+/// Stray non-ID folders (e.g. `M0001 copy` or OS metadata folders) are skipped rather than
+/// aborting the whole project listing (B2-11).
 pub fn list_measurements(store: &XoProjectStore) -> Result<Vec<XoMeasurementMeta>, String> {
     let dir = store.root().join("measurements");
     if !dir.is_dir() {
@@ -606,8 +608,19 @@ pub fn list_measurements(store: &XoProjectStore) -> Result<Vec<XoMeasurementMeta
         .flatten()
         .filter(|e| e.path().join("meta.yaml").is_file())
         .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| validate_xo_id(name).is_ok())
         .collect();
-    ids.sort();
+    ids.sort_by(|a, b| {
+        fn sort_key(s: &str) -> (u8, u64, &str) {
+            if let Some(rest) = s.strip_prefix('M')
+                && let Ok(n) = rest.parse::<u64>()
+            {
+                return (0, n, s);
+            }
+            (1, 0, s)
+        }
+        sort_key(a).cmp(&sort_key(b))
+    });
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         out.push(load_measurement_meta(store, &id)?);

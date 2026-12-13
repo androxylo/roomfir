@@ -7,11 +7,12 @@
 //! lifecycle (`init`, `create`, `create_from_yaml`, `mirror`, `activate`, `promote`, `abandon`)
 //! (§3.1, §3.4, §3.5, §5.1, §5.4, §5.7).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -95,15 +96,56 @@ pub fn atomic_write_str(path: &Path, text: &str) -> Result<(), String> {
 ///   dead, and only unlinks `.lock` on Drop if the lock token still belongs to this holder.
 pub struct ProjectLock {
     path: PathBuf,
+    in_proc_key: PathBuf,
     #[cfg(not(windows))]
     token: String,
     _file: File,
 }
 
+fn held_locks() -> &'static Mutex<HashSet<PathBuf>> {
+    static HELD: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    HELD.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn lock_identity_key(lock_path: &Path) -> PathBuf {
+    let parent = lock_path
+        .parent()
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .unwrap_or_else(|| lock_path.parent().unwrap_or(Path::new(".")).to_path_buf());
+    parent.join(lock_path.file_name().unwrap_or_default())
+}
+
 fn current_lock_host() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "local".to_string())
+    if let Ok(v) = std::env::var("COMPUTERNAME") {
+        let t = v.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    if let Ok(v) = std::env::var("HOSTNAME") {
+        let t = v.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(etc) = std::fs::read_to_string("/etc/hostname") {
+            let t = etc.trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+        if let Ok(out) = std::process::Command::new("uname").arg("-n").output()
+            && out.status.success()
+        {
+            let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !t.is_empty() {
+                return t;
+            }
+        }
+    }
+    "local".to_string()
 }
 
 #[cfg(not(windows))]
@@ -124,32 +166,63 @@ fn is_unix_pid_alive(pid: u32) -> bool {
         .unwrap_or(true)
 }
 
+#[cfg(not(windows))]
+fn is_empty_lock_stale(lock_path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(lock_path) else {
+        return false;
+    };
+    if meta.len() > 0 {
+        return false;
+    }
+    meta.modified()
+        .ok()
+        .and_then(|m| SystemTime::now().duration_since(m).ok())
+        .map(|age| age >= Duration::from_secs(5))
+        .unwrap_or(false)
+}
+
 impl ProjectLock {
     /// Try once without waiting (used by read-only `open()` to skip tmp cleanup if a writer is active).
     pub fn try_acquire(project_dir: &Path) -> Result<Self, String> {
         Self::acquire_with_timeout(project_dir, Duration::ZERO)
     }
 
-    /// Acquire the exclusive project lock with bounded backoff retry on transient contention (B-23).
+    /// Acquire the exclusive project lock with bounded backoff retry on transient contention (B-23, B2-12).
     pub fn acquire(project_dir: &Path) -> Result<Self, String> {
-        Self::acquire_with_timeout(project_dir, Duration::from_millis(400))
+        Self::acquire_with_timeout(project_dir, Duration::from_secs(5))
     }
 
     pub fn acquire_with_timeout(project_dir: &Path, timeout: Duration) -> Result<Self, String> {
         let lock_path = project_dir.join(".lock");
+        let in_proc_key = lock_identity_key(&lock_path);
+        {
+            let mut guard = held_locks().lock().unwrap_or_else(|e| e.into_inner());
+            if !guard.insert(in_proc_key.clone()) {
+                return Err(format!(
+                    "project '{}' is already locked by this process (pid {})",
+                    project_dir.display(),
+                    std::process::id()
+                ));
+            }
+        }
+
         let host = current_lock_host();
         let pid = std::process::id();
         let token = format!("pid={pid}\nhost={host}\n");
         let deadline = Instant::now() + timeout;
+        let mut sleep_ms = 15u64;
 
         loop {
-            match Self::try_acquire_once(project_dir, &lock_path, &token, pid, &host) {
+            match Self::try_acquire_once(project_dir, &lock_path, &in_proc_key, &token, pid, &host) {
                 Ok(lock) => return Ok(lock),
                 Err((err, retryable)) => {
                     if !retryable || Instant::now() >= deadline {
+                        let mut guard = held_locks().lock().unwrap_or_else(|e| e.into_inner());
+                        guard.remove(&in_proc_key);
                         return Err(err);
                     }
-                    std::thread::sleep(Duration::from_millis(25));
+                    std::thread::sleep(Duration::from_millis(sleep_ms));
+                    sleep_ms = (sleep_ms * 2).min(100);
                 }
             }
         }
@@ -158,6 +231,7 @@ impl ProjectLock {
     fn try_acquire_once(
         project_dir: &Path,
         lock_path: &Path,
+        in_proc_key: &Path,
         token: &str,
         pid: u32,
         host: &str,
@@ -180,6 +254,7 @@ impl ProjectLock {
                     let _ = f.sync_all();
                     Ok(Self {
                         path: lock_path.to_path_buf(),
+                        in_proc_key: in_proc_key.to_path_buf(),
                         _file: f,
                     })
                 }
@@ -211,12 +286,14 @@ impl ProjectLock {
                 let _ = f.sync_all();
                 return Ok(Self {
                     path: lock_path.to_path_buf(),
+                    in_proc_key: in_proc_key.to_path_buf(),
                     token: token.to_string(),
                     _file: f,
                 });
             }
 
-            // Inspect existing lock to detect and reclaim stale locks from dead same-host PIDs (B-3).
+            // Inspect existing lock to detect and reclaim stale locks from dead same-host PIDs
+            // or crashed empty locks older than 5s (B-3, B2-3).
             if let Ok(content) = std::fs::read_to_string(lock_path) {
                 let mut lock_pid: Option<u32> = None;
                 let mut lock_host: Option<String> = None;
@@ -234,7 +311,9 @@ impl ProjectLock {
                     .as_deref()
                     .map(|h| h == host)
                     .unwrap_or(true);
-                if same_host && let Some(owner_pid) = lock_pid {
+                let should_reclaim = if content.trim().is_empty() {
+                    is_empty_lock_stale(lock_path)
+                } else if same_host && let Some(owner_pid) = lock_pid {
                     if owner_pid == pid {
                         return Err((
                             format!(
@@ -244,25 +323,51 @@ impl ProjectLock {
                             false,
                         ));
                     }
-                    if !is_unix_pid_alive(owner_pid) {
-                        // Reclaim stale lock via rename + remove so concurrent reclaimers don't race.
-                        let stale_tmp = lock_path.with_extension(format!("stale.{pid}"));
-                        if std::fs::rename(lock_path, &stale_tmp).is_ok() {
-                            let _ = std::fs::remove_file(&stale_tmp);
-                            if let Ok(mut f) = OpenOptions::new()
+                    !is_unix_pid_alive(owner_pid)
+                } else {
+                    false
+                };
+
+                if should_reclaim {
+                    // Serialize stale-lock reclaim via `.lock.reclaim` (`create_new`) and re-verify
+                    // that `.lock` still has the exact stale content before unlinking (B2-3).
+                    let reclaim_guard = project_dir.join(".lock.reclaim");
+                    if let Ok(_guard_file) = OpenOptions::new()
+                        .create_new(true)
+                        .write(true)
+                        .open(&reclaim_guard)
+                    {
+                        let still_stale = std::fs::read_to_string(lock_path)
+                            .map(|cur| {
+                                if content.trim().is_empty() {
+                                    cur.trim().is_empty() && is_empty_lock_stale(lock_path)
+                                } else {
+                                    cur == content
+                                }
+                            })
+                            .unwrap_or(false);
+                        if still_stale {
+                            let _ = std::fs::remove_file(lock_path);
+                        }
+                        let _ = std::fs::remove_file(&reclaim_guard);
+
+                        if still_stale
+                            && let Ok(mut f) = OpenOptions::new()
                                 .create_new(true)
                                 .write(true)
                                 .open(lock_path)
-                            {
-                                let _ = f.write_all(token.as_bytes());
-                                let _ = f.sync_all();
-                                return Ok(Self {
-                                    path: lock_path.to_path_buf(),
-                                    token: token.to_string(),
-                                    _file: f,
-                                });
-                            }
+                        {
+                            let _ = f.write_all(token.as_bytes());
+                            let _ = f.sync_all();
+                            return Ok(Self {
+                                path: lock_path.to_path_buf(),
+                                in_proc_key: in_proc_key.to_path_buf(),
+                                token: token.to_string(),
+                                _file: f,
+                            });
                         }
+                    } else if is_empty_lock_stale(&reclaim_guard) {
+                        let _ = std::fs::remove_file(&reclaim_guard);
                     }
                 }
             }
@@ -295,6 +400,8 @@ impl Drop for ProjectLock {
             // FILE_FLAG_DELETE_ON_CLOSE removes `.lock` automatically when `_file` closes.
             let _ = &self.path;
         }
+        let mut guard = held_locks().lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&self.in_proc_key);
     }
 }
 
@@ -1466,7 +1573,9 @@ impl XoProjectStore {
     }
 
     /// Read append-only multi-document YAML entries from `journal.yaml`, tolerating a torn
-    /// trailing partial document left by a mid-write crash (B-4). Returns `(events, skipped_tail)`.
+    /// trailing partial document left by a mid-write crash (B-4, B2-1, B2-2).
+    /// Uses `serde_yaml::Deserializer` document-by-document so multi-line summaries containing
+    /// indented `---` never corrupt the stream. Returns `(events, skipped_tail)`.
     pub fn read_journal_tolerant(&self) -> Result<(Vec<JournalEvent>, usize), String> {
         let p = self.root.join("journal.yaml");
         if !p.is_file() {
@@ -1475,54 +1584,46 @@ impl XoProjectStore {
         let text = std::fs::read_to_string(&p)
             .map_err(|e| format!("read journal.yaml: {e}"))?;
 
-        // Split on YAML document markers (`---` on its own line) so a truncated last doc does
-        // not poison every earlier valid document (B-4).
-        let mut docs: Vec<String> = Vec::new();
-        let mut cur = String::new();
-        for line in text.lines() {
-            if line.trim() == "---" {
-                if !cur.trim().is_empty() {
-                    docs.push(std::mem::take(&mut cur));
-                }
-            } else {
-                cur.push_str(line);
-                cur.push('\n');
-            }
-        }
-        if !cur.trim().is_empty() {
-            docs.push(cur);
-        }
-
-        let total = docs.len();
-        let mut events = Vec::with_capacity(total);
+        let mut events = Vec::new();
         let mut skipped_tail = 0usize;
-        for (idx, doc_text) in docs.into_iter().enumerate() {
-            match serde_yaml::from_str::<serde_yaml::Value>(&doc_text) {
+        let mut pending_err: Option<String> = None;
+        let mut doc_idx = 0usize;
+
+        for doc in serde_yaml::Deserializer::from_str(&text) {
+            doc_idx += 1;
+            if let Some(prev_err) = pending_err.take() {
+                return Err(prev_err);
+            }
+            match serde_yaml::Value::deserialize(doc) {
                 Ok(val) => {
                     if val.is_null() {
                         continue;
                     }
                     match serde_yaml::from_value::<JournalEvent>(val) {
                         Ok(ev) => events.push(ev),
-                        Err(_) if idx + 1 == total => {
-                            skipped_tail += 1;
-                        }
                         Err(e) => {
-                            return Err(format!(
-                                "deserialize journal event at doc {}: {e}",
-                                idx + 1
-                            ));
+                            pending_err =
+                                Some(format!("deserialize journal event at doc {doc_idx}: {e}"));
                         }
                     }
                 }
-                Err(_) if idx + 1 == total => {
-                    // Torn trailing write from a crash/power-loss: keep the valid prefix!
-                    skipped_tail += 1;
-                }
                 Err(e) => {
-                    return Err(format!("parse journal document {}: {e}", idx + 1));
+                    let err_offset = e.location().map(|l| l.index()).unwrap_or(text.len());
+                    let tail = text.get(err_offset..).unwrap_or("");
+                    let has_following_doc = tail
+                        .lines()
+                        .skip(1)
+                        .any(|line| line == "---" || line == "---\r");
+                    if has_following_doc {
+                        return Err(format!("parse journal document {doc_idx}: {e}"));
+                    }
+                    skipped_tail += 1;
+                    break;
                 }
             }
+        }
+        if pending_err.is_some() {
+            skipped_tail += 1;
         }
         Ok((events, skipped_tail))
     }
@@ -1631,7 +1732,41 @@ impl XoProjectStore {
         )
     }
 
+    /// Repair a torn trailing document in `journal.yaml` before appending a new entry so the
+    /// torn tail never becomes an interior corrupted document on subsequent appends (B2-2).
+    fn repair_torn_journal_tail_unlocked(&self) -> Result<bool, String> {
+        let (events, skipped) = self.read_journal_tolerant()?;
+        if skipped == 0 {
+            return Ok(false);
+        }
+        let p = self.root.join("journal.yaml");
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let backup = self.root.join(format!("journal.yaml.torn-{ts}"));
+        let _ = std::fs::copy(&p, &backup);
+
+        let mut rebuilt = String::new();
+        for (idx, ev) in events.iter().enumerate() {
+            let yaml = serde_yaml::to_string(ev)
+                .map_err(|e| format!("re-serialize journal event during repair: {e}"))?;
+            let body = yaml.replace("\r\n", "\n");
+            if idx > 0 {
+                rebuilt.push('\n');
+            }
+            rebuilt.push_str("---\n");
+            rebuilt.push_str(&body);
+        }
+        atomic_write_str(&p, &rebuilt)?;
+        Ok(true)
+    }
+
     pub(crate) fn append_journal_unlocked(&self, event: &JournalEvent) -> Result<(), String> {
+        // B2-2: truncate/archive any torn trailing document before appending so it cannot become
+        // an interior parse failure on the next allocation.
+        self.repair_torn_journal_tail_unlocked()?;
+
         let yaml = serde_yaml::to_string(event)
             .map_err(|e| format!("serialize journal event: {e}"))?;
         let p = self.root.join("journal.yaml");

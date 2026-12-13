@@ -950,3 +950,95 @@ fn r2_step2_hygiene_redaction_binary_middle_utf8_split_and_git_repo_safety() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn r2_step3_journal_multiline_separator_torn_tail_repair_and_stray_measurement_dir() {
+    use roomfir_core::xover::ingest::list_measurements;
+    use std::io::Write;
+
+    let tmp = temp_test_dir("r2_step3");
+    let store = XoProjectStore::init(
+        &tmp,
+        "journal-hard",
+        sample_project(),
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+
+    // 1. B2-1: multi-line summary containing `---` on its own line must NOT corrupt journal!
+    let proj = store.load_project().unwrap();
+    store
+        .update_project(proj, "Before\n---\nAfter separator", AuthorKind::Cli)
+        .unwrap();
+    let (evs, skipped) = store.read_journal_tolerant().unwrap();
+    assert_eq!(skipped, 0, "B2-1: multi-line summary with `---` must parse cleanly");
+    assert!(
+        evs.iter().any(|e| e.summary.contains("Before\n---\nAfter separator")),
+        "B2-1: summary containing `---` must round-trip intact: {evs:?}"
+    );
+    // And subsequent state allocation still works cleanly!
+    let s3 = store
+        .create_state_from_ops(
+            "S0001",
+            vec![ChangeOp::SetPolarity {
+                way: "tweeter".into(),
+                to: Polarity::Inverted,
+            }],
+            "after multiline".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            true,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+    assert_eq!(s3.id, "S0003");
+
+    // 2. B2-2: torn tail followed by THREE sequential allocations MUST repair the tail and never
+    //    turn it into an interior corruption error!
+    let mut jf = std::fs::OpenOptions::new()
+        .append(true)
+        .open(store.root().join("journal.yaml"))
+        .unwrap();
+    jf.write_all(b"\n---\ntimestamp: 2026-12-13T00:00:00Z\naction: \"unterminated")
+        .unwrap();
+    drop(jf);
+
+    for expected_id in ["S0004", "S0005", "S0006"] {
+        let st = store
+            .create_state_from_ops(
+                "S0001",
+                vec![ChangeOp::SetPolarity {
+                    way: "tweeter".into(),
+                    to: Polarity::Inverted,
+                }],
+                format!("after torn tail {expected_id}"),
+                None,
+                None,
+                Vec::new(),
+                None,
+                true,
+                AuthorKind::Cli,
+            )
+            .unwrap()
+            .value;
+        assert_eq!(st.id, expected_id);
+    }
+    let (evs_after, skipped_after) = store.read_journal_tolerant().unwrap();
+    assert_eq!(skipped_after, 0, "B2-2: torn tail must be repaired cleanly on next append");
+    assert!(evs_after.len() >= 5);
+
+    // 3. B2-11: stray non-ID folder inside measurements/ (e.g. "M0001 copy") must not break list_measurements
+    let stray = store.root().join("measurements").join("M0001 copy");
+    std::fs::create_dir_all(&stray).unwrap();
+    std::fs::write(stray.join("meta.yaml"), "invalid: true\n").unwrap();
+    let listed = list_measurements(&store).unwrap();
+    assert!(listed.is_empty(), "B2-11: stray folder must be skipped cleanly");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
