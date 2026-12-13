@@ -628,11 +628,17 @@ pub fn generate_xo_report(
                             details.push(format!("gated SNR {snr:.1} dB"));
                         }
                         if let Some(ref xo) = dig.crossover_eval {
+                            let sa = xo
+                                .slope_a_db_oct
+                                .map(|v| format!("{v:.1}"))
+                                .unwrap_or_else(|| "n/a".to_string());
+                            let sb = xo
+                                .slope_b_db_oct
+                                .map(|v| format!("{v:.1}"))
+                                .unwrap_or_else(|| "n/a".to_string());
                             details.push(format!(
-                                "XO {:.0} Hz, slopes {:.1}/{:.1} dB/oct, phase {:?}°",
+                                "XO {:.0} Hz, slopes {sa}/{sb} dB/oct, phase {:?}°",
                                 xo.acoustic_xo_hz,
-                                xo.slope_a_db_oct,
-                                xo.slope_b_db_oct,
                                 xo.phase_diff_at_xo_deg
                             ));
                         }

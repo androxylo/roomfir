@@ -970,14 +970,22 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                         .map_err(|e| format!("JSON serialize failed: {e}"))?
                 );
             } else {
+                let sa = res
+                    .summary
+                    .slope_a_db_oct
+                    .map(|v| format!("{v:.1}"))
+                    .unwrap_or_else(|| "n/a".to_string());
+                let sb = res
+                    .summary
+                    .slope_b_db_oct
+                    .map(|v| format!("{v:.1}"))
+                    .unwrap_or_else(|| "n/a".to_string());
                 println!(
-                    "Crossover {} ({}): xo={:.0} Hz, level={:.1} dB, slopes={:.1}/{:.1} dB/oct, phase_diff={:?} deg (basis={:?})",
+                    "Crossover {} ({}): xo={:.0} Hz, level={:.1} dB, slopes={sa}/{sb} dB/oct, phase_diff={:?} deg (basis={:?})",
                     res.summary.crossover,
                     state,
                     res.summary.acoustic_xo_hz,
                     res.summary.level_at_xo_db,
-                    res.summary.slope_a_db_oct,
-                    res.summary.slope_b_db_oct,
                     res.summary.phase_diff_at_xo_deg,
                     res.summary.timing_basis
                 );

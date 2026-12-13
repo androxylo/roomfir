@@ -123,8 +123,9 @@ pub fn deconvolve_sweep(
     // H2: Search for the direct-arrival peak only across physically plausible arrival latencies:
     // - Lower bound: up to min(n_inv/8, 250 ms) before zero-lag (keeps H2 pre-impulses out).
     // - Upper bound: when a tail buffer is present (`n_rec > n_inv`), bound to the latest start
-    //   where a complete sweep still fits (`n_rec - n_inv`), capped at `max(25% of sweep, 1.25 s)`
-    //   so late tail noise bursts or neighbouring transients cannot hijack `lag_samples`.
+    //   where a complete sweep still fits (`n_rec - n_inv`), capped at `max(25% of sweep, 2.0 s)`
+    //   so late tail noise bursts or neighbouring transients cannot hijack `lag_samples` while
+    //   still accommodating WASAPI's lead silence + pre-roll (C2-10).
     let expected_zero_lag = n_inv - 1;
     let max_neg_lag = (n_inv / 8).min((0.25 * fs).round() as usize);
     let search_lo = expected_zero_lag.saturating_sub(max_neg_lag);
@@ -270,22 +271,29 @@ pub fn deconvolve_sweep(
         Ok(e)
     };
 
-    // Estimate background noise power per bin in a quiet harmonic-free region.
-    // Use the quieter of:
-    //  1) pre-H5 (`peak_idx - L*ln(5) - 60ms`), and
-    //  2) the harmonic-free gap between H2 and the direct impulse (`peak_idx - min(100ms, 0.5*L*ln(2))`)
-    //     when `L*ln(2) >= 120ms`, so USB-mic stream-open transients at t=0 don't pollute pre-H5.
+    // Estimate background noise power per bin in a quiet harmonic-free region (C2-8, C2-9).
+    // Compare pre-H5 (`peak_idx - L*ln(5) - 60ms`) against the harmonic-free gap between H2 and
+    // the direct impulse (`peak_idx - min(100ms, 0.5*L*ln(2))`). If pre-H5 is polluted by a
+    // USB-mic stream-open transient (>6 dB louder than the H2 gap), switch ALL downstream noise
+    // estimates (SNR, harmonic `nk_e`, and harmonic noise-floor curve) to the cleaner gap window;
+    // when both are clean/comparable, keep pre-H5 and use the mean of both for SNR to avoid `min`
+    // upward bias (C2-8).
     let h5_offset = (sweep.rate_l_s * (5.0_f64).ln() * fs).round() as usize;
-    let noise_center = peak_idx.saturating_sub(h5_offset + (0.060 * fs) as usize);
-    let noise_half = fund_win_half
-        .min(noise_center)
-        .min(conv_len.saturating_sub(1 + noise_center));
-    // Keep the SNR evaluation band inside the active sweep interior (`1.25*f_start .. 0.75*f_end`)
-    // rather than `4.0*f_start` so band-limited crossover/tweeter sweeps still include their passband.
-    let f_base_hi = (sweep.config.end_hz * 0.75).min(15_000.0).max(300.0);
+    let pre_h5_center = peak_idx.saturating_sub(h5_offset + (0.060 * fs) as usize);
+    let pre_h5_half = fund_win_half
+        .min(pre_h5_center)
+        .min(conv_len.saturating_sub(1 + pre_h5_center));
+
+    // C2-9: keep the SNR band strictly inside the active sweep interior (`1.25*start .. 0.75*end`)
+    // without absolute 150/300 Hz floors that would push LF-only sweeps out of band.
+    let f_base_hi = (sweep.config.end_hz * 0.75)
+        .min(15_000.0)
+        .max(sweep.config.start_hz * 1.15);
+    let lf_floor = if f_base_hi >= 600.0 { 150.0 } else { 20.0 };
     let f_base_lo = (sweep.config.start_hz * 1.25)
-        .max(150.0)
-        .min(f_base_hi / 1.5);
+        .max(lf_floor)
+        .min(f_base_hi / 1.5)
+        .max(sweep.config.start_hz);
     let fund_energy = band_energy(
         peak_idx,
         fund_win_half,
@@ -295,28 +303,29 @@ pub fn deconvolve_sweep(
         &mut h_spec,
         &mut h_scratch,
     )?;
-    let mut noise_energy = if noise_half >= 32 {
-        band_energy(
-            noise_center,
-            noise_half,
+    let pre_h5_energy = if pre_h5_half >= 32 {
+        Some(band_energy(
+            pre_h5_center,
+            pre_h5_half,
             f_base_lo,
             f_base_hi,
             &mut h_buf,
             &mut h_spec,
             &mut h_scratch,
-        )?
+        )?)
     } else {
-        1e-24
+        None
     };
+
     let h2_gap_s = sweep.rate_l_s * (2.0_f64).ln();
-    if h2_gap_s >= 0.12 {
+    let gap_candidate = if h2_gap_s >= 0.12 {
         let gap_offset = ((0.5 * h2_gap_s).min(0.100) * fs).round() as usize;
         let gap_center = peak_idx.saturating_sub(gap_offset);
         let gap_half = fund_win_half
             .min(gap_center)
             .min(conv_len.saturating_sub(1 + gap_center));
-        if gap_half >= 32
-            && let Ok(gap_e) = band_energy(
+        if gap_half >= 32 {
+            band_energy(
                 gap_center,
                 gap_half,
                 f_base_lo,
@@ -325,10 +334,32 @@ pub fn deconvolve_sweep(
                 &mut h_spec,
                 &mut h_scratch,
             )
-        {
-            noise_energy = noise_energy.min(gap_e);
+            .ok()
+            .map(|e| (gap_center, gap_half, e))
+        } else {
+            None
         }
-    }
+    } else {
+        None
+    };
+
+    let (noise_center, noise_half, noise_energy) = match (pre_h5_energy, gap_candidate) {
+        (Some(e_pre), Some((g_ctr, g_half, e_gap))) => {
+            if e_gap < e_pre * 0.25 {
+                // Pre-H5 is >6 dB louder (polluted by stream-open transient): use gap everywhere.
+                (g_ctr, g_half, e_gap)
+            } else if e_pre < e_gap * 0.25 {
+                // Gap contains H2 reverberant tail: use pre-H5 everywhere.
+                (pre_h5_center, pre_h5_half, e_pre)
+            } else {
+                // Both clean & comparable: use pre-H5 window and average energies for unbiased SNR.
+                (pre_h5_center, pre_h5_half, 0.5 * (e_pre + e_gap))
+            }
+        }
+        (Some(e_pre), None) => (pre_h5_center, pre_h5_half, e_pre),
+        (None, Some((g_ctr, g_half, e_gap))) => (g_ctr, g_half, e_gap),
+        (None, None) => (pre_h5_center, pre_h5_half, 1e-24),
+    };
     let snr_db = if fund_energy > 0.0 && noise_energy > 1e-24 {
         10.0 * (fund_energy / noise_energy).log10()
     } else if fund_energy > 1e-12 {
@@ -367,7 +398,7 @@ pub fn deconvolve_sweep(
         if half_w < 32 {
             continue;
         }
-        // Compare H_k and H_1 over the exact same interior harmonic band [max(150, k*f1*4), f_base_hi].
+        // Compare H_k and H_1 over the exact same interior harmonic band [max(f_base_lo, k*f1*3), f_base_hi].
         let fk_lo = (sweep.config.start_hz * (k as f64) * 3.0).max(f_base_lo);
         if fk_lo >= f_base_hi * 0.85 {
             continue;

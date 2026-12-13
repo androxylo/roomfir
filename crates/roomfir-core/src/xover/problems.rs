@@ -139,7 +139,17 @@ pub fn detect_problems_from_digest(
         let target_hz = xo.map(|x| x.target_hz).unwrap_or(ce.acoustic_xo_hz);
         let xo_range = [(target_hz * 0.5).round(), (target_hz * 2.0).round()];
 
-        if ce.slope_symmetry_db_oct.abs() > 6.0 {
+        if let Some(sym) = ce.slope_symmetry_db_oct
+            && sym.abs() > 6.0
+        {
+            let sa = ce
+                .slope_a_db_oct
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| "n/a".to_string());
+            let sb = ce
+                .slope_b_db_oct
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| "n/a".to_string());
             out.push(DetectedProblem {
                 side,
                 kind: ProblemKind::SlopeAsymmetry,
@@ -147,11 +157,10 @@ pub fn detect_problems_from_digest(
                 band: Some(format!("xo:{}", ce.crossover)),
                 range_hz: xo_range,
                 title: format!(
-                    "Acoustic slope asymmetry {:.1} dB/oct ({:.1} vs {:.1} dB/oct)",
-                    ce.slope_symmetry_db_oct, ce.slope_a_db_oct, ce.slope_b_db_oct
+                    "Acoustic slope asymmetry {sym:.1} dB/oct ({sa} vs {sb} dB/oct)"
                 ),
                 severity: ProblemSeverity::Medium,
-                value: ce.slope_symmetry_db_oct.abs(),
+                value: sym.abs(),
                 initial_status: ProblemStatus::Open,
             });
         }

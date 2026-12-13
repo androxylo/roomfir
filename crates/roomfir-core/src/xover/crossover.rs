@@ -207,21 +207,22 @@ pub fn evaluate_crossover(
     };
     let level_at_xo_db = interp_at_freq(&freqs, &mag_a, acoustic_xo_hz) - ref_level;
 
-    // 3. Acoustic slopes (1 to 2 octaves beyond acoustic_xo_hz in stopband direction, C-4:
-    //    no hardcoded 800 Hz clamp — intersect with valid bins so 3-way 400 Hz X1 works cleanly)
+    // 3. Acoustic slopes (1 to 2 octaves beyond acoustic_xo_hz in stopband direction, C-4, C2-1:
+    //    no hardcoded 800 Hz clamp; return None instead of 0.0 when valid span < 0.35 oct so
+    //    sub-2 kHz tweeters gated at 800 Hz never trigger false SlopeAsymmetry problems)
     let slope_a = match measure_slope_db_oct_min_span(
         &curves_a,
         acoustic_xo_hz * 2.0,
         (acoustic_xo_hz * 4.0).min(18_000.0),
         0.35,
     ) {
-        Some(s) => s,
+        Some(s) => Some(s),
         None => {
             warnings.push(format!(
                 "insufficient valid stopband bins for way '{way_a}' slope above {:.0} Hz",
                 acoustic_xo_hz * 2.0
             ));
-            0.0
+            None
         }
     };
     let slope_b = match measure_slope_db_oct_min_span(
@@ -230,16 +231,16 @@ pub fn evaluate_crossover(
         acoustic_xo_hz * 0.5,
         0.35,
     ) {
-        Some(s) => s,
+        Some(s) => Some(s),
         None => {
             warnings.push(format!(
                 "insufficient valid stopband bins for way '{way_b}' slope below {:.0} Hz (check D11 floor or gate)",
                 acoustic_xo_hz * 0.5
             ));
-            0.0
+            None
         }
     };
-    let slope_symmetry = slope_a.abs() - slope_b.abs();
+    let slope_symmetry = slope_a.zip(slope_b).map(|(a, b)| a.abs() - b.abs());
 
     // 4. Stopband breakup check on lower driver: genuine detected spectral peaks >= 2*xo
     //    above the FDW sidelobe floor (C-6: reuses digest's curvature-aware features so a
@@ -486,9 +487,9 @@ pub fn evaluate_crossover(
             (acoustic_xo_hz * 10.0).round() / 10.0
         },
         level_at_xo_db: (level_at_xo_db * 10.0).round() / 10.0,
-        slope_a_db_oct: (slope_a * 10.0).round() / 10.0,
-        slope_b_db_oct: (slope_b * 10.0).round() / 10.0,
-        slope_symmetry_db_oct: (slope_symmetry * 10.0).round() / 10.0,
+        slope_a_db_oct: slope_a.map(|s| (s * 10.0).round() / 10.0),
+        slope_b_db_oct: slope_b.map(|s| (s * 10.0).round() / 10.0),
+        slope_symmetry_db_oct: slope_symmetry.map(|s| (s * 10.0).round() / 10.0),
         phase_diff_at_xo_deg,
         phase_tracking_bw_oct,
         fitted_delay_ms: fitted_tau_s.map(|t| (t * 1000.0 * 10000.0).round() / 10000.0),
@@ -511,8 +512,12 @@ pub fn evaluate_crossover(
     drop(_lock);
 
     Ok(CrossoverEvaluation {
-        slope_a_label: approx_slope_label(slope_a),
-        slope_b_label: approx_slope_label(slope_b),
+        slope_a_label: slope_a
+            .map(approx_slope_label)
+            .unwrap_or_else(|| "insufficient_span".to_string()),
+        slope_b_label: slope_b
+            .map(approx_slope_label)
+            .unwrap_or_else(|| "insufficient_span".to_string()),
         summary,
         way_a: way_a.clone(),
         way_b: way_b.clone(),

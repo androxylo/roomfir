@@ -796,8 +796,8 @@ fn r6_dsp_fidelity_deep_null_inverted_polarity_3way_slope_ambiguous_and_realisti
     );
     let eval3 = evaluate_crossover(&store3, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
     assert!(
-        eval3.summary.slope_b_db_oct >= 18.0,
-        "3-way 400 Hz X1 mid HP slope_b must be >= 18 dB/oct (not 800 Hz passband), got {:.1}",
+        eval3.summary.slope_b_db_oct.unwrap_or(0.0) >= 18.0,
+        "3-way 400 Hz X1 mid HP slope_b must be >= 18 dB/oct (not 800 Hz passband), got {:?}",
         eval3.summary.slope_b_db_oct
     );
     // C-6: clean monotonic LR4 woofer stopband must report stopband_breakup_db == None
@@ -915,8 +915,8 @@ fn r6_dsp_fidelity_deep_null_inverted_polarity_3way_slope_ambiguous_and_realisti
     let eval_real = evaluate_crossover(&store_real, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
     let fit_real = eval_real.timing_fit.as_ref().expect("expected timing fit on realistic driver");
     assert!(
-        (fit_real.tau_ms - true_tau_ms).abs() <= 0.02,
-        "realistic driver tau_ms={:.4} vs true {:.4} ms (residual={:.2} dB, C-3)",
+        (fit_real.tau_ms - true_tau_ms).abs() <= 0.012,
+        "realistic driver tau_ms={:.4} vs true {:.4} ms (residual={:.2} dB, C-3/C2-2)",
         fit_real.tau_ms,
         true_tau_ms,
         fit_real.residual_rms_db
@@ -928,5 +928,150 @@ fn r6_dsp_fidelity_deep_null_inverted_polarity_3way_slope_ambiguous_and_realisti
     );
 
     let _ = std::fs::remove_dir_all(&root_real);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn r2_step4_sub_2khz_slope_none_and_hilbert_tau_invariance_across_xo_freqs() {
+    use roomfir_core::xover::bands::derive_band_plan;
+    use roomfir_core::xover::problems::detect_problems_from_digest;
+    use roomfir_core::xover::schema::ProblemKind;
+
+    // 1. C2-1: 2-way 1600 Hz crossover with tweeter D11 800 Hz floor -> slope_b_db_oct is None
+    //    and NO false SlopeAsymmetry problem is emitted!
+    let root = temp_dir("r2_step4_sub2k");
+    let mut proj = project_2way("LR4", 20.0, 20.0);
+    proj.crossovers[0].target_hz = 1600.0;
+    let store = XoProjectStore::init(&root, "sub2k", proj.clone(), None, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+
+    let spk = SyntheticSpeaker {
+        name: "sub2k".into(),
+        session_offset: SessionOffset::ZERO,
+        ways: vec![
+            SyntheticWay {
+                way_id: "woofer".into(),
+                driver: DriverModel::default_woofer(),
+                include_driver_response: false,
+                reference_spl_db: 85.0,
+                filter: FilterSpec::LowPass {
+                    alignment: FilterAlignment::Lr4,
+                    fc_hz: 1600.0,
+                },
+                gain_trim_db: 0.0,
+                polarity: SynthPol::Normal,
+                delay_s: 0.0,
+            },
+            SyntheticWay {
+                way_id: "tweeter".into(),
+                driver: DriverModel::default_tweeter(),
+                include_driver_response: false,
+                reference_spl_db: 85.0,
+                filter: FilterSpec::HighPass {
+                    alignment: FilterAlignment::Lr4,
+                    fc_hz: 1600.0,
+                },
+                gain_trim_db: 0.0,
+                polarity: SynthPol::Normal,
+                delay_s: 0.05e-3,
+            },
+        ],
+    };
+    let ir_w = synthesize_ir(48_000, 16_384, 512, true, |f| spk.eval_sum(&["woofer"], None, f));
+    let ir_t = synthesize_ir(48_000, 16_384, 512, true, |f| spk.eval_sum(&["tweeter"], None, f));
+    let ir_s = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk.eval_sum(&["woofer", "tweeter"], None, f)
+    });
+    let _ = import_wav_for(&store, &root, "w16.wav", &ir_w, MeasurementKind::DriverSolo, vec!["woofer"], None, None);
+    let _ = import_wav_for(&store, &root, "t16.wav", &ir_t, MeasurementKind::DriverSolo, vec!["tweeter"], None, None);
+    let ms = import_wav_for(&store, &root, "s16.wav", &ir_s, MeasurementKind::Summed, vec!["woofer", "tweeter"], None, None);
+
+    let eval = evaluate_crossover(&store, Side::Left, "S0001", "X1", "P1", AuthorKind::Cli).unwrap();
+    assert!(
+        eval.summary.slope_b_db_oct.is_none(),
+        "C2-1: 1600 Hz tweeter with 800 Hz D11 floor has < 0.35 oct stopband span -> slope_b must be None, got {:?}",
+        eval.summary.slope_b_db_oct
+    );
+    assert!(
+        eval.summary.slope_symmetry_db_oct.is_none(),
+        "C2-1: slope_symmetry must be None when slope_b is None"
+    );
+    let dig = roomfir_core::xover::digest::load_digest(&store, &ms).unwrap();
+    let bands = derive_band_plan(&proj);
+    let probs = detect_problems_from_digest(&dig, &proj, &bands);
+    assert!(
+        !probs.iter().any(|p| p.kind == ProblemKind::SlopeAsymmetry),
+        "C2-1: sub-2kHz tweeter must NOT emit false SlopeAsymmetry problem: {probs:?}"
+    );
+
+    // 2. C2-2: Ideal LR4 HP tau invariance across 1500 Hz, 2200 Hz, 3000 Hz (same geometry -> tau jump < 0.015 ms!)
+    //    Use realistic acoustic depth prior (20 mm vs 35 mm -> +0.044 ms) because ideal LR4 has
+    //    identically 0 deg phase difference so |LP + HP*e^{-jωτ}| is strictly even in τ without a prior.
+    let true_tau_ms = 0.05_f64;
+    let mut fitted_taus = Vec::new();
+    for fc in [1500.0_f64, 2200.0, 3000.0] {
+        let r = temp_dir(&format!("r2_tau_{fc:.0}"));
+        let mut p = project_2way("LR4", 20.0, 35.0);
+        p.crossovers[0].target_hz = fc;
+        let st = XoProjectStore::init(&r, "tauinv", p, None, None, AuthorKind::Cli)
+            .unwrap()
+            .value;
+        let sp = SyntheticSpeaker {
+            name: format!("tau_{fc:.0}"),
+            session_offset: SessionOffset::ZERO,
+            ways: vec![
+                SyntheticWay {
+                    way_id: "woofer".into(),
+                    driver: DriverModel::default_woofer(),
+                    include_driver_response: false,
+                    reference_spl_db: 85.0,
+                    filter: FilterSpec::LowPass {
+                        alignment: FilterAlignment::Lr4,
+                        fc_hz: fc,
+                    },
+                    gain_trim_db: 0.0,
+                    polarity: SynthPol::Normal,
+                    delay_s: 0.0,
+                },
+                SyntheticWay {
+                    way_id: "tweeter".into(),
+                    driver: DriverModel::default_tweeter(),
+                    include_driver_response: false,
+                    reference_spl_db: 85.0,
+                    filter: FilterSpec::HighPass {
+                        alignment: FilterAlignment::Lr4,
+                        fc_hz: fc,
+                    },
+                    gain_trim_db: 0.0,
+                    polarity: SynthPol::Normal,
+                    delay_s: true_tau_ms * 1e-3,
+                },
+            ],
+        };
+        let iw = synthesize_ir(48_000, 16_384, 512, true, |f| sp.eval_sum(&["woofer"], None, f));
+        let it = synthesize_ir(48_000, 16_384, 512, true, |f| sp.eval_sum(&["tweeter"], None, f));
+        let isum = synthesize_ir(48_000, 16_384, 512, true, |f| {
+            sp.eval_sum(&["woofer", "tweeter"], None, f)
+        });
+        let _ = import_wav_for(&st, &r, "w.wav", &iw, MeasurementKind::DriverSolo, vec!["woofer"], None, None);
+        let _ = import_wav_for(&st, &r, "t.wav", &it, MeasurementKind::DriverSolo, vec!["tweeter"], None, None);
+        let _ = import_wav_for(&st, &r, "s.wav", &isum, MeasurementKind::Summed, vec!["woofer", "tweeter"], None, None);
+        let ev = evaluate_crossover(&st, Side::Left, "S0001", "X1", "P1", AuthorKind::Cli).unwrap();
+        let tau = ev.timing_fit.as_ref().unwrap().tau_ms;
+        assert!(
+            (tau - true_tau_ms).abs() <= 0.012,
+            "C2-2: ideal LR4 @ {fc} Hz tau={tau:.4} ms vs true {true_tau_ms:.4} ms"
+        );
+        fitted_taus.push(tau);
+        let _ = std::fs::remove_dir_all(&r);
+    }
+    let tau_spread = fitted_taus.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+        - fitted_taus.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!(
+        tau_spread <= 0.015,
+        "C2-2: tau spread across 1.5/2.2/3.0 kHz must be <= 0.015 ms (below 0.02 ms drift alarm), got {tau_spread:.4} ms ({fitted_taus:?})"
+    );
+
     let _ = std::fs::remove_dir_all(&root);
 }

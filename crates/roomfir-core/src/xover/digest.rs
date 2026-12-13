@@ -34,7 +34,6 @@ use crate::xover::schema::{
     XoMeasurementMeta, XoProject, XoState,
 };
 use crate::xover::store::{ProjectLock, XoProjectStore, atomic_write_str};
-use crate::xover::timing_fit::reconstruct_band_min_phase_rad_from_arrays;
 
 /// Digest cache freshness status (§7.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,13 +86,31 @@ pub fn analysis_config_sha(meta: &XoMeasurementMeta) -> String {
     sha256_bytes(key.as_bytes())[..16].to_string()
 }
 
-/// Project-aware analysis config hash incorporating `goals.target.ref_band_hz` and
-/// `is_meta_tweeter_only` so ref-band or driver-role changes invalidate cached facts (C-11).
+/// Project-aware analysis config hash incorporating `goals.target.ref_band_hz`,
+/// `is_meta_tweeter_only`, `speaker.ways`, `crossovers`, and driver datasheets (`fs_hz`, `qts`)
+/// so ref-band, crossover target, or driver-spec changes invalidate cached facts (C-11, C2-5).
 pub fn analysis_config_sha_for(meta: &XoMeasurementMeta, project: &XoProject) -> String {
     let rb = project.goals.target.ref_band_hz;
     let tw_only = is_meta_tweeter_only(meta, project);
+    let ways_part = project.speaker.ways.join(",");
+    let xos_part: String = project
+        .crossovers
+        .iter()
+        .map(|x| format!("{}:{}-{}:{:.1}", x.id, x.between[0], x.between[1], round1(x.target_hz)))
+        .collect::<Vec<_>>()
+        .join("|");
+    let drv_part: String = project
+        .drivers
+        .iter()
+        .map(|(w, d)| {
+            let fs = d.datasheet.as_ref().and_then(|ds| ds.fs_hz).map(round1);
+            let qts = d.datasheet.as_ref().and_then(|ds| ds.qts).map(round3);
+            format!("{w}:{fs:?}:{qts:?}")
+        })
+        .collect::<Vec<_>>()
+        .join("|");
     let key = format!(
-        "v={DIGEST_VERSION};grid=10..24000@48;gate={:?};timing={:?};tweeter_floor={TWEETER_MIN_SWEEP_HZ};ref_band={:.2}..{:.2};tw_only={tw_only}",
+        "v={DIGEST_VERSION};grid=10..24000@48;gate={:?};timing={:?};tweeter_floor={TWEETER_MIN_SWEEP_HZ};ref_band={:.2}..{:.2};tw_only={tw_only};ways={ways_part};xos={xos_part};drv={drv_part}",
         meta.gating.as_ref().map(|g| round2(g.window_ms)),
         meta.timing.reference,
         round2(rb[0]),
@@ -337,52 +354,73 @@ pub fn compute_and_store_digest(
     save_curves(store, &meta.id, &curves)?;
     save_digest(store, &digest)?;
 
-    // Auto-record repeatability baseline when `repeat_of` points to an already-digested sweep (C-13)
+    // Auto-record repeatability baseline when `repeat_of` points to a fully comparable sweep (C-13, C2-4)
     if let Some(ref orig_id) = meta.repeat_of
         && orig_id != &meta.id
         && let (Ok(orig_meta), Ok(orig_curves)) =
             (load_measurement_meta(store, orig_id), load_curves(store, orig_id))
-        && orig_meta.side == meta.side
-        && orig_meta.position == meta.position
-        && orig_meta.kind == meta.kind
     {
-        let repositioned = orig_meta.session != meta.session;
-        if let Ok(rep) = compute_repeatability_sigma(
-            orig_id,
-            &orig_curves,
-            &meta.id,
-            &curves,
-            &bands,
-            repositioned,
+        let ways_a: std::collections::BTreeSet<&str> =
+            orig_meta.active_ways.iter().map(String::as_str).collect();
+        let ways_b: std::collections::BTreeSet<&str> =
+            meta.active_ways.iter().map(String::as_str).collect();
+        let drive_matches = match (
+            orig_meta.drive.as_ref().and_then(|d| d.vrms),
+            meta.drive.as_ref().and_then(|d| d.vrms),
         ) {
-            let mut proj_mut = project.clone();
-            let side_map = proj_mut
-                .measurement
-                .repeatability
-                .entry(meta.side)
-                .or_default();
-            let entry = side_map.entry(meta.position.clone()).or_default();
-            if repositioned {
-                entry.repositioned_sigma_db = Some(rep.broadband_sigma_db);
-            } else {
-                entry.static_sigma_db = Some(rep.broadband_sigma_db);
+            (Some(va), Some(vb)) => (va - vb).abs() <= 0.05,
+            (None, None) => true,
+            _ => false,
+        };
+        let compatible = orig_meta.side == meta.side
+            && orig_meta.position == meta.position
+            && orig_meta.kind == meta.kind
+            && orig_meta.state == meta.state
+            && orig_meta.crossover == meta.crossover
+            && orig_meta.inactive_handling == meta.inactive_handling
+            && orig_meta.effective_polarity == meta.effective_polarity
+            && ways_a == ways_b
+            && drive_matches;
+
+        if compatible {
+            let repositioned = orig_meta.session != meta.session;
+            if let Ok(rep) = compute_repeatability_sigma(
+                orig_id,
+                &orig_curves,
+                &meta.id,
+                &curves,
+                &bands,
+                repositioned,
+            ) {
+                let mut proj_mut = project.clone();
+                let side_map = proj_mut
+                    .measurement
+                    .repeatability
+                    .entry(meta.side)
+                    .or_default();
+                let entry = side_map.entry(meta.position.clone()).or_default();
+                if repositioned {
+                    entry.repositioned_sigma_db = Some(rep.broadband_sigma_db);
+                } else {
+                    entry.static_sigma_db = Some(rep.broadband_sigma_db);
+                }
+                store.write_project_unlocked(&proj_mut)?;
+                store.append_journal_unlocked(&JournalEvent::new(
+                    "repeatability_updated",
+                    actor,
+                    Some(meta.side),
+                    Some(meta.id.clone()),
+                    format!(
+                        "auto-updated {} repeatability at {} ({}) from {} vs {}: sigma={:.2} dB",
+                        if repositioned { "repositioned" } else { "static" },
+                        meta.position,
+                        meta.side.as_str(),
+                        orig_id,
+                        meta.id,
+                        rep.broadband_sigma_db
+                    ),
+                ))?;
             }
-            let _ = store.write_project_unlocked(&proj_mut);
-            let _ = store.append_journal_unlocked(&JournalEvent::new(
-                "repeatability_updated",
-                actor,
-                Some(meta.side),
-                Some(meta.id.clone()),
-                format!(
-                    "auto-updated {} repeatability at {} ({}) from {} vs {}: sigma={:.2} dB",
-                    if repositioned { "repositioned" } else { "static" },
-                    meta.position,
-                    meta.side.as_str(),
-                    orig_id,
-                    meta.id,
-                    rep.broadband_sigma_db
-                ),
-            ));
         }
     }
 
@@ -483,17 +521,26 @@ pub fn compute_repeatability_sigma(
     let mut all_sq = Vec::new();
     let mut by_band = BTreeMap::new();
 
-    for band in bands {
+    for (b_idx, band) in bands.iter().enumerate() {
+        let is_lf = band.name.eq_ignore_ascii_case("lf");
+        let is_last = b_idx + 1 == bands.len();
         let mut sq = Vec::new();
         for (ra, rb) in curves_a.rows.iter().zip(curves_b.rows.iter()) {
             if !ra.valid || !rb.valid {
                 continue;
             }
-            if ra.freq_hz >= band.range_hz[0] && ra.freq_hz <= band.range_hz[1] {
+            let in_band = if is_last {
+                ra.freq_hz >= band.range_hz[0] && ra.freq_hz <= band.range_hz[1]
+            } else {
+                ra.freq_hz >= band.range_hz[0] && ra.freq_hz < band.range_hz[1]
+            };
+            if in_band {
                 let d = ra.spl_db_s6 - rb.spl_db_s6;
                 if d.is_finite() {
                     sq.push(d * d);
-                    all_sq.push(d * d);
+                    if !is_lf {
+                        all_sq.push(d * d);
+                    }
                 }
             }
         }
@@ -835,17 +882,22 @@ fn compute_acoustic_facts_and_curves(
 
     // C-15: reconstruct clean HF-extrapolated 384 kHz minimum phase for both IR and FR paths,
     // eliminating the ~37 us 48 kHz anti-aliasing Nyquist cliff lag in minphase_deg & excess_gd_ms.
-    let single_way_fs = if meta.active_ways.len() == 1 {
-        project
+    let (single_way_fs, single_way_qts) = if meta.active_ways.len() == 1 {
+        let ds = project
             .drivers
             .get(&meta.active_ways[0])
-            .and_then(|d| d.datasheet.as_ref())
-            .and_then(|ds| ds.fs_hz)
+            .and_then(|d| d.datasheet.as_ref());
+        (ds.and_then(|d| d.fs_hz), ds.and_then(|d| d.qts))
     } else {
-        None
+        (None, None)
     };
-    let minphase_rad =
-        reconstruct_band_min_phase_rad_from_arrays(freqs, &spl_raw, &valid_mask, single_way_fs);
+    let minphase_rad = crate::xover::timing_fit::reconstruct_band_min_phase_rad_from_arrays_with_qts(
+        freqs,
+        &spl_raw,
+        &valid_mask,
+        single_way_fs,
+        single_way_qts,
+    );
     let (phase_unwrapped_rad, excess_gd_ms) = match measured_phase_opt {
         Some(meas_unw) => {
             let excess: Vec<f64> = meas_unw
@@ -1195,9 +1247,14 @@ fn compute_evaluation(
             }
         }
 
+        let target_mean = idxs.iter().map(|&i| target_curve[i]).sum::<f64>() / cnt;
+        let is_solo_deep_stopband = meta.kind == MeasurementKind::DriverSolo
+            && target_mean < facts.ref_level_db - 22.0;
+
         let verdict = if meta.kind == MeasurementKind::Impedance
             || meta.kind == MeasurementKind::DriverNaked
             || meta.kind == MeasurementKind::NakedProbe
+            || is_solo_deep_stopband
         {
             BandVerdict::NotApplicable
         } else if dev_rms <= tol * 0.65 && max_abs_dev <= tol * 1.2 && issues.is_empty() {
@@ -1342,16 +1399,17 @@ fn ideal_acoustic_slope_db(family: &str, order: u8, is_lp: bool, norm_f: f64) ->
 }
 
 /// Detect spectral peaks & dips with parabolic sub-bin frequency and exact half-power Q
-/// on 1/24-oct smoothed magnitude (§7.1, X5 tests, C-2).
+/// on 1/24-oct smoothed magnitude (§7.1, X5 tests, C-2, C2-3).
 ///
-/// Uses a two-pass curvature-aware quadratic shoulder baseline:
-/// - Requires BOTH left and right shoulders (eliminating one-sided stopband-edge false dips).
-/// - Fits a 4-quarter quadratic baseline across inner (`±0.35..0.60 oct`) and outer
-///   (`±0.60..0.90 oct`) shoulder medians so smooth crossover rolloff knees produce zero false
-///   peaks, while genuine high-Q peaks near the upper band edge (e.g. 15 kHz dome breakup)
-///   fall back to a non-monotonic inner-shoulder check.
-/// - Pass 2 masks strong Pass 1 features before recomputing the baseline, eliminating mirror
-///   dips/peaks flanking strong resonances and preserving exact peak height & half-power Q.
+/// Uses an iteratively reweighted penalized Whittaker spline (`(W + λ D₂ᵀ D₂) b = W y`,
+/// exact O(n) pentadiagonal LDLᵀ solve) on the uniform 48-PPO log-frequency grid:
+/// - `D₂ b = 0` on any straight stopband skirt (`-12/-24/-30 dB/oct`), giving zero bias and
+///   zero 2× over-read on stopband cone breakup.
+/// - Smooth LR4/BW4 crossover knees stay below the IRLS outlier threshold (~0.9 dB), producing
+///   zero fake knee peaks with a single continuous C² baseline.
+/// - IRLS Tukey biweight downweights resonant peaks & dips of any Q (including Q=1..2) so the
+///   spline bridges across the full resonance width without mask truncation or W-splitting.
+/// - Merges adjacent same-type extrema whose separating ridge is < 1.0 dB.
 pub fn find_spectral_features(
     freqs: &[f64],
     spl_s24: &[f64],
@@ -1362,79 +1420,9 @@ pub fn find_spectral_features(
         return Vec::new();
     }
 
-    let (diff1, ok1) = compute_curvature_baseline_diff(freqs, spl_s24, valid);
+    let (diff_clean, ok2) = compute_whittaker_baseline_diff(freqs, spl_s24, valid);
 
-    // Pass 1: locate strong features (|diff| >= 2.2 dB) so we can mask them out of the
-    // baseline curve in Pass 2 and eliminate flanking mirror dips/peaks (C-2).
-    let mut masked = vec![false; n];
-    for i in 2..n.saturating_sub(2) {
-        if !ok1[i] {
-            continue;
-        }
-        let d = diff1[i];
-        let is_pk = d >= 2.2 && d >= diff1[i - 1] && d >= diff1[i + 1] && d >= diff1[i - 2] && d >= diff1[i + 2];
-        let is_dp = d <= -2.2 && d <= diff1[i - 1] && d <= diff1[i + 1] && d <= diff1[i - 2] && d <= diff1[i + 2];
-        if !is_pk && !is_dp {
-            continue;
-        }
-        // Estimate half-amplitude width in bins, then mask ±3x that half-width (10..36 bins)
-        // so the full resonance skirt is removed before Pass 2 shoulder evaluation.
-        let half_thresh = d.abs() * 0.5;
-        let mut h_lo = 1usize;
-        while i >= h_lo && h_lo < 18 && valid[i - h_lo] {
-            let v = if is_pk { diff1[i - h_lo] } else { -diff1[i - h_lo] };
-            if v < half_thresh {
-                break;
-            }
-            h_lo += 1;
-        }
-        let mut h_hi = 1usize;
-        while i + h_hi < n && h_hi < 18 && valid[i + h_hi] {
-            let v = if is_pk { diff1[i + h_hi] } else { -diff1[i + h_hi] };
-            if v < half_thresh {
-                break;
-            }
-            h_hi += 1;
-        }
-        let span_lo = (h_lo * 3).clamp(10, 36);
-        let span_hi = (h_hi * 3).clamp(10, 36);
-        let lo = i.saturating_sub(span_lo);
-        let hi = (i + span_hi).min(n - 1);
-        for m in masked.iter_mut().take(hi + 1).skip(lo) {
-            *m = true;
-        }
-    }
-
-    // Build clean baseline curve by linearly interpolating across masked feature spans
-    let mut spl_clean = spl_s24.to_vec();
-    let mut idx = 0;
-    while idx < n {
-        if masked[idx] {
-            let start = idx;
-            while idx < n && masked[idx] {
-                idx += 1;
-            }
-            let end = idx - 1;
-            if start > 0 && end + 1 < n && valid[start - 1] && valid[end + 1] {
-                let x0 = freqs[start - 1].log2();
-                let y0 = spl_s24[start - 1];
-                let x1 = freqs[end + 1].log2();
-                let y1 = spl_s24[end + 1];
-                let span = (x1 - x0).max(1e-9);
-                for j in start..=end {
-                    let t = (freqs[j].log2() - x0) / span;
-                    spl_clean[j] = y0 + t * (y1 - y0);
-                }
-            }
-        } else {
-            idx += 1;
-        }
-    }
-
-    // Pass 2: recompute curvature-aware baseline from spl_clean, then measure raw spl_s24 against it
-    let (diff_clean, ok2) = compute_curvature_baseline_diff_against(freqs, spl_s24, &spl_clean, valid);
-
-    let mut raw_feats: Vec<SpectralFeature> = Vec::new();
+    let mut raw_feats: Vec<(usize, SpectralFeature)> = Vec::new();
     for i in 2..n.saturating_sub(2) {
         if !ok2[i] || !valid[i - 1] || !valid[i + 1] {
             continue;
@@ -1505,23 +1493,63 @@ pub fn find_spectral_features(
         let bw = (f_hi - f_lo).max(f0 * 0.02);
         let q = (f0 / bw).clamp(0.3, 40.0);
 
-        raw_feats.push(SpectralFeature {
-            feature_type: if is_peak {
-                FeatureType::Peak
-            } else {
-                FeatureType::Dip
+        raw_feats.push((
+            i,
+            SpectralFeature {
+                feature_type: if is_peak {
+                    FeatureType::Peak
+                } else {
+                    FeatureType::Dip
+                },
+                f_hz: round_freq(f0),
+                magnitude_db: round1(mag_db),
+                q: round1(q),
+                note: None,
             },
-            f_hz: round_freq(f0),
-            magnitude_db: round1(mag_db),
-            q: round1(q),
-            note: None,
-        });
+        ));
+    }
+
+    // Merge adjacent same-type extrema whose separating ridge is < 1.0 dB (C2-3).
+    raw_feats.sort_by_key(|(idx, _)| *idx);
+    let mut merged: Vec<(usize, SpectralFeature)> = Vec::new();
+    for (idx, feat) in raw_feats {
+        if let Some((prev_idx, prev_feat)) = merged.last_mut()
+            && prev_feat.feature_type == feat.feature_type
+        {
+            let lo = (*prev_idx).min(idx);
+            let hi = (*prev_idx).max(idx);
+            let valley = if feat.feature_type == FeatureType::Peak {
+                diff_clean[lo..=hi]
+                    .iter()
+                    .copied()
+                    .fold(f64::INFINITY, f64::min)
+            } else {
+                diff_clean[lo..=hi]
+                    .iter()
+                    .copied()
+                    .fold(f64::NEG_INFINITY, f64::max)
+            };
+            let smaller_abs = prev_feat.magnitude_db.abs().min(feat.magnitude_db.abs());
+            let ridge_depth = if feat.feature_type == FeatureType::Peak {
+                smaller_abs - valley
+            } else {
+                smaller_abs - (-valley)
+            };
+            if ridge_depth < 1.0 {
+                if feat.magnitude_db.abs() > prev_feat.magnitude_db.abs() {
+                    *prev_idx = idx;
+                    *prev_feat = feat;
+                }
+                continue;
+            }
+        }
+        merged.push((idx, feat));
     }
 
     // Sort by |magnitude_db| descending and deduplicate features within 1/6 octave
-    raw_feats.sort_by(|a, b| b.magnitude_db.abs().total_cmp(&a.magnitude_db.abs()));
+    merged.sort_by(|a, b| b.1.magnitude_db.abs().total_cmp(&a.1.magnitude_db.abs()));
     let mut kept: Vec<SpectralFeature> = Vec::new();
-    for feat in raw_feats {
+    for (_, feat) in merged {
         let too_close = kept.iter().any(|k| {
             k.feature_type == feat.feature_type
                 && (feat.f_hz / k.f_hz).log2().abs() < (1.0 / 6.0)
@@ -1533,169 +1561,218 @@ pub fn find_spectral_features(
     kept
 }
 
-fn compute_curvature_baseline_diff(
-    freqs: &[f64],
+/// Exact O(m) pentadiagonal LDLᵀ solver for `(diag(w) + lambda * D2^T D2) b = w * y`.
+fn solve_whittaker_d2(y: &[f64], w: &[f64], lambda: f64) -> Vec<f64> {
+    let m = y.len();
+    if m < 3 {
+        return y.to_vec();
+    }
+    let mut d0 = vec![0.0_f64; m];
+    let mut d1 = vec![0.0_f64; m.saturating_sub(1)];
+    let mut d2 = vec![0.0_f64; m.saturating_sub(2)];
+    for i in 0..m {
+        // Tiny ridge ensures SPD even across long masked spans (w[i] == 0).
+        d0[i] = w[i] + 1e-9;
+    }
+    for k in 0..m - 2 {
+        d0[k] += lambda;
+        d0[k + 1] += 4.0 * lambda;
+        d0[k + 2] += lambda;
+        d1[k] -= 2.0 * lambda;
+        d1[k + 1] -= 2.0 * lambda;
+        d2[k] += lambda;
+    }
+
+    let mut diag = vec![0.0_f64; m];
+    let mut l1 = vec![0.0_f64; m.saturating_sub(1)];
+    let mut l2 = vec![0.0_f64; m.saturating_sub(2)];
+    for i in 0..m {
+        let mut v = d0[i];
+        if i >= 1 {
+            v -= l1[i - 1] * l1[i - 1] * diag[i - 1];
+        }
+        if i >= 2 {
+            v -= l2[i - 2] * l2[i - 2] * diag[i - 2];
+        }
+        diag[i] = v.max(1e-18);
+        if i + 1 < m {
+            let mut s1 = d1[i];
+            if i >= 1 {
+                s1 -= l1[i - 1] * l2[i - 1] * diag[i - 1];
+            }
+            l1[i] = s1 / diag[i];
+        }
+        if i + 2 < m {
+            l2[i] = d2[i] / diag[i];
+        }
+    }
+
+    // Forward substitution L z = w * y
+    let mut z = vec![0.0_f64; m];
+    for i in 0..m {
+        let mut s = w[i] * y[i];
+        if i >= 1 {
+            s -= l1[i - 1] * z[i - 1];
+        }
+        if i >= 2 {
+            s -= l2[i - 2] * z[i - 2];
+        }
+        z[i] = s;
+    }
+    for i in 0..m {
+        z[i] /= diag[i];
+    }
+
+    // Back substitution L^T b = z
+    let mut b = vec![0.0_f64; m];
+    for i in (0..m).rev() {
+        let mut s = z[i];
+        if i + 1 < m {
+            s -= l1[i] * b[i + 1];
+        }
+        if i + 2 < m {
+            s -= l2[i] * b[i + 2];
+        }
+        b[i] = s;
+    }
+    b
+}
+
+fn compute_whittaker_baseline_diff(
+    _freqs: &[f64],
     spl: &[f64],
     valid: &[bool],
 ) -> (Vec<f64>, Vec<bool>) {
-    compute_curvature_baseline_diff_against(freqs, spl, spl, valid)
-}
-
-fn compute_curvature_baseline_diff_against(
-    freqs: &[f64],
-    spl_target: &[f64],
-    spl_base_src: &[f64],
-    valid: &[bool],
-) -> (Vec<f64>, Vec<bool>) {
-    let n = freqs.len();
-    // Quarter-shoulder offsets on 48-PPO grid:
-    // Inner: 26..42 bins (~0.54..0.88 oct), Outer: 42..58 bins (~0.88..1.21 oct)
-    // Edge non-monotonic fallback: 16..28 bins (~0.33..0.58 oct) for HF dome breakup near 20 kHz
-    let inner_lo = 26usize;
-    let inner_hi = 42usize;
-    let outer_hi = 58usize;
-    let edge_lo = 16usize;
-    let edge_hi = 28usize;
-    let min_pts = 4usize;
-
+    let n = spl.len();
     let mut diff = vec![0.0_f64; n];
     let mut ok = vec![false; n];
-    let mut buf = Vec::with_capacity(20);
+    let edge_bins = 14usize;
 
-    let median_slice = |lo: usize, hi: usize, buf: &mut Vec<(f64, f64)>| -> Option<(f64, f64)> {
-        buf.clear();
-        for j in lo..=hi {
-            if j < n && valid[j] && spl_base_src[j].is_finite() {
-                buf.push((freqs[j].log2(), spl_base_src[j]));
+    // Process each contiguous valid segment independently on the 48-PPO grid.
+    let mut seg_start = 0usize;
+    while seg_start < n {
+        while seg_start < n && (!valid[seg_start] || !spl[seg_start].is_finite()) {
+            seg_start += 1;
+        }
+        if seg_start >= n {
+            break;
+        }
+        let mut seg_end = seg_start;
+        while seg_end + 1 < n && valid[seg_end + 1] && spl[seg_end + 1].is_finite() {
+            seg_end += 1;
+        }
+        let m = seg_end - seg_start + 1;
+        if m >= 24 {
+            let y = &spl[seg_start..=seg_end];
+            let mut w = vec![1.0_f64; m];
+            // λ = 35_000 on 48-PPO grid: keeps clean LR4 knees < 1.0 dB (zero false knee peaks)
+            // while passing Q=1..40 resonances above threshold into IRLS masking (C2-3).
+            let lambda = 35_000.0_f64;
+            let mut base = solve_whittaker_d2(y, &w, lambda);
+
+            for iter in 0..4 {
+                let scale = match iter {
+                    0 => 1.65_f64,
+                    1 => 1.45_f64,
+                    _ => 1.25_f64,
+                };
+                for k in 0..m {
+                    let r = (y[k] - base[k]).abs() / scale;
+                    w[k] = if r >= 1.0 {
+                        0.0
+                    } else {
+                        let t = 1.0 - r * r;
+                        t * t
+                    };
+                }
+                base = solve_whittaker_d2(y, &w, lambda);
+            }
+
+            // Also compute one broad-scale spline (`lambda = 4_000_000`, ~3-oct smoothing) to
+            // detect low-Q (Q=1..2) non-monotonic humps/dips without firing on monotonic knees.
+            let ones = vec![1.0_f64; m];
+            let base_broad = solve_whittaker_d2(y, &ones, 4_000_000.0);
+
+            // Two skirt-zeroing passes (C2-3): around confirmed features (`|y - base| >= 1.4 dB`
+            // on primary scale, or broad non-monotonic `|y - base_broad| >= 1.8 dB`), walk outward
+            // down each same-sign skirt until `|y - base| < 0.05 dB` and zero `w[k]` so the
+            // spline solves D2^T D2 b = 0 across the full resonance width (recovers height ±0.2 dB).
+            let mut skirt_mask = vec![false; m];
+            let mut had_broad_seed = false;
+            let broad_span = 44usize; // ~0.92 oct
+            for pass in 0..4 {
+                let mut seeds: Vec<(usize, f64, bool)> = Vec::new();
+                for k in 0..m {
+                    let r_prim = y[k] - base[k];
+                    let is_prim = r_prim.abs() >= 1.4;
+                    let is_broad = if pass == 0 && k >= broad_span && k + broad_span < m {
+                        let rb = y[k] - base_broad[k];
+                        let non_mono = (y[k] > y[k - broad_span] && y[k] > y[k + broad_span])
+                            || (y[k] < y[k - broad_span] && y[k] < y[k + broad_span]);
+                        rb.abs() >= 1.8 && non_mono
+                    } else {
+                        false
+                    };
+                    if is_prim {
+                        seeds.push((k, r_prim.signum(), false));
+                    } else if is_broad {
+                        had_broad_seed = true;
+                        seeds.push((k, (y[k] - base_broad[k]).signum(), true));
+                    }
+                }
+                if seeds.is_empty() {
+                    break;
+                }
+                for (k, sign, from_broad) in seeds {
+                    let ref_curve: &[f64] = if from_broad && pass == 0 {
+                        &base_broad
+                    } else {
+                        &base
+                    };
+                    skirt_mask[k] = true;
+                    let mut j = k;
+                    while j > 0 {
+                        j -= 1;
+                        if (y[j] - ref_curve[j]) * sign < 0.05 {
+                            break;
+                        }
+                        skirt_mask[j] = true;
+                    }
+                    let mut j = k + 1;
+                    while j < m {
+                        if (y[j] - ref_curve[j]) * sign < 0.05 {
+                            break;
+                        }
+                        skirt_mask[j] = true;
+                        j += 1;
+                    }
+                }
+                for (wk, &masked) in w.iter_mut().zip(skirt_mask.iter()) {
+                    *wk = if masked { 0.0 } else { 1.0 };
+                }
+                let solve_lambda = if had_broad_seed { 400_000.0 } else { lambda };
+                base = solve_whittaker_d2(y, &w, solve_lambda);
+            }
+
+            for k in 0..m {
+                let i = seg_start + k;
+                if k < edge_bins || k + edge_bins >= m {
+                    let wl = k.saturating_sub(edge_bins / 2);
+                    let wr = (k + edge_bins / 2).min(m - 1);
+                    let yc = y[k];
+                    let non_mono = (yc > y[wl] && yc > y[wr]) || (yc < y[wl] && yc < y[wr]);
+                    if !non_mono {
+                        continue;
+                    }
+                }
+                diff[i] = y[k] - base[k];
+                ok[i] = true;
             }
         }
-        if buf.len() < min_pts {
-            return None;
-        }
-        let x_mid = buf[buf.len() / 2].0;
-        buf.sort_by(|a, b| a.1.total_cmp(&b.1));
-        Some((x_mid, buf[buf.len() / 2].1))
-    };
-
-    for i in 0..n {
-        if !valid[i] || !spl_target[i].is_finite() {
-            continue;
-        }
-        // Require at least edge shoulders on BOTH sides (no one-sided edge extrapolation)
-        if i < edge_lo + min_pts || i + edge_lo + min_pts >= n {
-            continue;
-        }
-        let li = if i >= inner_lo + min_pts {
-            median_slice(i.saturating_sub(inner_hi), i - inner_lo, &mut buf)
-        } else {
-            None
-        };
-        let ri = if i + inner_lo + min_pts < n {
-            median_slice(i + inner_lo, (i + inner_hi).min(n - 1), &mut buf)
-        } else {
-            None
-        };
-        let lo = if i >= inner_hi + min_pts {
-            median_slice(i.saturating_sub(outer_hi), i - inner_hi, &mut buf)
-        } else {
-            None
-        };
-        let ro = if i + inner_hi + min_pts < n {
-            median_slice(i + inner_hi, (i + outer_hi).min(n - 1), &mut buf)
-        } else {
-            None
-        };
-
-        let xi = freqs[i].log2();
-        let base_val = if let (
-            Some((x_lo, y_lo)),
-            Some((x_li, y_li)),
-            Some((x_ri, y_ri)),
-            Some((x_ro, y_ro)),
-        ) = (lo, li, ri, ro)
-        {
-            // Check whether the two outer flanks have a genuine slope bend (e.g. crossover rolloff knee).
-            // On flat or uniformly sloped responses (|s_L - s_R| <= 3.0 dB/oct), use the clean linear
-            // chord across outer shoulders so peaking-filter skirts never get amplified by quadratic
-            // extrapolation; on curved rolloff knees (|s_L - s_R| > 3.0 dB/oct), fit the 4-quarter
-            // quadratic so smooth filter knees yield zero false peaks (C-2).
-            let s_l = (y_li - y_lo) / (x_li - x_lo).max(1e-9);
-            let s_r = (y_ro - y_ri) / (x_ro - x_ri).max(1e-9);
-            if (s_l - s_r).abs() > 3.0 {
-                let pts = [
-                    (x_lo - xi, y_lo),
-                    (x_li - xi, y_li),
-                    (x_ri - xi, y_ri),
-                    (x_ro - xi, y_ro),
-                ];
-                fit_quadratic_at_zero(&pts).unwrap_or_else(|| {
-                    let t = (xi - x_li) / (x_ri - x_li).max(1e-9);
-                    y_li + t * (y_ri - y_li)
-                })
-            } else {
-                let t = (xi - x_li) / (x_ri - x_li).max(1e-9);
-                y_li + t * (y_ri - y_li)
-            }
-        } else {
-            // Near a valid band edge (e.g. 15 kHz dome breakup < 1.2 oct below 21.6 kHz):
-            // use tighter two-sided shoulders and ONLY allow genuine non-monotonic peaks/dips
-            let el = li.or_else(|| median_slice(i.saturating_sub(edge_hi), i - edge_lo, &mut buf));
-            let er = ri.or_else(|| median_slice(i + edge_lo, (i + edge_hi).min(n - 1), &mut buf));
-            let (Some((x_el, y_el)), Some((x_er, y_er))) = (el, er) else {
-                continue;
-            };
-            let w_lo = i.saturating_sub(edge_lo);
-            let w_hi = (i + edge_lo).min(n - 1);
-            let y_left = spl_target[w_lo];
-            let y_right = spl_target[w_hi];
-            let y_cur = spl_target[i];
-            let is_non_monotonic = (y_cur > y_left && y_cur > y_right)
-                || (y_cur < y_left && y_cur < y_right);
-            if !is_non_monotonic {
-                continue;
-            }
-            let t = (xi - x_el) / (x_er - x_el).max(1e-9);
-            y_el + t * (y_er - y_el)
-        };
-
-        diff[i] = spl_target[i] - base_val;
-        ok[i] = true;
+        seg_start = seg_end + 1;
     }
 
     (diff, ok)
-}
-
-/// Evaluate OLS quadratic `c0 + c1*u + c2*u^2` at `u = 0` (`c0`) for 4 shoulder points `(u, y)`.
-fn fit_quadratic_at_zero(pts: &[(f64, f64); 4]) -> Option<f64> {
-    // 3x3 normal equations for [1, u, u^2]
-    let mut a = [[0.0_f64; 3]; 3];
-    let mut b = [0.0_f64; 3];
-    for &(u, y) in pts {
-        let u2 = u * u;
-        let row = [1.0, u, u2];
-        for r in 0..3 {
-            b[r] += row[r] * y;
-            for c in 0..3 {
-                a[r][c] += row[r] * row[c];
-            }
-        }
-    }
-    // Solve 3x3 via Cramer's rule
-    let det3 = |m: [[f64; 3]; 3]| -> f64 {
-        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
-    };
-    let d = det3(a);
-    if d.abs() < 1e-12 {
-        return None;
-    }
-    let m0 = [
-        [b[0], a[0][1], a[0][2]],
-        [b[1], a[1][1], a[1][2]],
-        [b[2], a[2][1], a[2][2]],
-    ];
-    Some(det3(m0) / d)
 }
 
 #[allow(clippy::type_complexity)]

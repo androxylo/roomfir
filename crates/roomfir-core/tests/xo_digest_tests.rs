@@ -670,3 +670,221 @@ fn r6_feature_finder_no_rolloff_or_mirror_artifacts_clipping_refresh_and_auto_re
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn r2_step4_lowess_feature_finder_repeat_of_validation_cache_sha_and_solo_stopband() {
+    use roomfir_core::xover::schema::DriverDatasheet;
+
+    let grid = digest_freq_grid();
+    let freqs = &grid.freqs_hz;
+    let valid = vec![true; freqs.len()];
+
+    let peaking_db = |f: f64, f0: f64, gain_db: f64, q: f64| -> f64 {
+        let g = 10.0_f64.powf(gain_db.abs() / 20.0);
+        let s = Complex64::new(0.0, f / f0);
+        let s2 = s * s;
+        let (num, den) = if gain_db >= 0.0 {
+            (
+                s2 + s * (g / q) + Complex64::new(1.0, 0.0),
+                s2 + s * (1.0 / q) + Complex64::new(1.0, 0.0),
+            )
+        } else {
+            (
+                s2 + s * (1.0 / q) + Complex64::new(1.0, 0.0),
+                s2 + s * (g / q) + Complex64::new(1.0, 0.0),
+            )
+        };
+        20.0 * (num / den).norm().log10()
+    };
+
+    // 1. C2-3: LR4 LP 2200 Hz + breakup 4.7 kHz +8 dB Q=8 -> count == 1, NO 2x over-read, NO fake knee!
+    let lr4_breakup: Vec<f64> = freqs
+        .iter()
+        .map(|&f| {
+            let u = f / 2200.0;
+            let lp = 20.0 * (1.0 / (1.0 + u.powi(4))).max(1e-6).log10();
+            85.0 + lp + peaking_db(f, 4700.0, 8.0, 8.0)
+        })
+        .collect();
+    let fb = find_spectral_features(freqs, &lr4_breakup, &valid);
+    assert_eq!(fb.len(), 1, "C2-3: LR4+breakup must detect exactly 1 feature, got: {fb:?}");
+    assert_eq!(fb[0].feature_type, FeatureType::Peak);
+    assert!(
+        (fb[0].magnitude_db - 8.0).abs() <= 1.0,
+        "C2-3: on-slope breakup height must be ~8 dB (±1 dB), not 2x over-read: {:?}",
+        fb[0]
+    );
+
+    // 2. C2-3: Low-Q (Q=1, Q=2) peaks and Q=1 dip are detected cleanly with count == 1 (no W-splitting!)
+    for (f0, gain, q, expected_ty) in [
+        (1000.0, 6.0, 1.0, FeatureType::Peak),
+        (1000.0, 6.0, 2.0, FeatureType::Peak),
+        (500.0, -6.0, 1.0, FeatureType::Dip),
+        (2000.0, 4.0, 4.0, FeatureType::Peak),
+    ] {
+        let curve: Vec<f64> = freqs.iter().map(|&f| 85.0 + peaking_db(f, f0, gain, q)).collect();
+        let fs = find_spectral_features(freqs, &curve, &valid);
+        assert_eq!(
+            fs.len(),
+            1,
+            "C2-3: f0={f0} gain={gain} Q={q} must produce exactly 1 feature (no miss/split), got: {fs:?}"
+        );
+        assert_eq!(fs[0].feature_type, expected_ty);
+        assert!(
+            (fs[0].magnitude_db - gain).abs() <= 1.2,
+            "C2-3: f0={f0} gain={gain} Q={q} magnitude mismatch: {:?}",
+            fs[0]
+        );
+    }
+
+    // 3. C2-4 & C2-5 & C2-6: store-level tests
+    let root = temp_dir("r2_step4_digest");
+    let store = XoProjectStore::init(&root, "r2s4", sample_project_2way(), None, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+    let spk = GoldenScenarios::lr4_aligned();
+    let ir_w = synthesize_ir(48_000, 8192, 256, true, |f| spk.eval_sum(&["woofer"], None, f));
+    let wav_w = root.join("w.wav");
+    write_mono_f32_wav(&wav_w, 48_000, &ir_w).unwrap();
+
+    let m1 = import_measurements(
+        &store,
+        &wav_w,
+        &[ImportMappingItem {
+            rew_index: 0,
+            side: Side::Left,
+            state: Some("S0001".into()),
+            session: Some("SE0001".into()),
+            kind: MeasurementKind::DriverSolo,
+            active_ways: vec!["woofer".into()],
+            inactive_handling: InactiveHandling::Disconnected,
+            polarity_override: BTreeMap::new(),
+            crossover: None,
+            position: "P1".into(),
+            angle: None,
+            drive: None,
+            timing: None,
+            gating: None,
+            mounting: None,
+            probe: None,
+            fir: None,
+            conditions: None,
+            repeat_of: None,
+        }],
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value[0]
+        .id
+        .clone();
+    let d1 = compute_and_store_digest(&store, &m1, false, AuthorKind::Cli).unwrap().digest;
+
+    // C2-6: woofer solo deep stopband (`air`, > 22 dB below ref) must be NotApplicable, NOT Bad!
+    let air_band = d1
+        .evaluation
+        .bands
+        .iter()
+        .find(|b| b.name == "air")
+        .expect("air band");
+    assert_eq!(
+        air_band.verdict,
+        BandVerdict::NotApplicable,
+        "C2-6: woofer solo deep stopband must be NotApplicable, got {:?}",
+        air_band.verdict
+    );
+
+    // C2-4: repeat_of pointing to a DIFFERENT state must NOT overwrite project repeatability
+    let s3 = store
+        .create_state_from_ops(
+            "S0001",
+            vec![roomfir_core::xover::schema::ChangeOp::SetPolarity {
+                way: "tweeter".into(),
+                to: roomfir_core::xover::schema::Polarity::Inverted,
+            }],
+            "other state".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            true,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+    let m2 = import_measurements(
+        &store,
+        &wav_w,
+        &[ImportMappingItem {
+            rew_index: 0,
+            side: Side::Left,
+            state: Some(s3.id.clone()),
+            session: Some("SE0001".into()),
+            kind: MeasurementKind::DriverSolo,
+            active_ways: vec!["woofer".into()],
+            inactive_handling: InactiveHandling::Disconnected,
+            polarity_override: BTreeMap::new(),
+            crossover: None,
+            position: "P1".into(),
+            angle: None,
+            drive: None,
+            timing: None,
+            gating: None,
+            mounting: None,
+            probe: None,
+            fir: None,
+            conditions: None,
+            repeat_of: Some(m1.clone()),
+        }],
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value[0]
+        .id
+        .clone();
+    let _ = compute_and_store_digest(&store, &m2, false, AuthorKind::Cli).unwrap();
+    let proj_after = store.load_project().unwrap();
+    assert!(
+        proj_after.measurement.repeatability.is_empty(),
+        "C2-4: cross-state repeat_of must NOT record repeatability baseline: {:?}",
+        proj_after.measurement.repeatability
+    );
+
+    // C2-5: changing crossover target_hz OR adding datasheet.fs_hz must trigger FactsStale
+    assert_eq!(digest_staleness(&store, &m1).unwrap(), DigestStaleness::Fresh);
+    let mut proj_edit = store.load_project().unwrap();
+    proj_edit.crossovers[0].target_hz = 1800.0;
+    std::fs::write(
+        store.root().join("project.yaml"),
+        serde_yaml::to_string(&proj_edit).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        digest_staleness(&store, &m1).unwrap(),
+        DigestStaleness::FactsStale,
+        "C2-5: changing crossover target_hz must trigger FactsStale"
+    );
+    let _ = compute_and_store_digest(&store, &m1, false, AuthorKind::Cli).unwrap();
+    assert_eq!(digest_staleness(&store, &m1).unwrap(), DigestStaleness::Fresh);
+
+    proj_edit.drivers.get_mut("tweeter").unwrap().datasheet = Some(DriverDatasheet {
+        re_ohm: None,
+        le_mh: None,
+        fs_hz: Some(680.0),
+        qms: None,
+        qes: None,
+        qts: Some(0.72),
+        sensitivity_db: None,
+    });
+    std::fs::write(
+        store.root().join("project.yaml"),
+        serde_yaml::to_string(&proj_edit).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        digest_staleness(&store, &m1).unwrap(),
+        DigestStaleness::FactsStale,
+        "C2-5: editing driver datasheet fs_hz/qts must trigger FactsStale"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

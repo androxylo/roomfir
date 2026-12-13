@@ -11,8 +11,7 @@ use realfft::num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::interp_log_freq;
-use crate::analysis::phase::unwrap_phase;
-use crate::min_phase_spectrum_from_mag;
+use crate::min_phase_log_spectrum_from_log_mag;
 use crate::xover::schema::{CurvesTable, Polarity, Side, XoProject};
 use crate::xover::store::{ProjectLock, XoProjectStore, atomic_write_str};
 
@@ -386,10 +385,19 @@ pub fn reconstruct_band_min_phase_rad(curves: &CurvesTable) -> Vec<f64> {
 
 /// Variant of [`reconstruct_band_min_phase_rad`] accepting an optional driver `fs_hz` prior so
 /// tweeter measurements truncated at the 800 Hz D11 floor accurately account for the driver's
-/// 2nd-order mechanical high-pass knee below 800 Hz (C-3).
+/// 2nd-order mechanical high-pass knee below 800 Hz (C-3, C2-2).
 pub fn reconstruct_band_min_phase_rad_with_fs(
     curves: &CurvesTable,
     driver_fs_hz: Option<f64>,
+) -> Vec<f64> {
+    reconstruct_band_min_phase_rad_with_driver_params(curves, driver_fs_hz, None)
+}
+
+/// Variant accepting both driver `fs_hz` and `qts` priors (C2-2).
+pub fn reconstruct_band_min_phase_rad_with_driver_params(
+    curves: &CurvesTable,
+    driver_fs_hz: Option<f64>,
+    driver_qts: Option<f64>,
 ) -> Vec<f64> {
     let freqs: Vec<f64> = curves.rows.iter().map(|r| r.freq_hz).collect();
     let spl: Vec<f64> = curves.rows.iter().map(|r| r.spl_db).collect();
@@ -401,16 +409,28 @@ pub fn reconstruct_band_min_phase_rad_with_fs(
             .map(|r| r.minphase_deg.to_radians())
             .collect();
     }
-    reconstruct_band_min_phase_rad_from_arrays(&freqs, &spl, &valid, driver_fs_hz)
+    reconstruct_band_min_phase_rad_from_arrays_with_qts(&freqs, &spl, &valid, driver_fs_hz, driver_qts)
 }
 
 /// Core 384 kHz Hilbert minimum-phase reconstruction directly from frequency/SPL/valid slices,
-/// shared by `timing_fit.rs`, `crossover.rs`, and `digest.rs` (C-3, C-15).
+/// shared by `timing_fit.rs`, `crossover.rs`, and `digest.rs` (C-3, C-15, C2-2).
 pub fn reconstruct_band_min_phase_rad_from_arrays(
     freqs: &[f64],
     spl: &[f64],
     valid: &[bool],
     driver_fs_hz: Option<f64>,
+) -> Vec<f64> {
+    reconstruct_band_min_phase_rad_from_arrays_with_qts(freqs, spl, valid, driver_fs_hz, None)
+}
+
+/// Core 384 kHz log-cepstrum Hilbert minimum-phase reconstruction with optional driver `(fs_hz, qts)`
+/// priors, rational HP asymptotic continuation, and no artificial `-140 dB` magnitude clamp (C2-2).
+pub fn reconstruct_band_min_phase_rad_from_arrays_with_qts(
+    freqs: &[f64],
+    spl: &[f64],
+    valid: &[bool],
+    driver_fs_hz: Option<f64>,
+    driver_qts: Option<f64>,
 ) -> Vec<f64> {
     let n = freqs.len();
     if n < 8 || spl.len() != n || valid.len() != n {
@@ -433,50 +453,61 @@ pub fn reconstruct_band_min_phase_rad_from_arrays(
         .unwrap_or(40.0)
         .min(2000.0);
 
-    // Canonical 2nd-order Butterworth HP magnitude in dB for optional driver fs modeling (C-3)
-    let hp2_db = |f: f64, fs: f64| -> f64 {
+    // 2nd-order mechanical HP magnitude in dB with optional Qts (default Butterworth 1/sqrt(2), C2-2)
+    let q_drv = driver_qts
+        .filter(|q| q.is_finite() && *q > 0.1)
+        .unwrap_or(std::f64::consts::FRAC_1_SQRT_2)
+        .clamp(0.25, 3.0);
+    let hp2_db = |f: f64, fs: f64, q: f64| -> f64 {
         let u2 = (f / fs.max(1.0)).powi(2);
-        // |s^2 / (s^2 + sqrt(2)*ws*s + ws^2)| = u^2 / sqrt((1 - u^2)^2 + 2*u^2) = u^2 / sqrt(1 + u^4)
-        let mag = u2 / (1.0 + u2 * u2).sqrt();
-        20.0 * mag.max(1e-9).log10()
+        let mag = u2 / ((1.0 - u2).powi(2) + u2 / (q * q)).sqrt();
+        20.0 * mag.max(1e-20).log10()
     };
 
-    // Determine lower-edge extrapolation strategy (C-3):
-    // 1. If a driver datasheet fs_hz is known and lies near/below f_lo_anchor, factor out the
-    //    driver's 2nd-order HP knee before fitting the remaining network slope, then multiply
-    //    it back below f_lo_anchor.
-    // 2. Otherwise, when truncated at a high floor (e.g. D11 800 Hz tweeter floor) and the
-    //    slope is visibly steepening as f approaches f_lo_anchor from above (indicating an
-    //    unresolved driver fs knee just below f_lo_anchor), transition smoothly toward the
-    //    steeper sub-fs asymptote below 0.85 * f_lo_anchor.
-    let use_known_fs = driver_fs_hz.filter(|&fs| fs > 20.0 && fs < f_lo_anchor * 1.5 && f_lo_anchor >= 200.0);
-    let (lo_base_slope, lo_extra_hp_fs, lo_extra_slope_db_oct) = if let Some(fs) = use_known_fs {
+    // Fit rational HP skirt `s(f) = S_asym / (1 + (f/fc)^p)` from two adjacent local slopes
+    // `s1` (at f1) and `s2` (at f2 > f1), using `p = 4` for steep HP skirts (`s1 > 12`, exact
+    // for LR4 = u^4/(1+u^4) and BW2) and `p = 2` for 1st/2nd-order skirts (`s1 <= 12`, exact for
+    // LR2 = u^2/(1+u^2)), without falsely overshooting ideal HP filters (C2-2).
+    let fit_rational_hp = |curve: &[f64]| -> (f64, Option<(f64, f64, f64)>) {
+        let f1_hi = (f_lo_anchor * 1.25).min(4000.0);
+        let f2_hi = (f_lo_anchor * 1.60).min(5000.0);
+        let s1 = fit_slope_in_range(freqs, curve, f_lo_anchor, f1_hi).clamp(-6.0, 42.0);
+        let s2 = fit_slope_in_range(freqs, curve, f1_hi, f2_hi).clamp(-6.0, 42.0);
+        if f_lo_anchor >= 200.0 && s1 > 4.0 && s2 > 0.5 && (s1 - s2) > 0.25 {
+            let p = if s1 > 12.0 { 4.0_f64 } else { 2.0_f64 };
+            let f1 = (f_lo_anchor * f1_hi).sqrt();
+            let f2 = (f1_hi * f2_hi).sqrt();
+            let f1_p = f1.powf(p);
+            let f2_p = f2.powf(p);
+            let denom = f2_p / s1 - f1_p / s2;
+            if denom > 1e-6 {
+                let s_asym = (f2_p - f1_p) / denom;
+                let max_asym = if p >= 4.0 { 36.0 } else { 18.0 };
+                if s_asym > s1 + 0.1 && s_asym <= max_asym {
+                    let fc_p = f1_p / (s_asym / s1 - 1.0);
+                    let fc = fc_p.powf(1.0 / p);
+                    if fc.is_finite() && fc >= f_lo_anchor * 0.4 && fc <= f_lo_anchor * 10.0 {
+                        return (s1, Some((s_asym, fc, p)));
+                    }
+                }
+            }
+        }
+        (s1, None)
+    };
+
+    let use_known_fs =
+        driver_fs_hz.filter(|&fs| fs > 20.0 && fs < f_lo_anchor * 1.5 && f_lo_anchor >= 200.0);
+    let (lo_base_slope, lo_rational_hp, lo_extra_hp_fs) = if let Some(fs) = use_known_fs {
         let de_drv: Vec<f64> = freqs
             .iter()
             .zip(spl.iter())
-            .map(|(&f, &s)| s - hp2_db(f, fs))
+            .map(|(&f, &s)| s - hp2_db(f, fs, q_drv))
             .collect();
-        let elec_slope = fit_slope_in_range(freqs, &de_drv, f_lo_anchor, (f_lo_anchor * 1.35).min(4000.0))
-            .clamp(-6.0, 48.0);
-        (elec_slope, Some(fs), 0.0)
+        let (s1, rat) = fit_rational_hp(&de_drv);
+        (s1, rat, Some(fs))
     } else {
-        let s1 = fit_slope_in_range(freqs, spl, f_lo_anchor, (f_lo_anchor * 1.25).min(4000.0))
-            .clamp(-6.0, 48.0);
-        let s2 = fit_slope_in_range(
-            freqs,
-            spl,
-            (f_lo_anchor * 1.25).min(4000.0),
-            (f_lo_anchor * 1.60).min(5000.0),
-        )
-        .clamp(-6.0, 48.0);
-        let extra = if f_lo_anchor >= 500.0 && s1 > 12.0 && (s1 - s2) > 1.8 {
-            // Unresolved driver fs HP knee just below f_lo_anchor: add up to +12 dB/oct
-            // (2nd-order driver mechanical HP) transitioning below 0.85 * f_lo_anchor.
-            ((s1 - s2) * 3.0).clamp(0.0, 12.0)
-        } else {
-            0.0
-        };
-        (s1, None, extra)
+        let (s1, rat) = fit_rational_hp(spl);
+        (s1, rat, None)
     };
     let spl_at_lo = interp_log_freq(freqs, spl, &[f_lo_anchor])[0];
 
@@ -512,43 +543,36 @@ pub fn reconstruct_band_min_phase_rad_from_arrays(
     for (idx, &k) in query_pos.iter().enumerate() {
         lin_db[k] = mid_db[idx];
     }
-    let abs_floor = peak_spl - 140.0;
-    let extra_knee_f = 0.85 * f_lo_anchor;
+    // C2-2: operate directly in log-magnitude cepstrum with NO `-140 dB` clamp so steep HP
+    // skirts (24-36 dB/oct down to bin 1) preserve accurate Hilbert phase at crossover.
     for k in 0..bins {
         let f = lin_freqs[k];
         if f < f_lo_anchor {
-            let val = if let Some(fs) = lo_extra_hp_fs {
-                // Continuous at f_lo_anchor: elec_slope * log2(f/f_lo) + (hp2(f,fs) - hp2(f_lo,fs))
-                spl_at_lo
-                    + lo_base_slope * (f / f_lo_anchor).log2()
-                    + (hp2_db(f, fs) - hp2_db(f_lo_anchor, fs))
-            } else if lo_extra_slope_db_oct > 0.0 {
-                // Smoothly add extra HP slope below extra_knee_f while keeping C0 continuity at f_lo_anchor
-                let scale = lo_extra_slope_db_oct / 12.0;
-                spl_at_lo
-                    + lo_base_slope * (f / f_lo_anchor).log2()
-                    + scale * (hp2_db(f, extra_knee_f) - hp2_db(f_lo_anchor, extra_knee_f))
+            let base_delta = if let Some((s_asym, fc, p)) = lo_rational_hp {
+                let u_f_p = (f / fc).powf(p);
+                let u_lo_p = (f_lo_anchor / fc).powf(p);
+                s_asym * (f / f_lo_anchor).log2()
+                    - (s_asym / p) * ((1.0 + u_f_p) / (1.0 + u_lo_p)).log2()
             } else {
-                spl_at_lo + lo_base_slope * (f / f_lo_anchor).log2()
+                lo_base_slope * (f / f_lo_anchor).log2()
             };
-            lin_db[k] = val.max(abs_floor);
+            let drv_delta = if let Some(fs) = lo_extra_hp_fs {
+                hp2_db(f, fs, q_drv) - hp2_db(f_lo_anchor, fs, q_drv)
+            } else {
+                0.0
+            };
+            lin_db[k] = (spl_at_lo + base_delta + drv_delta).max(peak_spl - 600.0);
         } else if f > f_hi_anchor {
-            lin_db[k] = (spl_at_hi + hi_slope * (f / f_hi_anchor).log2()).max(abs_floor);
+            lin_db[k] = (spl_at_hi + hi_slope * (f / f_hi_anchor).log2()).max(peak_spl - 600.0);
         }
     }
 
-    let lin_mag: Vec<f64> = lin_db
-        .iter()
-        .map(|&db| 10.0_f64.powf(db.clamp(-140.0, 140.0) / 20.0))
-        .collect();
-    let Ok(mp_spec) = min_phase_spectrum_from_mag(&lin_mag) else {
+    let ln10_over_20 = std::f64::consts::LN_10 / 20.0;
+    let lin_log_mag: Vec<f64> = lin_db.iter().map(|&db| db * ln10_over_20).collect();
+    let Ok(g_min) = min_phase_log_spectrum_from_log_mag(&lin_log_mag) else {
         return vec![0.0; n];
     };
-    let raw_rad: Vec<f64> = mp_spec
-        .iter()
-        .map(|c| Complex64::new(c.re, c.im).arg())
-        .collect();
-    let unw = unwrap_phase(&raw_rad);
+    let unw: Vec<f64> = g_min.iter().map(|c| c.im).collect();
     interp_log_freq(&lin_freqs[1..], &unw[1..], freqs)
 }
 
@@ -604,21 +628,25 @@ pub fn record_timing_fit(
                 fit.position_drift_detected = true;
             }
         }
-        table.entries.insert(
-            key,
-            StoredTimingFitEntry {
-                side,
-                crossover: crossover.to_string(),
-                position: position.to_string(),
-                tau_ms: fit.tau_ms,
-                acoustic_offset_mm: fit.acoustic_offset_mm,
-                residual_rms_db: fit.residual_rms_db,
-                state_id: state_id.to_string(),
-            },
-        );
-        let yaml = serde_yaml::to_string(&table)
-            .map_err(|e| format!("serialize timing_fits.yaml: {e}"))?;
-        atomic_write_str(&store.root().join("drivers/timing_fits.yaml"), &yaml)?;
+        // C2-7: keep the pinned baseline intact when drift is detected so a drifted measurement
+        // does not overwrite the reference and trigger a second false alarm when returning to position.
+        if !fit.position_drift_detected {
+            table.entries.insert(
+                key,
+                StoredTimingFitEntry {
+                    side,
+                    crossover: crossover.to_string(),
+                    position: position.to_string(),
+                    tau_ms: fit.tau_ms,
+                    acoustic_offset_mm: fit.acoustic_offset_mm,
+                    residual_rms_db: fit.residual_rms_db,
+                    state_id: state_id.to_string(),
+                },
+            );
+            let yaml = serde_yaml::to_string(&table)
+                .map_err(|e| format!("serialize timing_fits.yaml: {e}"))?;
+            atomic_write_str(&store.root().join("drivers/timing_fits.yaml"), &yaml)?;
+        }
     }
     Ok(())
 }

@@ -201,9 +201,12 @@ pub struct CrossoverSummary {
     pub timing_basis: TimingBasis,
     pub acoustic_xo_hz: f64,
     pub level_at_xo_db: f64,
-    pub slope_a_db_oct: f64,
-    pub slope_b_db_oct: f64,
-    pub slope_symmetry_db_oct: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slope_a_db_oct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slope_b_db_oct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slope_symmetry_db_oct: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase_diff_at_xo_deg: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

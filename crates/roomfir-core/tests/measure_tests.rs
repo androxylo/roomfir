@@ -693,3 +693,98 @@ fn review2_h2_rejects_low_snr_silence_late_transient_and_truncated_captures() {
         "H2: truncated capture must be rejected, got: {trunc_err}"
     );
 }
+
+#[test]
+fn r2_c2_8_to_c2_10_deconv_long_latency_stream_click_tweeter_and_lf_sweeps() {
+    let sr = 48_000u32;
+
+    // 1. C2-10: 1.6 s arrival latency (WASAPI warm-up + pre-roll) recovers exact lag
+    let sw3 = generate_exponential_sweep(SweepConfig {
+        sample_rate_hz: sr,
+        start_hz: 20.0,
+        end_hz: 20_000.0,
+        duration_s: 3.0,
+        level_dbfs: -12.0,
+    })
+    .unwrap();
+    let lag_1600ms = (1.6 * f64::from(sr)) as usize;
+    let mut rec_1600 = vec![0.0_f64; lag_1600ms + sw3.samples.len() + sr as usize];
+    for (i, &x) in sw3.samples.iter().enumerate() {
+        rec_1600[lag_1600ms + i] = x * 0.5;
+    }
+    let dec_1600 = deconvolve_sweep(&rec_1600, &sw3, 0.25).expect("1.6s latency must succeed");
+    assert!(
+        (dec_1600.lag_samples - lag_1600ms as isize).abs() <= 2,
+        "C2-10: expected lag {lag_1600ms}, got {}",
+        dec_1600.lag_samples
+    );
+
+    // 2. C2-8: Stream-open click at t=0 polluting pre-H5 window must switch BOTH SNR and harmonic
+    //    subtraction cleanly to the H2-gap window without under-reporting injected H2!
+    let mut rec_click = vec![0.0_f64; (sr as usize) * 5];
+    let lag_click = (0.5 * f64::from(sr)) as usize;
+    for (i, &x) in sw3.samples.iter().enumerate() {
+        let s = x * 0.4;
+        // Inject 1% H2 (-40 dBc)
+        rec_click[lag_click + i] = s + 0.04 * s * s;
+    }
+    for k in 0..960 {
+        rec_click[k] += 0.25 * if k % 4 < 2 { 1.0 } else { -1.0 };
+    }
+    let dec_click =
+        deconvolve_sweep(&rec_click, &sw3, 0.25).expect("click-polluted pre-H5 must succeed");
+    assert!(
+        dec_click.distortion.snr_db > 25.0,
+        "C2-8: gap noise window should rescue SNR from pre-H5 click, got {:.1} dB",
+        dec_click.distortion.snr_db
+    );
+    let h2_dbc = dec_click
+        .distortion
+        .harmonic_orders_dbc
+        .iter()
+        .find(|(k, _)| *k == 2)
+        .map(|(_, v)| *v)
+        .unwrap_or(-120.0);
+    assert!(
+        h2_dbc > -70.0,
+        "C2-8: polluted pre-H5 must not zero out H2 harmonic energy, got {h2_dbc:.1} dBc"
+    );
+
+    // 3. C2-10: 800 Hz - 20 kHz tweeter sweep SNR succeeds
+    let sw_tw = generate_exponential_sweep(SweepConfig {
+        sample_rate_hz: sr,
+        start_hz: 800.0,
+        end_hz: 20_000.0,
+        duration_s: 2.0,
+        level_dbfs: -12.0,
+    })
+    .unwrap();
+    let mut rec_tw = vec![0.0_f64; sw_tw.samples.len() + sr as usize];
+    for (i, &x) in sw_tw.samples.iter().enumerate() {
+        rec_tw[200 + i] = x * 0.5;
+    }
+    let dec_tw =
+        deconvolve_sweep(&rec_tw, &sw_tw, 0.25).expect("800-20k tweeter sweep must succeed");
+    assert!(dec_tw.distortion.snr_db > 40.0);
+
+    // 4. C2-9: 20 Hz - 200 Hz LF-only sweep evaluates SNR inside sweep interior (not 150-300 Hz!)
+    let sw_lf = generate_exponential_sweep(SweepConfig {
+        sample_rate_hz: sr,
+        start_hz: 20.0,
+        end_hz: 200.0,
+        duration_s: 2.0,
+        level_dbfs: -12.0,
+    })
+    .unwrap();
+    let mut rec_lf = vec![0.0_f64; sw_lf.samples.len() + sr as usize];
+    for (i, &x) in sw_lf.samples.iter().enumerate() {
+        rec_lf[200 + i] = x * 0.5;
+    }
+    let dec_lf =
+        deconvolve_sweep(&rec_lf, &sw_lf, 0.25).expect("20-200 Hz LF-only sweep must succeed");
+    assert!(
+        dec_lf.distortion.snr_db > 30.0,
+        "C2-9: LF-only sweep SNR must be evaluated in-band, got {:.1} dB",
+        dec_lf.distortion.snr_db
+    );
+}

@@ -1471,15 +1471,23 @@ fn call_xo_crossover_evaluate(
         .ok_or_else(|| "project has no crossovers defined".to_string())?;
     let position = resolve_position(args, &proj)?;
     let res = evaluate_crossover(&store, side, &state_id, &crossover, &position, AuthorKind::Mcp)?;
+    let sa = res
+        .summary
+        .slope_a_db_oct
+        .map(|v| format!("{v:.1}"))
+        .unwrap_or_else(|| "n/a".to_string());
+    let sb = res
+        .summary
+        .slope_b_db_oct
+        .map(|v| format!("{v:.1}"))
+        .unwrap_or_else(|| "n/a".to_string());
     let summary = format!(
-        "Crossover {} ({} {}, pos={}): acoustic xo {:.0} Hz, slopes {:.1}/{:.1} dB/oct, phase_diff={:?} deg (basis={:?}).",
+        "Crossover {} ({} {}, pos={}): acoustic xo {:.0} Hz, slopes {sa}/{sb} dB/oct, phase_diff={:?} deg (basis={:?}).",
         res.summary.crossover,
         side.as_str(),
         state_id,
         position,
         res.summary.acoustic_xo_hz,
-        res.summary.slope_a_db_oct,
-        res.summary.slope_b_db_oct,
         res.summary.phase_diff_at_xo_deg,
         res.summary.timing_basis
     );
