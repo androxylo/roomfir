@@ -4,13 +4,13 @@
 //! Human-readable Markdown + vector SVG report generator for crossover projects (`xo_report`, Step X11).
 //!
 //! Emits a self-contained, forum-ready (e.g. diyAudio) build-thread report with:
+//! - Current best schematic & circuit description + ASCII ladders pinned at the top (champion if promoted, else active)
 //! - Project & driver overview (drivers, crossover targets, measurement rig & positions)
 //! - Vector SVG charts (`<slug>_summed_and_null.svg`, `<slug>_naked_drivers.svg`,
 //!   `<slug>_progression.svg`, `<slug>_electrical_transfer.svg`, `<slug>_impedance.svg`)
 //! - Step-by-step build & design progression (rationale, hypothesis, ops, measurements, notes, photos, verdicts)
 //! - Bench notes & listening impressions
-//! - State tree table & current circuit description + ASCII ladder (`describe_state`)
-//! - Persistent problems ledger, comparison/verdict history, and chronological project journal
+//! - State tree table, persistent problems ledger, comparison/verdict history, and chronological project journal
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -78,7 +78,27 @@ pub fn generate_xo_report(
             (s, sid)
         }
         (None, None) => {
-            if let Some(sid) = project.active_state.get(&Side::Left).cloned().flatten() {
+            // Prefer a side that already has a promoted champion (Left first if both have champions),
+            // falling back to Left active_state then any active_state.
+            if let Some(cid) = project.champion_state.get(&Side::Left).cloned().flatten() {
+                let sid = project
+                    .active_state
+                    .get(&Side::Left)
+                    .cloned()
+                    .flatten()
+                    .unwrap_or(cid);
+                (Side::Left, sid)
+            } else if let Some((&s, Some(cid))) =
+                project.champion_state.iter().find(|(_, v)| v.is_some())
+            {
+                let sid = project
+                    .active_state
+                    .get(&s)
+                    .cloned()
+                    .flatten()
+                    .unwrap_or_else(|| cid.clone());
+                (s, sid)
+            } else if let Some(sid) = project.active_state.get(&Side::Left).cloned().flatten() {
                 (Side::Left, sid)
             } else if let Some((&s, Some(sid))) =
                 project.active_state.iter().find(|(_, v)| v.is_some())
@@ -94,6 +114,26 @@ pub fn generate_xo_report(
     let status = project_status(store, None)?;
     let states = store.list_states(None)?;
     let desc = describe_state(&state, Some(&project))?;
+    // Pin the current best schematic at the top of the report: use the promoted champion on this
+    // side when no explicit state_override was given, otherwise fall back to the focused state.
+    let champion_id = project
+        .champion_state
+        .get(&side)
+        .and_then(|v| v.as_deref());
+    let active_id = project.active_state.get(&side).and_then(|v| v.as_deref());
+    let top_state = if state_override.is_none()
+        && let Some(cid) = champion_id
+        && cid != state_id
+    {
+        store.load_state(cid)?
+    } else {
+        state.clone()
+    };
+    let top_desc = if top_state.id == state.id {
+        desc.clone()
+    } else {
+        describe_state(&top_state, Some(&project))?
+    };
     let ledger = load_problems_ledger(store)?;
     let comparisons = load_all_comparisons(store)?;
     let notes = load_all_notes(store)?;
@@ -456,6 +496,66 @@ pub fn generate_xo_report(
     {
         md.push_str(&format!("{}\n\n", escape_md_block(pdesc)));
     }
+
+    // Pinned at the very top: Current Best Schematic & Circuit Description (champion if promoted,
+    // else active/selected state). Automatically tracks the best schematic reached so far.
+    let top_is_champ = champion_id == Some(top_state.id.as_str());
+    let top_is_active = active_id == Some(top_state.id.as_str());
+    let top_role = match (top_is_champ, top_is_active) {
+        (true, true) => "Champion & Active",
+        (true, false) => "Champion — Best So Far",
+        (false, true) => "Active — Latest",
+        (false, false) => "Selected",
+    };
+    md.push_str(&format!(
+        "## Current Circuit Description & Best Schematic (`{}` — `{}`, {})\n\n",
+        escape_md(&top_state.id),
+        side.as_str(),
+        top_role
+    ));
+    md.push_str(&format!(
+        "**State:** `{}` — {}\n\n",
+        escape_md(&top_state.id),
+        escape_md(&top_state.title)
+    ));
+    if !top_desc.ascii.is_empty() {
+        for (way_id, ladder) in &top_desc.ascii {
+            let fence = safe_fence_for(ladder);
+            md.push_str(&format!(
+                "**Way `{}`:**\n{fence}text\n{}\n{fence}\n\n",
+                escape_md(way_id),
+                ladder
+            ));
+        }
+    }
+    md.push_str(&escape_md_block(&top_desc.text));
+    md.push_str("\n\n");
+    if top_state.id != state_id {
+        md.push_str(&format!(
+            "> _Active work-in-progress state on `{}` is `{}` ({}). Promote it once verified better to update the champion schematic above._\n\n",
+            side.as_str(),
+            escape_md(&state_id),
+            escape_md(&state.title)
+        ));
+        md.push_str(&format!(
+            "### Active Work-in-Progress Schematic (`{}`)\n\n",
+            escape_md(&state_id)
+        ));
+        if !desc.ascii.is_empty() {
+            for (way_id, ladder) in &desc.ascii {
+                let fence = safe_fence_for(ladder);
+                md.push_str(&format!(
+                    "**Way `{}`:**\n{fence}text\n{}\n{fence}\n\n",
+                    escape_md(way_id),
+                    ladder
+                ));
+            }
+        }
+        md.push_str(&escape_md_block(&desc.text));
+        md.push_str("\n\n");
+    }
+
+    md.push_str("## Project Overview\n\n");
     md.push_str(&format!("**Summary:** {}\n\n", escape_md(&status.summary)));
     md.push_str(&format!(
         "- **Project slug:** `{}`\n- **Focus side / state:** `{}` / `{}` ({})\n- **States:** {} | **Measurements:** {} | **Stale digests:** {}\n",
@@ -887,22 +987,6 @@ pub fn generate_xo_report(
         ));
     }
     md.push('\n');
-
-    // Current Circuit Description (D-20: escape HTML/links/backticks and use dynamic fence length)
-    md.push_str(&format!("## Current Circuit Description (`{}`)\n\n", escape_md(&state_id)));
-    md.push_str(&escape_md_block(&desc.text));
-    md.push_str("\n\n");
-    if !desc.ascii.is_empty() {
-        md.push_str("### ASCII Ladders\n\n");
-        for (way_id, ladder) in &desc.ascii {
-            let fence = safe_fence_for(ladder);
-            md.push_str(&format!(
-                "**Way `{}`:**\n{fence}text\n{}\n{fence}\n\n",
-                escape_md(way_id),
-                ladder
-            ));
-        }
-    }
 
     // Problems Table
     md.push_str("## Problems Ledger\n\n");

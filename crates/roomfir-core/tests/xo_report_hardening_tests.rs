@@ -162,6 +162,15 @@ fn x11_example_project_validates_and_xo_report_emits_clean_markdown_and_svg() {
     assert!(md.contains("## Current Circuit Description"));
     assert!(md.contains("## Problems Ledger"));
     assert!(md.contains("## Comparison & Verdict History"));
+    // Best/current schematic must appear at the very top, ahead of overview, charts, and build log.
+    let pos_sched = md.find("## Current Circuit Description").unwrap();
+    let pos_overview = md.find("## Project Overview").unwrap();
+    let pos_charts = md.find("## Acoustic & Electrical Curves").unwrap();
+    let pos_log = md.find("## Step-by-Step Build & Design Log").unwrap();
+    assert!(
+        pos_sched < pos_overview && pos_overview < pos_charts && pos_charts < pos_log,
+        "expected schematic at top before overview/charts/log (got {pos_sched}, {pos_overview}, {pos_charts}, {pos_log})"
+    );
     assert!(md.contains("charts/report-demo_summed_and_null.svg"));
     assert!(md.contains("charts/report-demo_electrical_transfer.svg"));
     assert!(md.contains("charts/report-demo_impedance.svg"));
@@ -460,6 +469,90 @@ fn r8_report_markdown_escaping_side_derivation_and_example_lr4_values() {
     let md_right = fs::read_to_string(&rep_right.markdown_path).unwrap();
     assert!(!md_right.contains("<b>clean</b>"), "D-20: raw <b> must be escaped");
     assert!(md_right.contains("&lt;b&gt;clean&lt;/b&gt;"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn report_pins_best_schematic_at_top_and_tracks_champion() {
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let ex_store = XoProjectStore::open(&workspace_root.join("samples/xo/example_2way.xoproj")).unwrap();
+    let mut ex_proj = ex_store.load_project().unwrap();
+    ex_proj.champion_state.clear();
+
+    let mut tmp = PathBuf::from(std::env::temp_dir());
+    tmp.push(format!("roomfir_xo_top_schematic_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let store = XoProjectStore::init(
+        &tmp,
+        "top-sched",
+        ex_proj,
+        Some(ex_store.load_state("S0001").unwrap()),
+        Some(ex_store.load_state("S0002").unwrap()),
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+
+    // Promote right-side S0002 to champion while left has no champion.
+    store.promote_state("S0002", AuthorKind::Cli).unwrap();
+
+    // Default report (side=None, state=None) should automatically focus the championed right side
+    // and pin S0002's schematic at the very top.
+    let rep1 = generate_xo_report(&store, None, None, None).unwrap();
+    assert_eq!(rep1.side, Side::Right);
+    let md1 = fs::read_to_string(&rep1.markdown_path).unwrap();
+    let p_sched1 = md1
+        .find("## Current Circuit Description & Best Schematic (`S0002` — `right`, Champion & Active)")
+        .expect("S0002 champion schematic header missing");
+    let p_overview1 = md1.find("## Project Overview").unwrap();
+    let p_log1 = md1.find("## Step-by-Step Build & Design Log").unwrap();
+    assert!(p_sched1 < p_overview1 && p_overview1 < p_log1);
+    assert!(md1[p_sched1..p_overview1].contains("AMP+"));
+
+    // Create an unpromoted WIP child S0003 on right side (changing tweeter cap or series R):
+    // top schematic must remain pinned to Champion S0002 until S0003 is promoted.
+    let s2_yaml = store.load_state_yaml("S0002").unwrap();
+    let mut s3_val: serde_yaml::Value = serde_yaml::from_str(&s2_yaml).unwrap();
+    s3_val["id"] = serde_yaml::Value::String("S0003".into());
+    s3_val["parent"] = serde_yaml::Value::String("S0002".into());
+    s3_val["title"] = serde_yaml::Value::String("WIP experiment S0003".into());
+    // Adjust a component value so S0003 differs from S0002
+    s3_val["ways"]["woofer"]["network"][0]["parts"]["L1"]["L"] =
+        serde_yaml::Value::String("1.8mH".into());
+    let s3_yaml = serde_yaml::to_string(&s3_val).unwrap();
+    store
+        .create_state_from_yaml(&s3_yaml, true, AuthorKind::Cli)
+        .unwrap();
+
+    let rep2 = generate_xo_report(&store, Some(Side::Right), None, None).unwrap();
+    let md2 = fs::read_to_string(&rep2.markdown_path).unwrap();
+    assert!(
+        md2.contains("## Current Circuit Description & Best Schematic (`S0002` — `right`, Champion — Best So Far)"),
+        "top schematic should stay pinned to Champion S0002 while S0003 is unpromoted WIP"
+    );
+    assert!(
+        md2.contains("### Active Work-in-Progress Schematic (`S0003`)"),
+        "expected active WIP subsection when active differs from champion"
+    );
+
+    // Promote S0003 to champion -> top schematic must now update to S0003!
+    store.promote_state("S0003", AuthorKind::Cli).unwrap();
+    let rep3 = generate_xo_report(&store, None, None, None).unwrap();
+    let md3 = fs::read_to_string(&rep3.markdown_path).unwrap();
+    let p_sched3 = md3
+        .find("## Current Circuit Description & Best Schematic (`S0003` — `right`, Champion & Active)")
+        .expect("S0003 should now be the pinned top schematic");
+    let p_overview3 = md3.find("## Project Overview").unwrap();
+    assert!(md3[p_sched3..p_overview3].contains("1.8mH"));
+    assert!(!md3.contains("### Active Work-in-Progress Schematic"));
 
     let _ = fs::remove_dir_all(&tmp);
 }
