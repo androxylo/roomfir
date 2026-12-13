@@ -284,7 +284,14 @@ fn r8_cli_capture_options_and_project_defaults() {
     );
     let null_json: serde_json::Value = serde_json::from_slice(&cap_null.stdout).unwrap();
     assert_eq!(null_json["confirm_playback_required"], true);
-    assert!(null_json["wiring_prompt"].as_str().unwrap().contains("tweeter -> Inverted"));
+    assert!(
+        null_json["wiring_prompt"]
+            .as_str()
+            .unwrap()
+            .contains("tweeter: soldered Normal -> wire Inverted (flip)"),
+        "expected soldered+effective polarity prompt (E2-10/F2-6), got: {}",
+        null_json["wiring_prompt"]
+    );
 
     // F-7: xo capture --kind naked_probe --probe-json '{"r":"10R"}' --mounting in_cabinet --plan-only --json
     let cap_probe = Command::new(roomfir_bin())

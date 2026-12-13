@@ -540,6 +540,7 @@ fn validation_warnings_cover_d10_lcr_dcr_esr_power_multichange_intent_notch_and_
     let warn_yaml = r#"
 schema: roomfir.xo_state/1
 id: S0020
+parent: S0001
 side: left
 title: "warnings showcase"
 created: "2026-12-11"
