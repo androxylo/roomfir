@@ -289,6 +289,12 @@ pub trait AcousticTransceiver {
     fn has_locked_per_pass_clock(&self) -> bool {
         false
     }
+
+    /// Expected leading silence + capture pre-roll offset in seconds before playback sample 0
+    /// reaches the microphone stream (e.g., 1.55 s for `WasapiHardwareTransceiver`, E2-2).
+    fn lead_offset_s(&self) -> f64 {
+        0.0
+    }
 }
 
 /// Validate that a hardware capture duration fits cleanly within `ap-capture`'s 120 s hard limit
@@ -367,6 +373,11 @@ impl AcousticTransceiver for WasapiHardwareTransceiver {
 
     fn capture_rate_hz(&self) -> u32 {
         self.capture.sample_rate_hz()
+    }
+
+    fn lead_offset_s(&self) -> f64 {
+        // 1.20 s DAC warm-up lead silence + 0.35 s capture pre-roll (E2-2).
+        1.55
     }
 
     fn play_and_capture(
@@ -555,6 +566,9 @@ pub struct SimulatedRoomTransceiver {
     pub mic_error_cal: Option<MicCalibration>,
     /// Simulated unknown loop latency in capture-rate samples.
     pub loop_latency_samples: usize,
+    /// Optional simulated hardware lead silence + capture pre-roll in seconds (mirrors WASAPI's
+    /// 1.55 s warm-up/pre-roll for acoustic timing-ref regression tests, E2-2).
+    pub lead_silence_s: f64,
     /// Optional simulated quadratic (H2) and cubic (H3) distortion coefficients.
     pub h2_coeff: f64,
     pub h3_coeff: f64,
@@ -570,6 +584,7 @@ impl SimulatedRoomTransceiver {
             room_ir_right,
             mic_error_cal: None,
             loop_latency_samples: 512,
+            lead_silence_s: 0.0,
             h2_coeff: 0.0,
             h3_coeff: 0.0,
             capture_gain: 1.0,
@@ -629,12 +644,14 @@ impl AcousticTransceiver for SimulatedRoomTransceiver {
             mono = baked.apply_to_ir(&mono, self.sample_rate_hz)?;
         }
 
-        let target_len = ((record_duration_s * f64::from(self.sample_rate_hz)).ceil() as usize)
-            .max(self.loop_latency_samples + mono.len());
+        let lead_samples = (self.lead_silence_s.max(0.0) * f64::from(self.sample_rate_hz)).round() as usize;
+        let total_offset = self.loop_latency_samples + lead_samples;
+        let target_len = ((record_duration_s * f64::from(self.sample_rate_hz)).ceil() as usize
+            + lead_samples)
+            .max(total_offset + mono.len());
         let mut rec = vec![0.0_f64; target_len];
-        let copy_len = mono.len().min(target_len.saturating_sub(self.loop_latency_samples));
-        rec[self.loop_latency_samples..self.loop_latency_samples + copy_len]
-            .copy_from_slice(&mono[..copy_len]);
+        let copy_len = mono.len().min(target_len.saturating_sub(total_offset));
+        rec[total_offset..total_offset + copy_len].copy_from_slice(&mono[..copy_len]);
 
         let mut peak_abs = 0.0_f64;
         let mut clipped_samples = 0usize;
@@ -663,6 +680,10 @@ impl AcousticTransceiver for SimulatedRoomTransceiver {
 
     fn has_locked_per_pass_clock(&self) -> bool {
         true
+    }
+
+    fn lead_offset_s(&self) -> f64 {
+        self.lead_silence_s.max(0.0)
     }
 }
 

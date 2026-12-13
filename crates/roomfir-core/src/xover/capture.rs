@@ -23,15 +23,20 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::db_to_mag;
 use crate::io::cal::MicCalibration;
 use crate::measure::deconv::deconvolve_sweep;
-use crate::measure::session::{AcousticTransceiver, ExcitationChannel, WasapiHardwareTransceiver};
+use crate::measure::session::{
+    AcousticTransceiver, ExcitationChannel, WasapiHardwareTransceiver,
+    validate_hardware_capture_duration,
+};
 use crate::measure::sweep::{SweepConfig, generate_exponential_sweep};
 use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way};
 use crate::xover::bands::derive_band_plan;
 use crate::xover::blocks::expand_way;
 use crate::xover::digest::compute_and_store_digest;
-use crate::xover::impedance_fit::DriverImpedanceModel;
+use crate::xover::impedance_fit::{DriverImpedanceModel, load_impedance_estimate};
 use crate::xover::problems::reconcile_problems_for_digest;
-use crate::xover::provenance::{JournalEvent, now_utc_iso8601, sanitize_device_name};
+use crate::xover::provenance::{
+    JournalEvent, now_utc_iso8601, sanitize_device_name, validate_xo_id,
+};
 use crate::xover::repo::auto_commit_project;
 use crate::xover::schema::{
     AngleSpec, AuthorKind, ConditionsMeta, DriveSpec, DriverMounting, GatingMeta, InactiveHandling,
@@ -51,9 +56,13 @@ pub const DEFAULT_XO_CAPTURE_LEVEL_DBFS: f64 = -12.0;
 pub const DEFAULT_XO_MAX_LEVEL_DBFS: f64 = -6.0;
 /// Hard non-overridable ceiling on sweep level in dBFS (E-7 / F-4).
 pub const HARD_MAX_XO_LEVEL_DBFS: f64 = -6.0;
-/// Minimum required high-pass attenuation at 200–400 Hz (vs tweeter passband) before allowing
-/// a multi-way sweep below `TWEETER_MIN_SWEEP_HZ` (E-2).
+/// Minimum required high-pass attenuation at <= 400 Hz (vs tweeter passband) before allowing
+/// a multi-way sweep below `TWEETER_MIN_SWEEP_HZ` (E-2, E2-4).
 pub const TWEETER_HP_MIN_ATTEN_DB: f64 = 12.0;
+/// Minimum required high-pass attenuation across 400..800 Hz (covering tweeter fs peak, E2-4).
+pub const TWEETER_HP_MID_MIN_ATTEN_DB: f64 = 6.0;
+/// Maximum tweeter-only detail pass duration in seconds to cap thermal dwell (E2-8).
+pub const MAX_TWEETER_DETAIL_DURATION_S: f64 = 8.0;
 pub const DEFAULT_XO_PLAYBACK_GAIN_DB: f64 = -3.0;
 
 /// Parameters for one live or simulated crossover capture (`xo_measurement_capture`).
@@ -214,17 +223,38 @@ pub fn build_capture_wiring_prompt(
             )
         }
         MeasurementKind::NullReverse => {
+            let eff = compute_effective_polarity(state, req);
             let flipped: Vec<String> = req
-                .polarity_override
+                .active_ways
                 .iter()
-                .map(|(w, p)| format!("{w} -> {p:?}"))
+                .filter_map(|w| {
+                    let base = state
+                        .and_then(|s| s.ways.get(w))
+                        .map(|ws| ws.polarity)
+                        .unwrap_or(Polarity::Normal);
+                    let eff_p = eff.get(w).copied().unwrap_or(base);
+                    if eff_p != base {
+                        Some(format!("{w}: soldered {base:?} -> wire {eff_p:?} (flip)"))
+                    } else {
+                        None
+                    }
+                })
                 .collect();
+            let desc = if flipped.is_empty() {
+                req.polarity_override
+                    .iter()
+                    .map(|(w, p)| format!("{w} -> {p:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else {
+                flipped.join(", ")
+            };
             format!(
                 "Side {side_str}, pos {}: reverse-polarity null test for {} ({}): {}.",
                 req.position,
                 req.crossover.as_deref().unwrap_or("crossover"),
                 req.active_ways.join("+"),
-                flipped.join(", ")
+                desc
             )
         }
         _ => format!(
@@ -240,16 +270,23 @@ pub fn build_capture_wiring_prompt(
         } else {
             req.start_hz
         };
-        if let Some((xo_lo, xo_hi)) = compute_xo_detail_band(
+        let eff_detail_dur = if is_tw {
+            req.xo_detail_duration_s.min(MAX_TWEETER_DETAIL_DURATION_S)
+        } else {
+            req.xo_detail_duration_s
+        };
+        let preview_end = req.end_hz.min(0.45 * 48_000.0);
+        if let Some((xo_lo, xo_hi)) = compute_xo_detail_band_for_ways(
             project,
+            &req.active_ways,
             eff_start,
-            req.end_hz,
+            preview_end,
             req.duration_s,
-            req.xo_detail_duration_s,
+            eff_detail_dur,
         ) {
             prompt.push_str(&format!(
                 " Two-pass capture: Pass 1 broadband ({:.0}-{:.0} Hz, {:.1}s) + Pass 2 detailed XO sweep ({:.0}-{:.0} Hz, {:.1}s).",
-                eff_start, req.end_hz, req.duration_s, xo_lo, xo_hi, req.xo_detail_duration_s
+                eff_start, preview_end, req.duration_s, xo_lo, xo_hi, eff_detail_dur
             ));
         }
     }
@@ -272,7 +309,7 @@ pub fn capture_xo_measurement_live(
         Some(sid) => Some(store.load_state(sid)?),
         None => None,
     };
-    let check = validate_capture_request(&project, state.as_ref(), req)?;
+    let check = validate_capture_request_with_store(Some(store), &project, state.as_ref(), req)?;
     if !req.confirm_playback {
         let (prompt, prompt_safety) = build_capture_wiring_prompt(&project, state.as_ref(), req);
         let safety = check.safety_note.or(prompt_safety);
@@ -313,7 +350,7 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     };
 
     // 1. Validate request semantics & D11 safety caps BEFORE confirm gate or audio generation.
-    let safety = validate_capture_request(&project, state.as_ref(), req)?;
+    let safety = validate_capture_request_with_store(Some(store), &project, state.as_ref(), req)?;
     if !req.confirm_playback {
         let (prompt, _) = build_capture_wiring_prompt(&project, state.as_ref(), req);
         return Err(format!(
@@ -373,24 +410,37 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     let mut total_clipped = pass1.clipped_samples;
 
     // Pass 2 (optional, default on): detailed crossover-region sweep for maximum accuracy & SNR.
+    // E2-5: Pass 2 failure or severe mismatch preserves Pass 1 IR cleanly rather than discarding it.
+    // E2-8: Tweeter-only detail pass duration is capped at MAX_TWEETER_DETAIL_DURATION_S (8 s).
     let mut xo_detail_meta: Option<(f64, f64, f64, f64, f64, String, String)> = None;
+    let is_tw_clamped = is_request_tweeter_clamped(req, &project);
+    let eff_detail_dur = if is_tw_clamped && req.xo_detail_duration_s > MAX_TWEETER_DETAIL_DURATION_S {
+        warnings.push(format!(
+            "D11 THERMAL DWELL CAP: clamped tweeter-only xo_detail_duration_s from {:.1}s to {:.1}s.",
+            req.xo_detail_duration_s, MAX_TWEETER_DETAIL_DURATION_S
+        ));
+        MAX_TWEETER_DETAIL_DURATION_S
+    } else {
+        req.xo_detail_duration_s
+    };
     if req.xo_detail_sweep
-        && let Some((xo_lo, xo_hi)) = compute_xo_detail_band(
+        && let Some((xo_lo, xo_hi)) = compute_xo_detail_band_for_ways(
             &project,
+            &req.active_ways,
             effective_start_hz,
             effective_end_hz,
             req.duration_s,
-            req.xo_detail_duration_s,
+            eff_detail_dur,
         )
     {
         let xo_cfg = SweepConfig {
             sample_rate_hz: capture_rate_hz,
             start_hz: xo_lo,
             end_hz: xo_hi,
-            duration_s: req.xo_detail_duration_s,
+            duration_s: eff_detail_dur,
             level_dbfs: req.level_dbfs,
         };
-        let pass2 = run_single_capture_pass(
+        match run_single_capture_pass(
             xo_cfg,
             req.playback_gain_db,
             req.acoustic_timing_ref,
@@ -399,42 +449,86 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
             render_rate_hz,
             stop_flag,
             "pass2(xo-detail)",
-        )?;
-        total_clipped += pass2.clipped_samples;
-        capture_log.extend(pass2.log);
+        ) {
+            Ok(pass2) => {
+                total_clipped += pass2.clipped_samples;
+                capture_log.extend(pass2.log);
 
-        let locked_timing = timing_basis == TimingBasis::Acoustic;
-        let (spliced_ir, agreement_rms_db, align_shift_samples) = splice_xo_detail_ir(
-            &ir,
-            &pass2.ir,
-            capture_rate_hz,
-            xo_lo,
-            xo_hi,
-            locked_timing,
-        )?;
-        ir = spliced_ir;
-        capture_log.push(format!(
-            "xo-detail splice [{xo_lo:.0}-{xo_hi:.0} Hz, {:.1}s]: pass2 snr={:.1} dB, pass1-vs-pass2 rms={:.2} dB, align_shift={:+.3} samples",
-            req.xo_detail_duration_s, pass2.snr_db, agreement_rms_db, align_shift_samples
-        ));
-        if agreement_rms_db > 1.5 {
-            warnings.push(format!(
-                "Pass 1 (broadband) and Pass 2 (xo-detail {xo_lo:.0}-{xo_hi:.0} Hz) differed by {agreement_rms_db:.2} dB RMS; check bench stability or background noise"
-            ));
+                let xo_rec_wav = encode_mono_f32_wav_bytes(capture_rate_hz, &pass2.raw_samples);
+                let (xo_rec_sha, xo_rec_rel, mut lfs_wxo) =
+                    store.store_raw_bytes(&xo_rec_wav, "wav")?;
+                warnings.append(&mut lfs_wxo);
+
+                let locked_timing = timing_basis == TimingBasis::Acoustic;
+                match splice_xo_detail_ir(
+                    &ir,
+                    &pass2.ir,
+                    capture_rate_hz,
+                    xo_lo,
+                    xo_hi,
+                    locked_timing,
+                ) {
+                    Ok((spliced_ir, agreement_rms_db, align_shift_samples)) => {
+                        let snr_too_low = pass2.snr_db + 3.0 < deconv_snr_db;
+                        let mismatch_too_high = agreement_rms_db > 3.0;
+                        if snr_too_low || mismatch_too_high {
+                            let reason = if mismatch_too_high {
+                                format!(
+                                    "pass1-vs-pass2 mismatch {agreement_rms_db:.2} dB > 3.0 dB"
+                                )
+                            } else {
+                                format!(
+                                    "pass2 SNR {:.1} dB < pass1 SNR {:.1} dB - 3 dB",
+                                    pass2.snr_db, deconv_snr_db
+                                )
+                            };
+                            capture_log.push(format!(
+                                "xo-detail rejected ({reason}); keeping clean pass1 broadband IR"
+                            ));
+                            warnings.push(format!(
+                                "Pass 2 (xo-detail {xo_lo:.0}-{xo_hi:.0} Hz) rejected ({reason}); kept clean Pass 1 broadband IR."
+                            ));
+                        } else {
+                            ir = spliced_ir;
+                            capture_log.push(format!(
+                                "xo-detail splice [{xo_lo:.0}-{xo_hi:.0} Hz, {:.1}s]: pass2 snr={:.1} dB, pass1-vs-pass2 rms={:.2} dB, align_shift={:+.3} samples",
+                                eff_detail_dur, pass2.snr_db, agreement_rms_db, align_shift_samples
+                            ));
+                            if agreement_rms_db > 1.5 {
+                                warnings.push(format!(
+                                    "Pass 1 (broadband) and Pass 2 (xo-detail {xo_lo:.0}-{xo_hi:.0} Hz) differed by {agreement_rms_db:.2} dB RMS; check bench stability or background noise"
+                                ));
+                            }
+                        }
+                        xo_detail_meta = Some((
+                            xo_lo,
+                            xo_hi,
+                            eff_detail_dur,
+                            pass2.snr_db,
+                            (agreement_rms_db * 100.0).round() / 100.0,
+                            xo_rec_rel,
+                            xo_rec_sha,
+                        ));
+                    }
+                    Err(e) => {
+                        capture_log.push(format!(
+                            "xo-detail splice failed ({e}); keeping clean pass1 broadband IR"
+                        ));
+                        warnings.push(format!(
+                            "Pass 2 (xo-detail) splice failed ({e}); kept clean Pass 1 broadband IR."
+                        ));
+                    }
+                }
+            }
+            Err(e) => {
+                capture_log.push(format!(
+                    "pass2(xo-detail) failed ({e}); keeping clean pass1 broadband IR"
+                ));
+                warnings.push(format!(
+                    "Pass 2 (xo-detail {xo_lo:.0}-{xo_hi:.0} Hz) failed ({e}); kept clean Pass 1 broadband IR."
+                ));
+            }
         }
-
-        let xo_rec_wav = encode_mono_f32_wav_bytes(capture_rate_hz, &pass2.raw_samples);
-        let (xo_rec_sha, xo_rec_rel, mut lfs_wxo) = store.store_raw_bytes(&xo_rec_wav, "wav")?;
-        warnings.append(&mut lfs_wxo);
-        xo_detail_meta = Some((
-            xo_lo,
-            xo_hi,
-            req.xo_detail_duration_s,
-            pass2.snr_db,
-            (agreement_rms_db * 100.0).round() / 100.0,
-            xo_rec_rel,
-            xo_rec_sha,
-        ));
     }
     let finished_utc = now_utc_iso8601();
 
@@ -638,11 +732,13 @@ fn is_request_tweeter_clamped(req: &XoCaptureRequest, project: &XoProject) -> bo
     !has_non_tweeter || req.kind.is_networkless()
 }
 
-/// Verify that `tweeter_way` in `state` has an active electrical high-pass network providing at
-/// least `TWEETER_HP_MIN_ATTEN_DB` (12 dB) attenuation at 200–400 Hz relative to its passband
-/// (E-2). Returns `Ok(atten_db)` on safe protection (or `f64::INFINITY` if open/disconnected),
-/// or `Err(reason)` if unprotected.
+/// Verify that `tweeter_way` in `state` has an active electrical high-pass network providing:
+/// - at least `TWEETER_HP_MIN_ATTEN_DB` (12 dB) attenuation for `20..=400 Hz`, AND
+/// - at least `TWEETER_HP_MID_MIN_ATTEN_DB` (6 dB) attenuation everywhere in `400..800 Hz`
+///   (catching marginal 1st-order HPs that resonate near tweeter `fs`, E-2, E2-4).
+/// Uses fitted `zest` impedance when available, else role-aware tweeter defaults (`fs = 850 Hz`).
 fn check_tweeter_hp_protection(
+    store: Option<&XoProjectStore>,
     project: &XoProject,
     state: &XoState,
     tweeter_way: &str,
@@ -666,10 +762,15 @@ fn check_tweeter_hp_protection(
             state.id
         )
     })?;
-    let drv_model = project
-        .drivers
-        .get(tweeter_way)
-        .map(|d| DriverImpedanceModel::from_driver_spec(d, side));
+    let drv_model = store
+        .and_then(|s| load_impedance_estimate(s, side, tweeter_way).ok().flatten())
+        .map(|z| z.model)
+        .or_else(|| {
+            project
+                .drivers
+                .get(tweeter_way)
+                .map(|d| DriverImpedanceModel::from_driver_spec_with_role(d, side, true))
+        });
 
     let eval_mag = |f_hz: f64| -> Result<f64, String> {
         let z_load = drv_model
@@ -684,33 +785,71 @@ fn check_tweeter_hp_protection(
         Ok(t.norm())
     };
 
-    let mut pb_max = 0.0_f64;
-    for f in [2_000.0, 4_000.0, 6_000.0, 10_000.0] {
-        pb_max = pb_max.max(eval_mag(f)?);
+    let mut pb_vals = Vec::with_capacity(7);
+    for f in [2_000.0, 2_800.0, 4_000.0, 5_600.0, 6_000.0, 8_000.0, 10_000.0] {
+        pb_vals.push(eval_mag(f)?);
     }
+    pb_vals.sort_by(|a, b| a.total_cmp(b));
+    let pb_ref = pb_vals[pb_vals.len() / 2];
     // Disconnected / open-circuited tweeter (e.g. OpenSeries): silent, cannot be damaged.
-    if pb_max < 1e-4 {
+    if pb_ref < 1e-4 {
         return Ok(f64::INFINITY);
     }
 
-    let mut lf_max = 0.0_f64;
-    for f in [200.0, 400.0] {
-        lf_max = lf_max.max(eval_mag(f)?);
+    // Dense 32-point log grid from 20 Hz to 790 Hz (E2-4)
+    let mut worst_low_atten = f64::INFINITY;
+    let mut worst_low_hz = 400.0;
+    let mut worst_mid_atten = f64::INFINITY;
+    let mut worst_mid_hz = 650.0;
+    let steps = 32usize;
+    let f_min = 20.0_f64;
+    let f_max = 790.0_f64;
+    for i in 0..=steps {
+        let frac = i as f64 / steps as f64;
+        let f_hz = f_min * (f_max / f_min).powf(frac);
+        let mag = eval_mag(f_hz)?;
+        let atten_db = 20.0 * (pb_ref / mag.max(1e-12)).log10();
+        if f_hz <= 400.0 {
+            if atten_db < worst_low_atten {
+                worst_low_atten = atten_db;
+                worst_low_hz = f_hz;
+            }
+        } else if atten_db < worst_mid_atten {
+            worst_mid_atten = atten_db;
+            worst_mid_hz = f_hz;
+        }
     }
-    let atten_db = 20.0 * (pb_max / lf_max.max(1e-12)).log10();
-    if atten_db < TWEETER_HP_MIN_ATTEN_DB {
+
+    if worst_low_atten < TWEETER_HP_MIN_ATTEN_DB {
         return Err(format!(
-            "D11 SAFETY REFUSAL: tweeter way '{tweeter_way}' in state '{}' has insufficient high-pass protection ({atten_db:.1} dB attenuation at 200-400 Hz vs passband; >= {TWEETER_HP_MIN_ATTEN_DB:.1} dB required) — check for empty or shorted/bypassed high-pass caps, or set start_hz >= {TWEETER_MIN_SWEEP_HZ:.0} Hz",
+            "D11 SAFETY REFUSAL: tweeter way '{tweeter_way}' in state '{}' has insufficient high-pass protection ({worst_low_atten:.1} dB attenuation at {worst_low_hz:.0} Hz vs passband; >= {TWEETER_HP_MIN_ATTEN_DB:.1} dB required for <= 400 Hz) — check for empty or shorted/bypassed high-pass caps, or set start_hz >= {TWEETER_MIN_SWEEP_HZ:.0} Hz",
             state.id
         ));
     }
-    Ok(atten_db)
+    if worst_mid_atten < TWEETER_HP_MID_MIN_ATTEN_DB {
+        return Err(format!(
+            "D11 SAFETY REFUSAL: tweeter way '{tweeter_way}' in state '{}' has insufficient high-pass protection near fs ({worst_mid_atten:.1} dB attenuation at {worst_mid_hz:.0} Hz vs passband; >= {TWEETER_HP_MID_MIN_ATTEN_DB:.1} dB required below {TWEETER_MIN_SWEEP_HZ:.0} Hz) — use a steeper/higher high-pass filter, or set start_hz >= {TWEETER_MIN_SWEEP_HZ:.0} Hz",
+            state.id
+        ));
+    }
+    Ok(worst_low_atten.min(worst_mid_atten))
 }
 
 /// Validate a crossover capture request (geometry, arity, state, level cap, sweep bounds, and D11
 /// tweeter protection). Must be called BEFORE `confirm_playback`, BEFORE `plan_only` returns,
-/// and BEFORE opening audio hardware (E-1, E-2, E-3, E-7, E-36, B-2, F-4, F-9).
+/// and BEFORE opening audio hardware (E-1, E-2, E-3, E-7, E-36, B-2, F-4, F-9, E2-4, E2-10, F2-6).
 pub fn validate_capture_request(
+    project: &XoProject,
+    state: Option<&XoState>,
+    req: &XoCaptureRequest,
+) -> Result<XoCaptureSafetyCheck, String> {
+    validate_capture_request_with_store(None, project, state, req)
+}
+
+/// Store-aware capture validation that also verifies `repeat_of`/`fir` existence and loads fitted
+/// tweeter impedance estimates for D11 HP verification (E2-4, E2-10, F2-6).
+pub fn validate_capture_request_with_store(
+    store: Option<&XoProjectStore>,
     project: &XoProject,
     state: Option<&XoState>,
     req: &XoCaptureRequest,
@@ -803,22 +942,22 @@ pub fn validate_capture_request(
         ));
     }
 
-    // Sweep range & duration validation (E-36)
+    // Sweep range, duration & reference ID validation BEFORE hardware open (E-36, E2-10, F2-6)
     if !req.start_hz.is_finite() || req.start_hz <= 0.0 {
         return Err(format!(
             "sweep start_hz ({}) must be finite and > 0 Hz",
             req.start_hz
         ));
     }
-    if !req.end_hz.is_finite() || req.end_hz <= 0.0 {
+    if !req.end_hz.is_finite() || req.end_hz <= 0.0 || req.end_hz > 96_000.0 {
         return Err(format!(
-            "sweep end_hz ({}) must be finite and > 0 Hz",
+            "sweep end_hz ({}) must be finite and in (0, 96000] Hz",
             req.end_hz
         ));
     }
-    if !req.duration_s.is_finite() || req.duration_s <= 0.0 {
+    if !req.duration_s.is_finite() || !(0.1..=60.0).contains(&req.duration_s) {
         return Err(format!(
-            "sweep duration_s ({}) must be finite and > 0 s",
+            "sweep duration_s ({}) must be finite and in [0.1, 60.0] s",
             req.duration_s
         ));
     }
@@ -830,6 +969,27 @@ pub fn validate_capture_request(
             "xo_detail_duration_s ({}) must be finite and in [0.2, 60.0] s",
             req.xo_detail_duration_s
         ));
+    }
+    // Check per-pass hardware capture duration against ap-capture's 120 s limit (E2-10, F2-6).
+    validate_hardware_capture_duration(req.duration_s + 2.5, 1.5)?;
+    if req.xo_detail_sweep {
+        validate_hardware_capture_duration(req.xo_detail_duration_s + 2.5, 1.5)?;
+    }
+    if let Some(ref rep) = req.repeat_of {
+        validate_xo_id(rep)?;
+        if let Some(st) = store
+            && !st.root().join("measurements").join(rep).join("meta.yaml").exists()
+        {
+            return Err(format!("repeat_of measurement '{rep}' does not exist"));
+        }
+    }
+    if let Some(ref fir) = req.fir {
+        validate_xo_id(fir)?;
+        if let Some(st) = store
+            && !st.root().join("fir").join(fir).exists()
+        {
+            return Err(format!("fir '{fir}' does not exist in project"));
+        }
     }
 
     if !req.kind.is_networkless() {
@@ -906,9 +1066,9 @@ pub fn validate_capture_request(
                 "D11 HARD FLOOR: tweeter sweep starts at >= {TWEETER_MIN_SWEEP_HZ:.0} Hz (no override)."
             ));
         } else if let Some(st) = state {
-            // Multi-way networked capture including a tweeter: verify tweeter HP protection (E-2).
+            // Multi-way networked capture including a tweeter: verify tweeter HP protection (E-2, E2-4).
             for &tw in &active_tweeters {
-                if let Err(err) = check_tweeter_hp_protection(project, st, tw, req.side) {
+                if let Err(err) = check_tweeter_hp_protection(store, project, st, tw, req.side) {
                     if req.start_hz < TWEETER_MIN_SWEEP_HZ {
                         return Err(err);
                     }
@@ -1153,13 +1313,14 @@ fn fractional_shift_ir(ir: &[f64], shift_samples: f64) -> Result<Vec<f64>, Strin
     Ok(out)
 }
 
-/// High-accuracy 16-tap Blackman-windowed sinc resampler (`ratio = out_rate / in_rate`, E-6, E-9).
+/// High-accuracy 64-tap Blackman-Harris windowed sinc resampler (`ratio = out_rate / in_rate`,
+/// E-6, E-9, E2-7): flat to < 0.02 dB at 20 kHz with > 75 dB alias suppression.
 fn resample_windowed_sinc(input: &[f64], ratio: f64) -> Vec<f64> {
     if input.is_empty() || !ratio.is_finite() || ratio <= 0.0 || (ratio - 1.0).abs() < 1e-12 {
         return input.to_vec();
     }
     let out_len = ((input.len() as f64) * ratio).round().max(1.0) as usize;
-    let half_taps = 8isize;
+    let half_taps = 32isize;
     let cutoff = ratio.min(1.0);
     let mut out = Vec::with_capacity(out_len);
     for i in 0..out_len {
@@ -1178,12 +1339,15 @@ fn resample_windowed_sinc(input: &[f64], ratio: f64) -> Vec<f64> {
             } else {
                 (PI * x).sin() / (PI * x)
             };
-            // Blackman window over [-half_taps, +half_taps]
+            // 4-term Blackman-Harris window over [-half_taps, +half_taps]
             let u = (dx / (half_taps as f64) + 1.0) * 0.5;
             if !(0.0..=1.0).contains(&u) {
                 continue;
             }
-            let win = 0.42 - 0.5 * (2.0 * PI * u).cos() + 0.08 * (4.0 * PI * u).cos();
+            let win = 0.35875
+                - 0.48829 * (2.0 * PI * u).cos()
+                + 0.14128 * (4.0 * PI * u).cos()
+                - 0.01168 * (6.0 * PI * u).cos();
             let w = sinc * win;
             acc += input[k as usize] * w;
             w_sum += w;
@@ -1231,10 +1395,29 @@ struct SinglePassCapture {
 
 /// Compute the detailed crossover-region sweep band `[xo_lo, xo_hi]` from the project's
 /// crossover targets, respecting `effective_start_hz` (including the D11 800 Hz tweeter floor).
-/// Returns `None` if the project has no crossovers or the broadband sweep is already at least as
-/// focused and long as the detail pass.
 pub fn compute_xo_detail_band(
     project: &XoProject,
+    effective_start_hz: f64,
+    effective_end_hz: f64,
+    broadband_duration_s: f64,
+    detail_duration_s: f64,
+) -> Option<(f64, f64)> {
+    compute_xo_detail_band_for_ways(
+        project,
+        &[],
+        effective_start_hz,
+        effective_end_hz,
+        broadband_duration_s,
+        detail_duration_s,
+    )
+}
+
+/// Active-way-aware crossover detail band calculation (E2-6): scopes to crossovers touching
+/// `active_ways` (when non-empty) and removes the 300 Hz hard floor so low 3-way crossovers
+/// (e.g. 300–400 Hz) sit squarely inside the full-weight pass-2 interior.
+pub fn compute_xo_detail_band_for_ways(
+    project: &XoProject,
+    active_ways: &[String],
     effective_start_hz: f64,
     effective_end_hz: f64,
     broadband_duration_s: f64,
@@ -1243,21 +1426,32 @@ pub fn compute_xo_detail_band(
     if project.crossovers.is_empty() {
         return None;
     }
-    let min_xo = project
-        .crossovers
-        .iter()
-        .map(|c| c.target_hz)
-        .fold(f64::INFINITY, f64::min);
-    let max_xo = project
-        .crossovers
-        .iter()
-        .map(|c| c.target_hz)
-        .fold(0.0_f64, f64::max);
+    let relevant: Vec<f64> = if active_ways.is_empty() {
+        project.crossovers.iter().map(|c| c.target_hz).collect()
+    } else {
+        let matched: Vec<f64> = project
+            .crossovers
+            .iter()
+            .filter(|c| {
+                active_ways.contains(&c.between[0]) || active_ways.contains(&c.between[1])
+            })
+            .map(|c| c.target_hz)
+            .collect();
+        if matched.is_empty() {
+            project.crossovers.iter().map(|c| c.target_hz).collect()
+        } else {
+            matched
+        }
+    };
+    let min_xo = relevant.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_xo = relevant.iter().copied().fold(0.0_f64, f64::max);
     if !min_xo.is_finite() || !max_xo.is_finite() || max_xo <= 0.0 {
         return None;
     }
-    let xo_lo = (min_xo / 4.0).clamp(300.0, 1_000.0).max(effective_start_hz);
-    let xo_hi = (max_xo * 4.0).clamp(8_000.0, 18_000.0).min(effective_end_hz);
+    // Keep xo_lo <= min_xo / 4.0 (down to 60 Hz) so even low 3-way crossovers (e.g. 300-400 Hz)
+    // sit well inside the full-weight interior above the 1.10..1.35 * xo_lo crossfade (E2-6).
+    let xo_lo = (min_xo / 4.0).clamp(60.0, 1_000.0).max(effective_start_hz);
+    let xo_hi = (max_xo * 4.0).clamp(4_000.0, 18_000.0).min(effective_end_hz);
     if xo_hi < xo_lo * 2.0 {
         return None;
     }
@@ -1347,6 +1541,12 @@ fn run_single_capture_pass<T: AcousticTransceiver>(
         stop_flag,
     )?;
 
+    if captured.sample_rate_hz != capture_rate_hz {
+        return Err(format!(
+            "{label}: captured sample rate mismatch ({} Hz vs expected {capture_rate_hz} Hz)",
+            captured.sample_rate_hz
+        ));
+    }
     if captured.clipped_samples > 0 || captured.peak_abs >= 0.9999 {
         return Err(format!(
             "{label}: capture clipped ({} sample(s), peak_abs={:.4}); lower sweep level or mic gain and retry",
@@ -1366,7 +1566,16 @@ fn run_single_capture_pass<T: AcousticTransceiver>(
 
     let (mut ir, snr_db, broadband_thd_percent, timing_basis, acoustic_ref_channel, estimated_clock_drift_ppm) =
         if let Some(ref chirp) = ref_chirp {
-            let search_end = captured.samples.len().min(sweep_offset_samples);
+            // E2-2: account for hardware lead silence + capture pre-roll (e.g. 1.55 s on WASAPI)
+            // plus bounded USB/OS jitter so the chirp search never terminates before the chirp arrives.
+            let lead_s = transceiver.lead_offset_s().max(0.0);
+            let jitter_s = if lead_s > 0.0 { 0.45 } else { 0.0 };
+            let hw_lead_samples =
+                ((lead_s + jitter_s) * f64::from(capture_rate_hz)).round() as usize;
+            let search_end = captured
+                .samples
+                .len()
+                .min(hw_lead_samples + sweep_offset_samples);
             let (t_ref_exact, chirp_snr_db) =
                 detect_chirp_arrival_samples(&captured.samples[..search_end], chirp)?;
             log.push(format!(
@@ -1541,9 +1750,26 @@ fn splice_xo_detail_ir(
     let f_in_hi = (xo_hi * 0.80).max(f_in_lo * 1.1);
 
     // Sub-sample time alignment via band-limited cross-correlation when not already timing-locked.
+    // E2-1: Non-locked passes from deconvolve_sweep have sweep-duration-dependent `pre_samples`
+    // (e.g. ~2890 for a 1.0 s sweep vs 4800 for a 4.0 s detail sweep). Seed the search around the
+    // known peak-index difference `pk_w - pk_x` so short broadband sweeps never splice 40-65 ms off!
     let align_shift_samples = if locked_timing {
         0.0
     } else {
+        let pk_w = ir_wide
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+            .map(|(i, _)| i as isize)
+            .unwrap_or(0);
+        let pk_x = ir_xo
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+            .map(|(i, _)| i as isize)
+            .unwrap_or(0);
+        let seed_lag = pk_w - pk_x;
+
         let mut xspec = vec![Complex64::new(0.0, 0.0); spec_w.len()];
         for (k, dst) in xspec.iter_mut().enumerate() {
             let f = k as f64 * bin_hz;
@@ -1559,10 +1785,13 @@ fn splice_xo_detail_ir(
         c2r.process(&mut xspec, &mut xcorr)
             .map_err(|e| format!("splice xcorr IFFT failed: {e}"))?;
 
-        let max_lag = ((0.005 * f64::from(sample_rate_hz)).round() as usize).min(fft_len / 4);
-        let mut best_lag: isize = 0;
+        let half_search = ((0.010 * f64::from(sample_rate_hz)).round() as isize)
+            .min((fft_len / 4) as isize);
+        let lag_lo = (seed_lag - half_search).max(-((fft_len / 2 - 2) as isize));
+        let lag_hi = (seed_lag + half_search).min((fft_len / 2 - 2) as isize);
+        let mut best_lag: isize = seed_lag;
         let mut best_val = f64::NEG_INFINITY;
-        for lag in -(max_lag as isize)..=(max_lag as isize) {
+        for lag in lag_lo..=lag_hi {
             let idx = (lag.rem_euclid(fft_len as isize)) as usize;
             if xcorr[idx] > best_val {
                 best_val = xcorr[idx];
@@ -1594,7 +1823,8 @@ fn splice_xo_detail_ir(
         }
     }
 
-    // Measure Pass 1 vs Pass 2 RMS dB agreement across the clean interior band.
+    // Measure Pass 1 vs Pass 2 complex/magnitude agreement on gated interior band (E2-1, E2-9):
+    // both magnitude difference AND complex vector difference catch phase/timing misalignments!
     let peak_in = spec_w
         .iter()
         .enumerate()
@@ -1606,6 +1836,8 @@ fn splice_xo_detail_ir(
         .fold(0.0_f64, f64::max);
     let floor_mag = peak_in * db_to_mag(-35.0);
     let mut sq_sum = 0.0_f64;
+    let mut cplx_num = 0.0_f64;
+    let mut cplx_den = 0.0_f64;
     let mut cnt = 0usize;
     for k in 1..spec_w.len() - 1 {
         let f = k as f64 * bin_hz;
@@ -1618,14 +1850,29 @@ fn splice_xo_detail_ir(
                     sq_sum += d_db * d_db;
                     cnt += 1;
                 }
+                cplx_num += (spec_w[k] - spec_x[k]).norm_sqr();
+                cplx_den += spec_w[k].norm_sqr();
             }
         }
     }
-    let agreement_rms_db = if cnt > 0 {
+    let mag_rms_db = if cnt > 0 {
         (sq_sum / cnt as f64).sqrt()
     } else {
         0.0
     };
+    let cplx_err_ratio = if cplx_den > 1e-24 {
+        (cplx_num / cplx_den).sqrt()
+    } else {
+        0.0
+    };
+    // If complex phase/timing error is large (> 0.5, i.e. > ~30 deg avg mismatch), surface it
+    // through agreement_rms_db so the E2-5 rejection gate catches time-domain misalignment too.
+    let cplx_equiv_db = if cplx_err_ratio > 0.5 {
+        20.0 * (1.0 + cplx_err_ratio).log10()
+    } else {
+        0.0
+    };
+    let agreement_rms_db = mag_rms_db.max(cplx_equiv_db);
 
     // Smooth raised-cosine spectral splice:
     //   f <= lo_a: 100% wide

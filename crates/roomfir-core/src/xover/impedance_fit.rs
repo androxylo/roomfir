@@ -65,7 +65,15 @@ impl DriverImpedanceModel {
     }
 
     /// Construct a prior-initialized impedance model from `DriverSpec` (DMM `Re` + datasheet T/S).
+    /// Uses role-aware defaults when datasheet parameters are missing (e.g., tweeter `fs = 850 Hz`,
+    /// `Le = 0.04 mH` instead of woofer defaults, E2-4).
     pub fn from_driver_spec(spec: &DriverSpec, side: Side) -> Self {
+        let is_tweeter = spec.role == Some(crate::xover::schema::WayRole::Tweeter);
+        Self::from_driver_spec_with_role(spec, side, is_tweeter)
+    }
+
+    /// Construct a prior-initialized impedance model with explicit tweeter role flag (E2-4).
+    pub fn from_driver_spec_with_role(spec: &DriverSpec, side: Side, is_tweeter: bool) -> Self {
         let nom = spec.nominal_impedance_ohm.unwrap_or(8.0);
         let dmm_re = spec.units.get(&side).and_then(|u| u.re_dmm_ohm);
         let ds = spec.datasheet.as_ref();
@@ -73,10 +81,14 @@ impl DriverImpedanceModel {
             .or_else(|| ds.and_then(|d| d.re_ohm))
             .unwrap_or(0.8 * nom)
             .max(1.0);
-        let le_mh = ds.and_then(|d| d.le_mh).unwrap_or(0.35).max(0.01);
-        let fs_hz = ds.and_then(|d| d.fs_hz).unwrap_or(65.0).max(15.0);
-        let qms = ds.and_then(|d| d.qms).unwrap_or(3.2).max(0.3);
-        let qes = ds.and_then(|d| d.qes).unwrap_or(0.55).max(0.1);
+        let default_le = if is_tweeter { 0.04 } else { 0.35 };
+        let default_fs = if is_tweeter { 850.0 } else { 65.0 };
+        let default_qms = if is_tweeter { 2.5 } else { 3.2 };
+        let default_qes = if is_tweeter { 0.85 } else { 0.55 };
+        let le_mh = ds.and_then(|d| d.le_mh).unwrap_or(default_le).max(0.01);
+        let fs_hz = ds.and_then(|d| d.fs_hz).unwrap_or(default_fs).max(15.0);
+        let qms = ds.and_then(|d| d.qms).unwrap_or(default_qms).max(0.3);
+        let qes = ds.and_then(|d| d.qes).unwrap_or(default_qes).max(0.1);
         let res_ohm = (re * qms / qes).clamp(1.0, 250.0);
         Self {
             re_ohm: re,

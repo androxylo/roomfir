@@ -229,6 +229,8 @@ pub fn validate_project(project: &XoProject) -> ValidationReport {
             .get(&xo.between[0])
             .and_then(|d| d.role)
             == Some(WayRole::Tweeter)
+            || (project.drivers.get(&xo.between[0]).and_then(|d| d.role).is_none()
+                && crate::xover::is_tweeter_name(&xo.between[0].to_ascii_lowercase()))
         {
             r.error(
                 "invalid_way_role_order",

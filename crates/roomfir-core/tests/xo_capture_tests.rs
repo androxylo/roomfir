@@ -16,19 +16,20 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use roomfir_core::measure::session::{AcousticTransceiver, SimulatedRoomTransceiver};
+use roomfir_core::measure::session::{AcousticTransceiver, CapturedAudio, SimulatedRoomTransceiver};
 use roomfir_core::xover::XO_PROJECT_SCHEMA;
 use roomfir_core::xover::capture::{
-    XoCaptureRequest, capture_xo_measurement, capture_xo_measurement_live, validate_capture_request,
+    XoCaptureRequest, build_capture_wiring_prompt, capture_xo_measurement,
+    capture_xo_measurement_live, compute_xo_detail_band_for_ways, validate_capture_request,
 };
 use roomfir_core::xover::crossover::evaluate_crossover;
 use roomfir_core::xover::null_test::evaluate_null_test;
 use roomfir_core::xover::provenance::now_utc_iso8601;
 use roomfir_core::xover::schema::{
-    AuthorKind, BandPlanSpec, ChangeOp, CrossoverPoint, DriverMounting, DriverSpec,
+    AuthorKind, BandPlanSpec, ChangeOp, CrossoverPoint, DriverDatasheet, DriverMounting, DriverSpec,
     MeasurementDefaults, MeasurementKind, MicPosition, NetworkItem, Polarity, ProbeSpec,
     ProjectGoals, Side, SpeakerSpec, TargetGoal, TargetGoalKind, TimingBasis, VerdictPriority,
-    WayRole, XoCaptureMeta, XoProject,
+    WayRole, XoCaptureMeta, XoProject, XoState,
 };
 use roomfir_core::xover::store::XoProjectStore;
 use roomfir_core::xover::units::UnitField;
@@ -816,6 +817,196 @@ fn two_pass_xo_detail_sweep_splices_cleanly_and_archives_both_recordings() {
         "D11: Pass 2 tweeter sweep must also stay >= 800 Hz, got {:?}",
         tw_res.capture.xo_detail_start_hz
     );
+
+    // E2-1 time-domain check: compare two-pass (dur=0.8/1.5) ref_level_db against single-pass
+    // reference — must match within 0.5 dB (previously dropped ~8 dB due to 40-65 ms double-impulse!)
+    let mut req_1p = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+    req_1p.xo_detail_sweep = false;
+    req_1p.duration_s = 0.8;
+    let res_1p = capture_xo_measurement(&store, &req_1p, &mut tx, sr, None, &stop, AuthorKind::Cli)
+        .expect("single-pass reference capture should succeed")
+        .value;
+    let ref_diff = (res.ref_level_db - res_1p.ref_level_db).abs();
+    assert!(
+        ref_diff < 0.5,
+        "E2-1: two-pass ref_level_db ({:.2} dB) must match single-pass ({:.2} dB), diff={ref_diff:.2} dB",
+        res.ref_level_db,
+        res_1p.ref_level_db
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn r2_e2_1_to_e2_8_and_f2_5_f2_6_capture_safety_and_timing_fixes() {
+    let (root, store) = make_temp_project("r2_e2_fixes");
+    let sr = 48_000u32;
+    let stop = AtomicBool::new(false);
+
+    // 1. E2-2: acoustic_timing_ref MUST detect chirp with WASAPI-like 1.55 s lead silence + pre-roll
+    let mut ir_ref = vec![0.0_f64; 1024];
+    ir_ref[64] = 0.35;
+    let mut tx_lead = SimulatedRoomTransceiver::new(sr, ir_ref.clone(), ir_ref);
+    tx_lead.lead_silence_s = 1.55;
+    let mut req_ref = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+    req_ref.acoustic_timing_ref = true;
+    req_ref.duration_s = 0.8;
+    let ref_res = capture_xo_measurement(&store, &req_ref, &mut tx_lead, sr, None, &stop, AuthorKind::Cli)
+        .expect("E2-2: acoustic_timing_ref must succeed with 1.55 s hardware lead silence")
+        .value;
+    assert_eq!(ref_res.measurement.timing.reference, TimingBasis::Acoustic);
+
+    // 2. E2-3: Neutral way names listed tweeter-first MUST fail safe (800 Hz D11 floor)
+    let mut proj = store.load_project().unwrap();
+    for (hi, lo) in [("treble", "bass"), ("hi", "lo"), ("hf1", "lf1"), ("alpha", "beta")] {
+        let mut p2 = proj.clone();
+        p2.speaker.ways = vec![hi.to_string(), lo.to_string()];
+        p2.drivers.clear();
+        for w in [hi, lo] {
+            p2.drivers.insert(
+                w.to_string(),
+                DriverSpec {
+                    model: "Unknown".to_string(),
+                    role: None,
+                    library: None,
+                    nominal_impedance_ohm: Some(8.0),
+                    datasheet: None,
+                    baffle_position_mm: None,
+                    acoustic_depth_mm: None,
+                    units: BTreeMap::new(),
+                },
+            );
+        }
+        p2.crossovers[0].between = [hi.to_string(), lo.to_string()];
+        let r = base_req(MeasurementKind::DriverNaked, &[hi], None);
+        let chk = validate_capture_request(&p2, None, &r).unwrap();
+        assert!(
+            chk.tweeter_floor_required && chk.effective_start_hz >= 800.0,
+            "E2-3: neutral tweeter-first way '{hi}' in [{hi},{lo}] bypassed D11!"
+        );
+    }
+
+    // 3. E2-4: Marginal 1st-order HP (8.2 uF into tweeter with fs=650 Hz -> -4 dB at 600 Hz) MUST be refused
+    let mut proj_fs = proj.clone();
+    proj_fs.drivers.get_mut("tweeter").unwrap().datasheet = Some(DriverDatasheet {
+        re_ohm: Some(5.6),
+        le_mh: Some(0.03),
+        fs_hz: Some(650.0),
+        qms: Some(3.0),
+        qes: Some(0.9),
+        qts: None,
+        sensitivity_db: Some(90.0),
+    });
+    let st_hp1: XoState = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S0099
+side: left
+title: Marginal 1st-order HP
+created: "2026-01-01T00:00:00Z"
+author: cli
+kind: passive
+ways:
+  woofer:
+    driver: woofer
+    polarity: normal
+    network:
+      - block: lowpass
+        id: W_LP
+        order: 2
+        parts:
+          L1: { L: 1.0mH }
+          C1: { C: 10uF }
+  tweeter:
+    driver: tweeter
+    polarity: normal
+    network:
+      - block: highpass
+        id: T_HP
+        order: 1
+        parts:
+          C1: { C: 8.2uF }
+"#,
+    )
+    .unwrap();
+    let req_hp1 = base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some("S0099"));
+    let err_hp1 = validate_capture_request(&proj_fs, Some(&st_hp1), &req_hp1).unwrap_err();
+    assert!(
+        err_hp1.contains("D11 SAFETY REFUSAL") && err_hp1.contains("near fs"),
+        "E2-4: marginal 8.2uF HP1 near 650 Hz fs should be refused, got: {err_hp1}"
+    );
+
+    // 4. E2-5: Pass 2 failure (dropout) MUST preserve Pass 1 cleanly instead of discarding it
+    struct FailSecondPassTx {
+        inner: SimulatedRoomTransceiver,
+        calls: usize,
+    }
+    impl AcousticTransceiver for FailSecondPassTx {
+        fn device_names(&self) -> (String, String) {
+            self.inner.device_names()
+        }
+        fn capture_rate_hz(&self) -> u32 {
+            self.inner.capture_rate_hz()
+        }
+        fn play_and_capture(
+            &mut self,
+            l: &[f64],
+            r: &[f64],
+            rate: u32,
+            dur: f64,
+            stop: &AtomicBool,
+        ) -> Result<CapturedAudio, String> {
+            self.calls += 1;
+            let mut cap = self.inner.play_and_capture(l, r, rate, dur, stop)?;
+            if self.calls == 2 {
+                cap.discontinuities = 1;
+            }
+            Ok(cap)
+        }
+    }
+    let mut ir_d = vec![0.0_f64; 1024];
+    ir_d[64] = 0.25;
+    let mut fail2_tx = FailSecondPassTx {
+        inner: SimulatedRoomTransceiver::new(sr, ir_d.clone(), ir_d),
+        calls: 0,
+    };
+    let mut req_p2 = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+    req_p2.xo_detail_sweep = true;
+    req_p2.duration_s = 0.8;
+    req_p2.xo_detail_duration_s = 1.5;
+    let res_p2 = capture_xo_measurement(&store, &req_p2, &mut fail2_tx, sr, None, &stop, AuthorKind::Cli)
+        .expect("E2-5: pass-2 dropout should fall back cleanly to pass-1 IR");
+    assert!(
+        res_p2.warnings.iter().any(|w| w.contains("kept clean Pass 1")),
+        "E2-5: expected fallback warning, got {:?}",
+        res_p2.warnings
+    );
+
+    // 5. E2-6: 3-way 400 Hz crossover detail band must start well below 300 Hz
+    proj.crossovers[0].target_hz = 400.0;
+    let (lo400, _) = compute_xo_detail_band_for_ways(&proj, &["woofer".to_string()], 20.0, 20_000.0, 1.0, 2.0)
+        .expect("detail band for 400 Hz xo");
+    assert!(lo400 <= 120.0, "E2-6: expected xo_lo <= 120 Hz for 400 Hz xo, got {lo400}");
+
+    // 6. F2-5: NullReverse prompt on an already-inverted state shows soldered + effective polarity
+    let mut st_inv = st_hp1.clone();
+    st_inv.ways.get_mut("tweeter").unwrap().polarity = Polarity::Inverted;
+    let mut req_null = base_req(MeasurementKind::NullReverse, &["woofer", "tweeter"], Some("S0099"));
+    req_null.crossover = Some("X1".to_string());
+    req_null.polarity_override.insert("tweeter".to_string(), Polarity::Inverted);
+    let (prompt, _) = build_capture_wiring_prompt(&proj, Some(&st_inv), &req_null);
+    assert!(
+        prompt.contains("soldered Inverted -> wire Normal"),
+        "F2-5: wiring prompt must show effective polarity, got: {prompt}"
+    );
+
+    // 7. F2-6 / E2-10: Out-of-bounds duration_s / end_hz rejected up-front before hardware open
+    let mut req_huge = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+    req_huge.duration_s = 1e9;
+    assert!(validate_capture_request(&proj, None, &req_huge).is_err());
+    req_huge.duration_s = 1.0;
+    req_huge.end_hz = 1e9;
+    assert!(validate_capture_request(&proj, None, &req_huge).is_err());
 
     let _ = fs::remove_dir_all(&root);
 }
