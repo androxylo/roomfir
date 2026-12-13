@@ -100,6 +100,19 @@ pub fn generate_xo_report(
     let attachments = load_all_attachments(store)?;
     let journal = store.read_journal().unwrap_or_default();
 
+    if let Some(ov) = out_dir_override {
+        let s = ov.to_string_lossy();
+        if s.contains('\0')
+            || ov
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(format!(
+                "invalid report out_dir '{}': parent traversal ('..') and NUL bytes are forbidden",
+                ov.display()
+            ));
+        }
+    }
     let out_dir = out_dir_override
         .map(PathBuf::from)
         .unwrap_or_else(|| store.root().join("reports"));

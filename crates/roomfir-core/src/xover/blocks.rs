@@ -415,13 +415,13 @@ fn expand_block(
         }
         BlockKind::BypassCap => {
             let cap = get_part("C", QuantityKind::Capacitance)?;
-            let Some(prev_series) = out
-                .iter_mut()
-                .rev()
-                .find(|el| matches!(el, ExpandedElement::Series { .. }))
-            else {
+            // A-9: BypassCap must parallel the IMMEDIATELY preceding series element (not skip
+            // across intervening shunt/netlist elements).
+            let Some(prev_series) = out.last_mut().filter(|el| {
+                matches!(el, ExpandedElement::Series { .. })
+            }) else {
                 return Err(format!(
-                    "bypass_cap '{way_id}.{}' has no preceding series element to parallel with",
+                    "bypass_cap '{way_id}.{}' must immediately follow a series element to parallel with",
                     block.id
                 ));
             };

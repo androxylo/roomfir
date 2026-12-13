@@ -581,20 +581,81 @@ fn r8_mcp_compact_summary_first_schemas_strict_parsing_and_error_contracts() {
     );
     assert_eq!(bad_prompt["error"]["code"], -32602, "F-17: unknown project prompt must return -32602");
 
-    // F-13: strict parameter validation rejects wrong-typed position, malformed range_hz/band_hz, and empty strings
-    for (tool, args) in [
-        ("xo_pair_match", json!({ "project": "r8-proj", "position": 5 })),
-        ("xo_measurement_curves", json!({ "project": "r8-proj", "measurement": "M0001", "range_hz": [100.0, 200.0, 300.0] })),
-        ("xo_pair_fir", json!({ "project": "r8-proj", "band_hz": "not-a-pair" })),
-        ("xo_sensitivity", json!({ "project": "r8-proj", "state": "S0001", "band": 123 })),
-        ("xo_state_mirror", json!({ "project": "r8-proj", "from": "S0001", "to_side": "" })),
+    // F-13 & F2-15: strict parameter validation rejects wrong-typed args with SPECIFIC param error text
+    for (tool, args, expected_substr) in [
+        ("xo_pair_match", json!({ "project": "r8-proj", "position": 5 }), "must be a string"),
+        ("xo_measurement_curves", json!({ "project": "r8-proj", "measurement": "M0001", "range_hz": [100.0, 200.0, 300.0] }), "range_hz"),
+        ("xo_pair_fir", json!({ "project": "r8-proj", "band_hz": "not-a-pair" }), "band_hz"),
+        ("xo_sensitivity", json!({ "project": "r8-proj", "state": "S0001", "band": 123 }), "must be a string"),
+        ("xo_state_mirror", json!({ "project": "r8-proj", "from": "S0001", "to_side": "" }), "empty string"),
     ] {
         let resp = rpc("tools/call", json!({ "name": tool, "arguments": args }));
         assert_eq!(
             resp["result"]["isError"], true,
             "F-13: expected isError=true for {tool} with invalid args {args}, got {resp}"
         );
+        let err_txt = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            err_txt.to_ascii_lowercase().contains(expected_substr),
+            "F2-15: error for {tool} must cite '{expected_substr}', got: {err_txt}"
+        );
     }
+
+    // A2-1 & F2-2: Verify MCP JSON schemas match real Rust serde types (no stale `polarity`, `free_air`, lowercase `r`)
+    let op_props = &st_create["inputSchema"]["properties"]["ops"]["items"]["properties"];
+    assert!(op_props.get("polarity").is_none(), "A2-1: ChangeOp::SetPolarity uses `to`, not `polarity`");
+    for req_key in ["part", "key", "alignment_intent", "spec", "to"] {
+        assert!(op_props.get(req_key).is_some(), "A2-1: ChangeOp schema missing '{req_key}'");
+    }
+    let imp_props = &meas_imp["inputSchema"]["properties"]["mappings"]["items"]["properties"];
+    assert_eq!(imp_props["mounting"]["enum"], json!(["in_cabinet", "baffle", "bench"]));
+    assert_eq!(imp_props["inactive_handling"]["enum"], json!(["disconnected", "shorted"]));
+    assert!(imp_props["probe"]["properties"].get("R").is_some());
+    assert!(imp_props["probe"]["properties"].get("r").is_none());
+
+    let cap_props = &meas_cap["inputSchema"]["properties"];
+    assert_eq!(cap_props["mounting"]["enum"], json!(["in_cabinet", "baffle", "bench"]));
+    assert!(cap_props["probe"]["properties"].get("R").is_some());
+
+    // F2-7: Conflicting (side="left", state="S0002" [right]) must return explicit side-conflict error
+    let side_conflict = rpc(
+        "tools/call",
+        json!({
+            "name": "xo_crossover_evaluate",
+            "arguments": { "project": "r8-proj", "side": "left", "state": "S0002" }
+        }),
+    );
+    assert_eq!(side_conflict["result"]["isError"], true);
+    let sc_txt = side_conflict["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        sc_txt.contains("side conflict"),
+        "F2-7: expected explicit side conflict error, got: {sc_txt}"
+    );
+
+    // F2-12: Unknown field in ImportMappingItem is rejected by deny_unknown_fields
+    let bad_imp = rpc(
+        "tools/call",
+        json!({
+            "name": "xo_measurement_import",
+            "arguments": {
+                "project": "r8-proj",
+                "path": "dummy.frd",
+                "mappings": [{
+                    "side": "left",
+                    "kind": "summed",
+                    "active_ways": ["woofer", "tweeter"],
+                    "position": "P1",
+                    "bogus_typo_field": 123
+                }]
+            }
+        }),
+    );
+    assert_eq!(bad_imp["result"]["isError"], true);
+    let bi_txt = bad_imp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        bi_txt.contains("unknown field"),
+        "F2-12: ImportMappingItem must reject unknown field, got: {bi_txt}"
+    );
 
     drop(stdin);
     let status = child.wait().unwrap();

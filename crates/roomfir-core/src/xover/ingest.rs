@@ -68,6 +68,7 @@ pub struct SourceEntrySummary {
 
 /// One mapping specification submitted by the user/AI to import a source entry (§6.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImportMappingItem {
     /// Entry index inside `.mdat` (defaults to 0 for single-entry files).
     #[serde(default)]
@@ -413,7 +414,7 @@ pub fn import_measurements(
             })?;
 
         let (eff_pol, warnings) =
-            validate_import_item(item, &entry.3, &project, &all_states)
+            validate_import_item(store, item, &entry.3, &project, &all_states)
                 .map_err(|e| format!("mapping[{m_idx}]: {e}"))?;
         validated.push((item, entry, eff_pol, warnings));
     }
@@ -667,6 +668,7 @@ pub fn load_measurement_data(
 }
 
 fn validate_import_item(
+    store: &XoProjectStore,
     item: &ImportMappingItem,
     data: &LoadedMeasurementData,
     project: &XoProject,
@@ -681,6 +683,24 @@ fn validate_import_item(
             item.position,
             project.measurement.positions.keys().collect::<Vec<_>>()
         ));
+    }
+
+    // 1b. F2-12: Validate optional repeat_of (ID + must exist) and fir (valid ID)
+    if let Some(ref rep_id) = item.repeat_of {
+        validate_xo_id(rep_id)?;
+        let rep_meta_path = store
+            .root()
+            .join("measurements")
+            .join(rep_id)
+            .join("meta.yaml");
+        if !rep_meta_path.is_file() {
+            return Err(format!(
+                "repeat_of references unknown measurement '{rep_id}'"
+            ));
+        }
+    }
+    if let Some(ref fir_id) = item.fir {
+        validate_xo_id(fir_id)?;
     }
 
     // 2. Active ways must be non-empty, unique, and defined in project.speaker.ways

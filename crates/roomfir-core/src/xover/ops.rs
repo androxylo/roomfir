@@ -661,11 +661,14 @@ fn apply_set_value(
 
     *slot = Some(to.clone());
     // Changing a part's primary R/L/C value invalidates any prior LCR `measured`, `inventory_id`,
-    // and physical `part` label so the old measured value never silently shadows the new value (A-1).
+    // `part` label, and coil/cap parasitics (`dcr`, `esr`) so old part metadata never silently
+    // shadows the newly swapped physical component (A-1, A2-4).
     if sub_field.is_none() {
         spec.measured = None;
         spec.inventory_id = None;
         spec.part = None;
+        spec.dcr = None;
+        spec.esr = None;
     }
     Ok(())
 }

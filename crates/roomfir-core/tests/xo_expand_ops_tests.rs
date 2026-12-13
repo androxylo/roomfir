@@ -738,3 +738,129 @@ ways:
     assert_eq!(canonical_string(QuantityKind::Resistance, 10.05), "10.05R");
     assert_eq!(canonical_string(QuantityKind::Capacitance, 6.825e-6), "6.825uF");
 }
+
+#[test]
+fn r2_step6_bypass_cap_adjacency_dcr_clear_reserved_raw_id_and_root_ops_validation() {
+    use roomfir_core::xover::validate::{validate_state, validate_state_with_history};
+
+    // 1. A-9: bypass_cap after a shunt element (not immediately after series) MUST fail expansion!
+    let bad_byp: XoState = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S0030
+side: left
+title: "bypass_cap after shunt"
+created: "2026-12-13"
+ways:
+  tweeter:
+    driver: tweeter
+    network:
+      - block: series_resistor
+        id: R1
+        parts: { R: { R: 2.2R } }
+      - block: shunt_resistor
+        id: R2
+        parts: { R: { R: 10R } }
+      - block: bypass_cap
+        id: BC1
+        parts: { C: { C: 0.1uF } }
+"#,
+    )
+    .unwrap();
+    let byp_err = expand_state(&bad_byp).unwrap_err();
+    assert!(
+        byp_err.contains("immediately follow a series element"),
+        "A-9: bypass_cap across a shunt must be rejected, got: {byp_err}"
+    );
+
+    // 2. A2-4: primary set_value on an inductor clears stale dcr/esr along with measured/inventory_id
+    let ind_state: XoState = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S0031
+side: left
+title: "inductor with dcr"
+created: "2026-12-13"
+ways:
+  woofer:
+    driver: woofer
+    network:
+      - block: lowpass
+        id: W_LP
+        order: 1
+        parts:
+          L1: { L: 0.6mH, dcr: 0.18R, measured: 0.61mH, inventory_id: COIL-1 }
+"#,
+    )
+    .unwrap();
+    let updated = apply_ops(
+        &ind_state,
+        &[ChangeOp::SetValue {
+            target: "woofer.W_LP.L1".into(),
+            from: Some(UnitField::text("0.6mH")),
+            to: UnitField::text("1.0mH"),
+        }],
+    )
+    .unwrap();
+    if let NetworkItem::Block(b) = &updated.ways["woofer"].network[0]
+        && let ImpedanceExpr::Part(p) = &b.parts["L1"]
+    {
+        assert!(p.dcr.is_none(), "A2-4: primary set_value must clear stale dcr");
+        assert!(p.measured.is_none(), "A-1: primary set_value must clear stale measured");
+        assert!(p.inventory_id.is_none());
+    } else {
+        panic!("expected lowpass block");
+    }
+
+    // 3. A-11: raw element ID using reserved auto-name `series_0` is rejected
+    let reserved_raw: XoState = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S0032
+side: left
+title: "reserved raw id"
+created: "2026-12-13"
+ways:
+  woofer:
+    driver: woofer
+    network:
+      - id: series_0
+        series: { R: 1.0R }
+"#,
+    )
+    .unwrap();
+    let rep_raw = validate_state(&reserved_raw, None);
+    assert!(
+        rep_raw.errors.iter().any(|e| e.code == "invalid_element_id"),
+        "A-11: reserved raw element id 'series_0' must fail validation: {:?}",
+        rep_raw.errors
+    );
+
+    // 4. A2-2: root state (parent=None) with non-empty change.ops is rejected
+    let bad_root: XoState = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S0033
+side: left
+title: "bad root"
+created: "2026-12-13"
+change:
+  summary: "illegal root ops"
+  ops:
+    - op: set_polarity
+      way: woofer
+      to: inverted
+ways:
+  woofer:
+    driver: woofer
+    network: []
+"#,
+    )
+    .unwrap();
+    let rep_root = validate_state_with_history(&bad_root, None, &BTreeMap::new());
+    assert!(
+        rep_root.errors.iter().any(|e| e.code == "root_state_has_ops"),
+        "A2-2: root state with ops must fail validation: {:?}",
+        rep_root.errors
+    );
+}

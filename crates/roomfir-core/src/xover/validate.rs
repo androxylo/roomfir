@@ -264,6 +264,19 @@ pub fn validate_project(project: &XoProject) -> ValidationReport {
         }
     }
 
+    if project.speaker.ways.len() >= 2 && project.crossovers.len() < project.speaker.ways.len() - 1 {
+        r.warn(
+            "incomplete_crossover_coverage",
+            "crossovers",
+            format!(
+                "{}-way speaker has only {} crossover point(s) defined (expected at least {})",
+                project.speaker.ways.len(),
+                project.crossovers.len(),
+                project.speaker.ways.len() - 1
+            ),
+        );
+    }
+
     if !project.goals.tolerance_db.is_finite() || project.goals.tolerance_db <= 0.0 {
         r.error(
             "non_positive_value",
@@ -507,14 +520,33 @@ pub fn validate_state_with_history(
                     }
 
                     // §5.3 Consistency contract: apply(parent, change.ops) == state (expanded)
-                    if let Some(change) = &state.change
-                        && let Err(msg) = check_ops_consistency(parent_state, state, &change.ops)
-                    {
-                        r.error("ops_inconsistent", "change.ops", msg);
+                    if let Some(change) = &state.change {
+                        if let Err(msg) = check_ops_consistency(parent_state, state, &change.ops) {
+                            r.error("ops_inconsistent", "change.ops", msg);
+                        }
+                    } else {
+                        r.warn(
+                            "missing_change",
+                            "change",
+                            format!(
+                                "child state with parent '{parent_id}' has no change record"
+                            ),
+                        );
                     }
                 }
             }
         }
+    } else if state
+        .change
+        .as_ref()
+        .is_some_and(|c| !c.ops.is_empty())
+    {
+        // A2-2: root state (parent=None) cannot carry non-empty change.ops
+        r.error(
+            "root_state_has_ops",
+            "change.ops",
+            "root state without a parent cannot declare non-empty change.ops",
+        );
     }
 
     // Multi-change warning
@@ -726,13 +758,26 @@ fn validate_way(
             NetworkItem::Series(el) => {
                 if let Some(id) = &el.id
                     && !id.trim().is_empty()
-                    && !seen_ids.insert(id.clone())
                 {
-                    r.error(
-                        "duplicate_block_id",
-                        format!("{item_path}.id"),
-                        format!("duplicate element id '{id}' in way '{way_id}'"),
-                    );
+                    if is_reserved_auto_element_id(id)
+                        || id.contains('.')
+                        || id.chars().any(char::is_whitespace)
+                    {
+                        r.error(
+                            "invalid_element_id",
+                            format!("{item_path}.id"),
+                            format!(
+                                "invalid raw element id '{id}': dots, whitespace, and reserved series_N/shunt_N names are forbidden"
+                            ),
+                        );
+                    }
+                    if !seen_ids.insert(id.clone()) {
+                        r.error(
+                            "duplicate_block_id",
+                            format!("{item_path}.id"),
+                            format!("duplicate element id '{id}' in way '{way_id}'"),
+                        );
+                    }
                 }
                 let ctx = PartContext {
                     in_signal_path: true,
@@ -756,13 +801,26 @@ fn validate_way(
             NetworkItem::Shunt(el) => {
                 if let Some(id) = &el.id
                     && !id.trim().is_empty()
-                    && !seen_ids.insert(id.clone())
                 {
-                    r.error(
-                        "duplicate_block_id",
-                        format!("{item_path}.id"),
-                        format!("duplicate element id '{id}' in way '{way_id}'"),
-                    );
+                    if is_reserved_auto_element_id(id)
+                        || id.contains('.')
+                        || id.chars().any(char::is_whitespace)
+                    {
+                        r.error(
+                            "invalid_element_id",
+                            format!("{item_path}.id"),
+                            format!(
+                                "invalid raw element id '{id}': dots, whitespace, and reserved series_N/shunt_N names are forbidden"
+                            ),
+                        );
+                    }
+                    if !seen_ids.insert(id.clone()) {
+                        r.error(
+                            "duplicate_block_id",
+                            format!("{item_path}.id"),
+                            format!("duplicate element id '{id}' in way '{way_id}'"),
+                        );
+                    }
                 }
                 let ctx = PartContext {
                     in_signal_path: false,
@@ -1546,4 +1604,11 @@ fn check_alignment_intent_consistency(
             );
         }
     }
+}
+
+fn is_reserved_auto_element_id(id: &str) -> bool {
+    let rest = id
+        .strip_prefix("series_")
+        .or_else(|| id.strip_prefix("shunt_"));
+    matches!(rest, Some(r) if !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
 }

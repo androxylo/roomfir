@@ -239,10 +239,10 @@ pub enum XoCommands {
         /// Optional polarity overrides for null_reverse (repeatable: `--polarity-override tweeter=inverted`, F-7).
         #[arg(long = "polarity-override")]
         polarity_override: Vec<String>,
-        /// Optional probe resistor JSON for naked_probe (e.g. `'{"r":"10R","measured":"9.98R"}'`, F-7).
+        /// Optional probe resistor JSON for naked_probe (e.g. `'{"R":"10R","measured":"9.98R"}'`).
         #[arg(long)]
         probe_json: Option<String>,
-        /// Optional driver mounting for naked/probe captures (`in_cabinet`, `free_air`, `baffle`, F-7).
+        /// Optional driver mounting for naked/probe captures (`in_cabinet`, `baffle`, `bench`).
         #[arg(long)]
         mounting: Option<String>,
         /// Optional FIR filter ID (`Fxxxx`) when verifying a matched pair through convolution (F-7).
@@ -701,10 +701,25 @@ pub enum XoStateCommands {
     },
 }
 
+fn config_xo_root_from_toml() -> Option<PathBuf> {
+    let cwd_toml = Path::new("roomfir.toml");
+    if cwd_toml.is_file()
+        && let Ok(cfg) = roomfir_core::config::RoomfirConfig::load(cwd_toml)
+        && let Some(p) = cfg.xo.projects_root
+        && !p.trim().is_empty()
+    {
+        return Some(PathBuf::from(p));
+    }
+    None
+}
+
 fn open_store(project: &str, xo_root: Option<&Path>) -> Result<XoProjectStore, String> {
+    let toml_root = config_xo_root_from_toml();
     let resolved_root = match xo_root {
         Some(p) => Some(p.to_path_buf()),
-        None => resolve_xo_root(None, None, None).ok().map(|r| r.path),
+        None => resolve_xo_root(None, None, toml_root.as_deref())
+            .ok()
+            .map(|r| r.path),
     };
     let dir = XoProjectStore::resolve_project_dir(project, resolved_root.as_deref())?;
     XoProjectStore::open(&dir)
@@ -749,7 +764,8 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             dry_run,
             json,
         } => {
-            let resolved = resolve_xo_root(xo_root.as_deref(), None, None)?;
+            let toml_root = config_xo_root_from_toml();
+            let resolved = resolve_xo_root(xo_root.as_deref(), None, toml_root.as_deref())?;
             let res = sync_projects_repo(&resolved.path, dry_run)?;
             if json {
                 println!(
@@ -777,7 +793,8 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             xo_hz,
             json,
         } => {
-            let resolved = resolve_xo_root(xo_root.as_deref(), None, None)?;
+            let toml_root = config_xo_root_from_toml();
+            let resolved = resolve_xo_root(xo_root.as_deref(), None, toml_root.as_deref())?;
             let way_list: Vec<String> = ways
                 .split(',')
                 .map(|s| s.trim().to_string())
@@ -1013,7 +1030,8 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             xo_root,
             json,
         } => {
-            let resolved = resolve_xo_root(xo_root.as_deref(), None, None).ok();
+            let toml_root = config_xo_root_from_toml();
+            let resolved = resolve_xo_root(xo_root.as_deref(), None, toml_root.as_deref()).ok();
             let store = open_store(&project, xo_root.as_deref())?;
             let rep = project_status(&store, resolved.map(|r| r.source))?;
             if json {
@@ -1041,14 +1059,21 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             let proj = store.load_project()?;
             let bands = derive_band_plan(&proj);
             for meta in &res.value {
-                if let Ok(run) = compute_and_store_digest(&store, &meta.id, false, AuthorKind::Cli) {
-                    let _ = reconcile_problems_for_digest(
-                        &store,
-                        &run.digest,
-                        &proj,
-                        &bands,
-                        AuthorKind::Cli,
-                    );
+                match compute_and_store_digest(&store, &meta.id, false, AuthorKind::Cli) {
+                    Ok(run) => {
+                        if let Err(e) = reconcile_problems_for_digest(
+                            &store,
+                            &run.digest,
+                            &proj,
+                            &bands,
+                            AuthorKind::Cli,
+                        ) {
+                            eprintln!("warning: problem reconciliation failed for {}: {e}", meta.id);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("warning: digest computation failed for {}: {e}", meta.id);
+                    }
                 }
             }
             if json {

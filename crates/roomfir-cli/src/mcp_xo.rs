@@ -1119,15 +1119,43 @@ fn call_xo_measurement_capture(
 ) -> Result<Value, String> {
     let (store, _) = open_from_args(args, default_xo_root)?;
     let proj = store.load_project()?;
-    let side = require_side(args)?;
     let kind = opt_measurement_kind(args, "kind")?
         .ok_or_else(|| "missing required parameter 'kind'".to_string())?;
     let active_ways = opt_string_array(args, "active_ways")?
         .ok_or_else(|| "missing required string array 'active_ways'".to_string())?;
     let position = resolve_position(args, &proj)?;
-    let state = opt_str(args, "state")?.map(str::to_string).or_else(|| {
+    let explicit_state = opt_str(args, "state")?.map(str::to_string);
+    let side = if let Some(ref sid) = explicit_state {
+        let st = store.load_state(sid)?;
+        if let Some(explicit_side) = opt_side(args)? {
+            if let Some(st_side) = st.side
+                && st_side != explicit_side
+            {
+                return Err(format!(
+                    "side conflict: state '{sid}' belongs to side '{}', not '{}'",
+                    st_side.as_str(),
+                    explicit_side.as_str()
+                ));
+            }
+            explicit_side
+        } else {
+            st.side.ok_or_else(|| "missing required parameter 'side' ('left' or 'right')".to_string())?
+        }
+    } else {
+        require_side(args)?
+    };
+    let state = explicit_state.or_else(|| {
         if !kind.is_networkless() {
             proj.active_state.get(&side).cloned().flatten()
+        } else {
+            None
+        }
+    });
+    let crossover = opt_str(args, "crossover")?.map(str::to_string).or_else(|| {
+        if matches!(kind, MeasurementKind::NullReverse | MeasurementKind::PairSum)
+            && proj.crossovers.len() == 1
+        {
+            Some(proj.crossovers[0].id.clone())
         } else {
             None
         }
@@ -1168,7 +1196,7 @@ fn call_xo_measurement_capture(
         active_ways,
         inactive_handling: Default::default(),
         polarity_override,
-        crossover: opt_str(args, "crossover")?.map(str::to_string),
+        crossover,
         position,
         angle: None,
         mounting,
@@ -1325,6 +1353,8 @@ fn call_xo_measurement_curves(
             "parameter 'points' must be in 1..=200 (got {points})"
         ));
     }
+    let proj = store.load_project()?;
+    let (f_lo, f_hi) = resolve_band_freq_range(args, &proj)?;
     let curves = match load_curves(&store, id) {
         Ok(c) => c,
         Err(_) => {
@@ -1332,8 +1362,6 @@ fn call_xo_measurement_curves(
             load_curves(&store, id)?
         }
     };
-    let proj = store.load_project()?;
-    let (f_lo, f_hi) = resolve_band_freq_range(args, &proj)?;
     let filtered: Vec<_> = curves
         .rows
         .iter()
@@ -1412,9 +1440,7 @@ fn call_xo_null_test(args: &Value, default_xo_root: Option<&Path>) -> Result<Val
         None => {
             let state_id = resolve_state_id(args, &proj)?;
             let st = store.load_state(&state_id)?;
-            let side = opt_side(args)?
-                .or(st.side)
-                .ok_or_else(|| "unable to determine side".to_string())?;
+            let side = resolve_checked_side(args, &st)?;
             let xo = opt_str(args, "crossover")?;
             let pos = opt_str(args, "position")?;
             list_measurements(&store)?
@@ -1462,9 +1488,7 @@ fn call_xo_crossover_evaluate(
     let proj = store.load_project()?;
     let state_id = resolve_state_id(args, &proj)?;
     let st = store.load_state(&state_id)?;
-    let side = opt_side(args)?
-        .or(st.side)
-        .ok_or_else(|| "missing 'side' (left|right)".to_string())?;
+    let side = resolve_checked_side(args, &st)?;
     let crossover = opt_str(args, "crossover")?
         .map(str::to_string)
         .or_else(|| proj.crossovers.first().map(|c| c.id.clone()))
@@ -2129,6 +2153,23 @@ fn resolve_state_id(args: &Value, proj: &XoProject) -> Result<String, String> {
         .ok_or_else(|| format!("no active state on side '{}'", side.as_str()))
 }
 
+fn resolve_checked_side(
+    args: &Value,
+    st: &roomfir_core::xover::schema::XoState,
+) -> Result<Side, String> {
+    match (opt_side(args)?, st.side) {
+        (Some(explicit), Some(st_side)) if explicit != st_side => Err(format!(
+            "side conflict: state '{}' belongs to side '{}', not '{}'",
+            st.id,
+            st_side.as_str(),
+            explicit.as_str()
+        )),
+        (Some(explicit), _) => Ok(explicit),
+        (None, Some(st_side)) => Ok(st_side),
+        (None, None) => Err("missing 'side' ('left' or 'right')".to_string()),
+    }
+}
+
 fn resolve_position(args: &Value, proj: &XoProject) -> Result<String, String> {
     if let Some(p) = opt_str(args, "position")? {
         return Ok(p.to_string());
@@ -2209,7 +2250,7 @@ fn measurement_kind_enum() -> Value {
     ])
 }
 
-/// F-10: Discoverable JSON schema for `ChangeOp` tagged union (used by `xo_state_create` & `xo_what_if`).
+/// Discoverable JSON schema for `ChangeOp` tagged union (used by `xo_state_create` & `xo_what_if`, A2-1 / F2-2).
 fn change_op_item_schema() -> Value {
     json!({
         "type": "object",
@@ -2224,20 +2265,23 @@ fn change_op_item_schema() -> Value {
                 ]
             },
             "target": { "type": "string", "description": "Dot path e.g. 'tweeter.T_PAD.series' or 'woofer.W_LP.L1'." },
-            "from": { "description": "Optional previous value guard for set_value/set_param." },
-            "to": { "description": "New value with unit (e.g. '4.7R', '6.8uF', '1.2mH') or polarity/spec." },
+            "from": { "description": "Optional previous value guard for set_value." },
+            "to": { "description": "New value with unit (e.g. '4.7R', '6.8uF', '1.2mH'), polarity ('normal'|'inverted' for set_polarity), or parameter value (for set_param)." },
+            "part": { "type": "object", "description": "Replacement PartSpec object for replace_part." },
+            "key": { "type": "string", "description": "Block parameter name for set_param." },
+            "alignment_intent": { "type": ["string", "null"], "description": "Target alignment intent string for set_intent (e.g. 'LR4@2200Hz')." },
             "mode": { "type": "string", "enum": ["short", "open"] },
             "way": { "type": "string" },
+            "spec": { "type": "object", "description": "WaySpec object for add_way." },
             "block": { "type": "object" },
             "block_id": { "type": "string" },
-            "after": { "type": "string", "description": "Insert position ('start' or existing block ID)." },
-            "polarity": { "type": "string", "enum": ["normal", "inverted"] },
+            "after": { "type": "string", "description": "Insert position ('start', 'end', or existing block ID)." },
             "driver": { "type": "string" }
         }
     })
 }
 
-/// F-10: Discoverable JSON schema for `ImportMappingItem` (used by `xo_measurement_import`).
+/// Discoverable JSON schema for `ImportMappingItem` (used by `xo_measurement_import`, A2-1 / F2-2).
 fn import_mapping_item_schema() -> Value {
     json!({
         "type": "object",
@@ -2249,12 +2293,12 @@ fn import_mapping_item_schema() -> Value {
             "session": { "type": "string" },
             "kind": { "type": "string", "enum": measurement_kind_enum() },
             "active_ways": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
-            "inactive_handling": { "type": "string", "enum": ["disconnected", "shorted", "muted_amp", "active_other_way"] },
+            "inactive_handling": { "type": "string", "enum": ["disconnected", "shorted"] },
             "polarity_override": { "type": "object", "additionalProperties": { "type": "string", "enum": ["normal", "inverted"] } },
             "crossover": { "type": "string", "description": "Crossover ID e.g. 'X1' (required for null_reverse/pair_sum)." },
             "position": { "type": "string" },
-            "mounting": { "type": "string", "enum": ["in_cabinet", "free_air", "baffle"] },
-            "probe": { "type": "object", "properties": { "r": { "type": "string" }, "measured": { "type": "string" } }, "required": ["r"] },
+            "mounting": { "type": "string", "enum": ["in_cabinet", "baffle", "bench"] },
+            "probe": { "type": "object", "properties": { "R": { "type": "string" }, "measured": { "type": "string" } }, "required": ["R"] },
             "fir": { "type": "string" },
             "repeat_of": { "type": "string" }
         }
@@ -2519,8 +2563,8 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                     "crossover": { "type": "string" },
                     "polarity_override": { "type": "object", "additionalProperties": { "type": "string", "enum": ["normal", "inverted"] } },
                     "position": { "type": "string" },
-                    "mounting": { "type": "string", "enum": ["in_cabinet", "free_air", "baffle"] },
-                    "probe": { "type": "object", "properties": { "r": { "type": "string" }, "measured": { "type": "string" } }, "required": ["r"] },
+                    "mounting": { "type": "string", "enum": ["in_cabinet", "baffle", "bench"] },
+                    "probe": { "type": "object", "properties": { "R": { "type": "string" }, "measured": { "type": "string" } }, "required": ["R"] },
                     "fir": { "type": "string" },
                     "repeat_of": { "type": "string" },
                     "start_hz": { "type": "number", "default": DEFAULT_XO_CAPTURE_START_HZ },
