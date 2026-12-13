@@ -248,7 +248,9 @@ pub struct HygieneFinding {
 }
 
 /// Scan text content (e.g. a git diff or YAML file) for accidental personal/machine/secret leaks
-/// before pushing a potentially public projects repository (§3.6, B-15).
+/// before pushing a potentially public projects repository (§3.6, B-15, B2-5, F2-11).
+/// All returned excerpts are redacted so matched secrets, emails, or personal paths are never
+/// echoed back into tool output or LLM transcripts.
 pub fn scan_text_for_hygiene_leaks(location: &str, text: &str) -> Vec<HygieneFinding> {
     let mut hits = Vec::new();
     for (line_idx, line) in text.lines().enumerate() {
@@ -261,7 +263,7 @@ pub fn scan_text_for_hygiene_leaks(location: &str, text: &str) -> Vec<HygieneFin
             hits.push(HygieneFinding {
                 rule: "absolute_user_path".to_string(),
                 location: loc.clone(),
-                excerpt: truncate_excerpt(trimmed),
+                excerpt: "<redacted absolute user path>".to_string(),
             });
         }
 
@@ -271,7 +273,7 @@ pub fn scan_text_for_hygiene_leaks(location: &str, text: &str) -> Vec<HygieneFin
             hits.push(HygieneFinding {
                 rule: "secret_token".to_string(),
                 location: loc.clone(),
-                excerpt: truncate_excerpt(trimmed),
+                excerpt: "<redacted secret token>".to_string(),
             });
         }
 
@@ -280,47 +282,114 @@ pub fn scan_text_for_hygiene_leaks(location: &str, text: &str) -> Vec<HygieneFin
             hits.push(HygieneFinding {
                 rule: "email_address".to_string(),
                 location: loc,
-                excerpt: truncate_excerpt(trimmed),
+                excerpt: "<redacted email address>".to_string(),
             });
         }
     }
     hits
 }
 
-/// Scan raw bytes (including binary or renamed files) for hygiene leaks (F-2, B-15).
+/// Scan raw bytes (including binary or renamed files) for hygiene leaks (F-2, B-15, F2-4, B2-7).
 ///
-/// - If the bytes look like UTF-8/ASCII text, runs the full `scan_text_for_hygiene_leaks`.
-/// - Even for binary blobs, scans ASCII substrings for high-confidence secret signatures
-///   (PEM private keys, GitHub/OpenAI/Anthropic/AWS/Google tokens) so renamed secrets are caught.
+/// Scans the ENTIRE blob in overlapping chunks (no head/tail middle gap) so secrets embedded in
+/// the middle of multi-megabyte attachments or `.mdat` files are always caught while keeping
+/// per-chunk memory bounded.
 pub fn scan_bytes_for_hygiene_leaks(location: &str, bytes: &[u8]) -> Vec<HygieneFinding> {
     if bytes.is_empty() {
         return Vec::new();
     }
-    // Cap per-blob text/signature scan window to avoid blowing up RAM on multi-megabyte WAVs,
-    // while still checking both the head (2 MiB) and tail (512 KiB).
-    let head = &bytes[..bytes.len().min(2 * 1024 * 1024)];
-    if is_likely_text(head) {
-        let text = String::from_utf8_lossy(head);
-        let mut hits = scan_text_for_hygiene_leaks(location, &text);
-        if bytes.len() > 2 * 1024 * 1024 {
-            let tail_start = bytes.len().saturating_sub(512 * 1024);
-            let tail_text = String::from_utf8_lossy(&bytes[tail_start..]);
-            hits.extend(scan_text_for_hygiene_leaks(
-                &format!("{location}[tail]"),
-                &tail_text,
-            ));
-        }
-        return hits;
+    if is_likely_text(bytes) {
+        let text = String::from_utf8_lossy(bytes);
+        return scan_text_for_hygiene_leaks(location, &text);
     }
 
-    // Binary blob: scan for high-confidence ASCII secret markers without false-positiving on PCM.
+    // Binary blob: scan ENTIRE slice in 1 MiB chunks with 4 KiB overlap (F2-4) for both secret
+    // signatures and embedded ASCII user paths (such as REW .mdat sourceFileName / cal paths, B2-7).
+    const CHUNK: usize = 1024 * 1024;
+    const OVERLAP: usize = 4096;
     let mut hits = Vec::new();
-    scan_binary_slice_for_secrets(location, head, &mut hits);
-    if bytes.len() > 2 * 1024 * 1024 {
-        let tail_start = bytes.len().saturating_sub(512 * 1024);
-        scan_binary_slice_for_secrets(&format!("{location}[tail]"), &bytes[tail_start..], &mut hits);
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let end = (offset + CHUNK).min(bytes.len());
+        let loc = if offset == 0 && end == bytes.len() {
+            location.to_string()
+        } else {
+            format!("{location}@{offset}")
+        };
+        scan_binary_slice_for_secrets(&loc, &bytes[offset..end], &mut hits);
+        if !hits.is_empty() {
+            // One finding per rule per blob is enough to refuse without spamming output.
+            break;
+        }
+        if end == bytes.len() {
+            break;
+        }
+        offset = end.saturating_sub(OVERLAP);
     }
     hits
+}
+
+/// Stream-scan a file on disk in bounded overlapping chunks without loading multi-hundred-MB
+/// LFS files whole into memory (F2-4, B2-N2).
+pub fn scan_file_for_hygiene_leaks(location: &str, path: &std::path::Path) -> Result<Vec<HygieneFinding>, String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("hygiene scan failed opening '{location}': {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("hygiene scan failed stating '{location}': {e}"))?;
+    if meta.len() == 0 {
+        return Ok(Vec::new());
+    }
+    // Small files (<= 2 MiB): direct single read & scan
+    if meta.len() <= 2 * 1024 * 1024 {
+        let mut buf = Vec::with_capacity(meta.len() as usize);
+        file.read_to_end(&mut buf)
+            .map_err(|e| format!("hygiene scan failed reading '{location}': {e}"))?;
+        return Ok(scan_bytes_for_hygiene_leaks(location, &buf));
+    }
+
+    const CHUNK: usize = 1024 * 1024;
+    const OVERLAP: usize = 4096;
+    let mut chunk_buf = vec![0u8; CHUNK];
+    let mut tail_carry: Vec<u8> = Vec::new();
+    let mut is_text: Option<bool> = None;
+    let mut offset = 0u64;
+    let mut hits = Vec::new();
+
+    loop {
+        let n = file
+            .read(&mut chunk_buf)
+            .map_err(|e| format!("hygiene scan failed reading '{location}': {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let mut window = Vec::with_capacity(tail_carry.len() + n);
+        window.extend_from_slice(&tail_carry);
+        window.extend_from_slice(&chunk_buf[..n]);
+
+        let text_mode = *is_text.get_or_insert_with(|| is_likely_text(&window));
+        let loc = if offset == 0 {
+            location.to_string()
+        } else {
+            format!("{location}@{offset}")
+        };
+        if text_mode {
+            let text = String::from_utf8_lossy(&window);
+            hits.extend(scan_text_for_hygiene_leaks(&loc, &text));
+        } else {
+            scan_binary_slice_for_secrets(&loc, &window, &mut hits);
+        }
+        if !hits.is_empty() {
+            break;
+        }
+
+        let carry_start = window.len().saturating_sub(OVERLAP);
+        tail_carry.clear();
+        tail_carry.extend_from_slice(&window[carry_start..]);
+        offset += n as u64;
+    }
+    Ok(hits)
 }
 
 fn is_likely_text(sample: &[u8]) -> bool {
@@ -328,7 +397,13 @@ fn is_likely_text(sample: &[u8]) -> bool {
     if probe.contains(&0) {
         return false;
     }
-    if std::str::from_utf8(probe).is_ok() {
+    // B2-7: if byte 8192 slices a multi-byte UTF-8 char, `error_len().is_none()` means the
+    // prefix up to `valid_up_to()` is valid UTF-8 and only the truncated tail is incomplete.
+    let valid_utf8 = match std::str::from_utf8(probe) {
+        Ok(_) => true,
+        Err(e) => e.error_len().is_none(),
+    };
+    if valid_utf8 {
         let non_ctrl = probe
             .iter()
             .filter(|&&b| b >= 0x20 || matches!(b, b'\n' | b'\r' | b'\t'))
@@ -358,26 +433,47 @@ fn scan_binary_slice_for_secrets(location: &str, slice: &[u8], hits: &mut Vec<Hy
             hits.push(HygieneFinding {
                 rule: "secret_token".to_string(),
                 location: location.to_string(),
-                excerpt: format!(
-                    "binary blob contains secret signature '{}'",
-                    String::from_utf8_lossy(marker)
-                ),
+                excerpt: "<redacted secret signature in binary blob>".to_string(),
             });
             return;
         }
     }
     // Check AWS AKIA[A-Z0-9]{16} in binary bytes
-    if let Some(pos) = slice.windows(20).position(|w| {
+    if slice.windows(20).any(|w| {
         &w[..4] == b"AKIA" && w[4..20].iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
     }) {
         hits.push(HygieneFinding {
             rule: "secret_token".to_string(),
             location: location.to_string(),
-            excerpt: format!(
-                "binary blob contains AWS key prefix '{}...'",
-                String::from_utf8_lossy(&slice[pos..pos + 8])
-            ),
+            excerpt: "<redacted AWS key in binary blob>".to_string(),
         });
+        return;
+    }
+    // B2-7: Also scan printable ASCII runs (>= 10 bytes) in binary blobs (e.g. REW .mdat
+    // Java modified-UTF-8 metadata) for absolute user paths like `C:\Users\<name>\...`.
+    let mut i = 0usize;
+    while i < slice.len() {
+        if (0x20..=0x7E).contains(&slice[i]) {
+            let start = i;
+            while i < slice.len() && (0x20..=0x7E).contains(&slice[i]) {
+                i += 1;
+            }
+            if i - start >= 10
+                && let Ok(run) = std::str::from_utf8(&slice[start..i])
+            {
+                let lower = run.to_ascii_lowercase();
+                if contains_absolute_user_path(&lower) {
+                    hits.push(HygieneFinding {
+                        rule: "absolute_user_path".to_string(),
+                        location: location.to_string(),
+                        excerpt: "<redacted user path in binary blob>".to_string(),
+                    });
+                    return;
+                }
+            }
+        } else {
+            i += 1;
+        }
     }
 }
 
@@ -487,18 +583,6 @@ fn looks_like_email(line: &str) -> bool {
         }
     }
     false
-}
-
-fn truncate_excerpt(s: &str) -> String {
-    if s.len() <= 120 {
-        s.to_string()
-    } else {
-        let mut end = 117;
-        while !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!("{}...", &s[..end])
-    }
 }
 
 /// Append-only journal event written to `journal.yaml` as a multi-document YAML stream (§3.4).

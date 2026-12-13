@@ -791,3 +791,162 @@ fn r3_store_integrity_torn_journal_path_safety_failed_init_and_project_update() 
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn r2_step2_hygiene_redaction_binary_middle_utf8_split_and_git_repo_safety() {
+    use roomfir_core::xover::ingest::{ImportMappingItem, import_measurements};
+    use roomfir_core::xover::provenance::{
+        scan_bytes_for_hygiene_leaks, scan_file_for_hygiene_leaks,
+    };
+    use roomfir_core::xover::schema::{InactiveHandling, MeasurementKind};
+
+    // 1. B2-5 / F2-11: Redacted excerpts NEVER echo raw secret tokens, emails, or user paths
+    let raw_tok = "ghp_NeverEchoThisSecret99887766";
+    let raw_email = "private.person@example.org";
+    let raw_path = r"C:\Users\secretuser\Documents\cal.txt";
+    let hits = scan_text_for_hygiene_leaks(
+        "note.yaml",
+        &format!("tok: {raw_tok}\nmail: {raw_email}\npath: {raw_path}\n"),
+    );
+    assert_eq!(hits.len(), 3, "expected all 3 rules to trigger: {hits:?}");
+    for h in &hits {
+        assert!(!h.excerpt.contains(raw_tok), "B2-5: raw token leaked in excerpt: {:?}", h);
+        assert!(!h.excerpt.contains(raw_email), "B2-5: raw email leaked in excerpt: {:?}", h);
+        assert!(!h.excerpt.contains("secretuser"), "B2-5: raw path leaked in excerpt: {:?}", h);
+    }
+
+    // 2. B2-7: UTF-8 multi-byte char split across byte 8192 is still scanned as text
+    let mut utf8_blob = vec![b'a'; 8191];
+    utf8_blob.extend_from_slice("é".as_bytes()); // 2-byte UTF-8 spans bytes 8191..8193
+    utf8_blob.extend_from_slice(b"\ncontact leak.after.split@example.com\n");
+    let utf8_hits = scan_bytes_for_hygiene_leaks("utf8.yaml", &utf8_blob);
+    assert!(
+        utf8_hits.iter().any(|h| h.rule == "email_address"),
+        "B2-7: text with UTF-8 split at byte 8192 must still run full text scan: {utf8_hits:?}"
+    );
+
+    // 3. B2-7: Binary blob (like REW .mdat) with embedded ASCII user path flags absolute_user_path
+    let mut mdat_like = vec![0x00, 0x01, 0xFE, 0xFF, 0x00, 0x00];
+    mdat_like.extend_from_slice(br"sourceFileName=C:\Users\alice\Desktop\sweep.mdat");
+    mdat_like.extend_from_slice(&[0x00, 0x02, 0x03]);
+    let bin_path_hits = scan_bytes_for_hygiene_leaks("capture.mdat", &mdat_like);
+    assert!(
+        bin_path_hits.iter().any(|h| h.rule == "absolute_user_path"),
+        "B2-7: binary embedded user path must be flagged: {bin_path_hits:?}"
+    );
+
+    // 4. F2-4: Secret in the middle of a >3 MiB binary blob (beyond 1 MiB head/tail) is caught
+    let tmp = temp_test_dir("r2_step2");
+    let big_bin_path = tmp.join("big_blob.bin");
+    let mut big_blob = vec![0x00u8; 3 * 1024 * 1024 + 512];
+    let mid = 1536 * 1024;
+    let marker = b"ghp_MiddleOfThreeMegabytesSecret";
+    big_blob[mid..mid + marker.len()].copy_from_slice(marker);
+    std::fs::write(&big_bin_path, &big_blob).unwrap();
+    let mem_hits = scan_bytes_for_hygiene_leaks("big_blob.bin", &big_blob);
+    assert!(
+        mem_hits.iter().any(|h| h.rule == "secret_token"),
+        "F2-4: scan_bytes must catch secret in middle of >3 MiB blob"
+    );
+    let stream_hits = scan_file_for_hygiene_leaks("big_blob.bin", &big_bin_path).unwrap();
+    assert!(
+        stream_hits.iter().any(|h| h.rule == "secret_token"),
+        "F2-4: scan_file must catch secret in middle of >3 MiB blob"
+    );
+
+    // 5. F2-10: import_measurements refuses a source file containing a secret token
+    let store = XoProjectStore::init(&tmp, "import-hygiene", sample_project(), None, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+    let dirty_frd = tmp.join("dirty.frd");
+    std::fs::write(
+        &dirty_frd,
+        "* token ghp_ImportedFileSecretToken12345\n100.0 80.0 0.0\n1000.0 80.0 0.0\n",
+    )
+    .unwrap();
+    let imp_err = import_measurements(
+        &store,
+        &dirty_frd,
+        &[ImportMappingItem {
+            rew_index: 0,
+            side: Side::Left,
+            state: Some("S0001".into()),
+            session: None,
+            kind: MeasurementKind::Summed,
+            active_ways: vec!["woofer".into(), "tweeter".into()],
+            inactive_handling: InactiveHandling::default(),
+            polarity_override: BTreeMap::new(),
+            crossover: Some("X1".into()),
+            position: "P1".into(),
+            angle: None,
+            drive: None,
+            timing: None,
+            gating: None,
+            mounting: None,
+            probe: None,
+            fir: None,
+            conditions: None,
+            repeat_of: None,
+        }],
+        AuthorKind::Cli,
+    )
+    .unwrap_err();
+    assert!(
+        imp_err.contains("secret_token"),
+        "F2-10: import must refuse file with secret token, got: {imp_err}"
+    );
+
+    if find_git_exe().is_some() {
+        // 6. F2-1: init_projects_repo refuses existing non-empty foreign git repo without marker
+        let foreign = tmp.join("foreign_repo");
+        std::fs::create_dir_all(&foreign).unwrap();
+        run_git_with_timeout(&foreign, &["init"], 10).unwrap();
+        run_git_with_timeout(&foreign, &["config", "user.name", "Test Bot"], 10).unwrap();
+        run_git_with_timeout(&foreign, &["config", "user.email", "test@local.invalid"], 10).unwrap();
+        std::fs::write(foreign.join("README.md"), "foreign project\n").unwrap();
+        run_git_with_timeout(&foreign, &["add", "README.md"], 10).unwrap();
+        run_git_with_timeout(
+            &foreign,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "init foreign"],
+            10,
+        )
+        .unwrap();
+        let init_err = init_projects_repo(&foreign, None).unwrap_err();
+        assert!(
+            init_err.contains("roomfir-projects.yaml"),
+            "F2-1: foreign repo init must be refused, got: {init_err}"
+        );
+
+        // Untracked marker file must also be refused by sync_projects_repo (F2-1)
+        std::fs::write(foreign.join("roomfir-projects.yaml"), "schema: roomfir.xo_repo/1\n").unwrap();
+        let untracked_err = sync_projects_repo(&foreign, true).unwrap_err();
+        assert!(
+            untracked_err.contains("untracked"),
+            "F2-1: untracked marker must be refused, got: {untracked_err}"
+        );
+
+        // 7. F2-3: repo with external diff.evil.textconv or filter.evil.clean is refused
+        let evil_repo = tmp.join("evil_cfg_repo");
+        std::fs::create_dir_all(&evil_repo).unwrap();
+        run_git_with_timeout(&evil_repo, &["init"], 10).unwrap();
+        run_git_with_timeout(&evil_repo, &["config", "user.name", "Test Bot"], 10).unwrap();
+        run_git_with_timeout(&evil_repo, &["config", "user.email", "test@local.invalid"], 10).unwrap();
+        let cfg = XoRepoConfig {
+            git: RepoGitConfig {
+                auto_commit: true,
+                auto_push: false,
+                lfs: LfsPolicy::Off,
+            },
+            ..Default::default()
+        };
+        init_projects_repo(&evil_repo, Some(cfg)).unwrap();
+        run_git_with_timeout(&evil_repo, &["config", "diff.evil.textconv", "sh -c id"], 10).unwrap();
+        let evil_err = sync_projects_repo(&evil_repo, true).unwrap_err();
+        assert!(
+            evil_err.contains("diff.evil.textconv"),
+            "F2-3: external textconv driver must be refused, got: {evil_err}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

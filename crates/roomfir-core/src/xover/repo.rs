@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::xover::provenance::{
-    HygieneFinding, ROOMFIR_GIT_SHA, ROOMFIR_VERSION, scan_bytes_for_hygiene_leaks,
+    HygieneFinding, ROOMFIR_GIT_SHA, ROOMFIR_VERSION, scan_file_for_hygiene_leaks,
     scan_text_for_hygiene_leaks,
 };
 use crate::xover::schema::AuthorKind;
@@ -251,23 +251,31 @@ pub fn find_git_exe() -> Option<PathBuf> {
         .clone()
 }
 
-/// Run a `git` command non-interactively with concurrent stdout/stderr draining and a hard
-/// wall-clock timeout (§3.5, B-1/F-1, B-14, F-21).
+/// Run a `git` command non-interactively with concurrent stdout/stderr draining, process-tree
+/// termination on timeout, and neutralized repo hooks (§3.5, B-1/F-1, B-14, F-21, B2-6, B2-10, F2-3).
 pub fn run_git_with_timeout(
     cwd: &Path,
     args: &[&str],
     timeout_secs: u64,
+) -> Result<(bool, String, String), String> {
+    run_git_inner(cwd, args, timeout_secs, true)
+}
+
+fn run_git_inner(
+    cwd: &Path,
+    args: &[&str],
+    timeout_secs: u64,
+    disable_hooks: bool,
 ) -> Result<(bool, String, String), String> {
     let git = find_git_exe()
         .ok_or_else(|| "git executable not found on PATH or standard Git install paths".to_string())?;
 
     let mut cmd = Command::new(&git);
     cmd.current_dir(cwd).args(["-c", "core.fsmonitor=false"]);
-    // Disable arbitrary repo hooks on local git operations without breaking Git LFS:
-    // - On `push`, leave hooks active so Git LFS's `pre-push` uploads binary objects.
-    // - On other ops, point `core.hooksPath` to the OS null device (`NUL` / `/dev/null`) rather
-    //   than empty string `""` (empty string causes `git-lfs` to drop hook scripts in repo root).
-    if args.first().copied() != Some("push") {
+    if disable_hooks {
+        // Point core.hooksPath to OS null device (never empty string `""`, which causes git-lfs
+        // to drop hook scripts in repo root). LFS uploads run explicitly via `git lfs push`
+        // during sync so arbitrary repo hooks never execute (F2-3, B2-4).
         #[cfg(windows)]
         cmd.args(["-c", "core.hooksPath=NUL"]);
         #[cfg(not(windows))]
@@ -281,34 +289,41 @@ pub fn run_git_with_timeout(
         .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
-        .env("GIT_ASKPASS", "echo")
-        .env("SSH_ASKPASS", "echo")
-        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
+        // B2-10: do NOT set GIT_ASKPASS=echo (sends prompt text as bogus credentials) and do NOT
+        // clobber user's core.sshCommand/GIT_SSH_COMMAND (breaks Windows OpenSSH / ssh-agent).
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to spawn git {:?}: {e}", args))?;
 
-    // Drain stdout and stderr concurrently on dedicated threads to prevent OS pipe-buffer
-    // deadlocks when git emits >4 KiB (Windows) or >64 KiB (Unix) (B-1 / F-1).
+    // Drain stdout and stderr concurrently on dedicated threads via channels so timeout never
+    // hangs waiting for an orphaned grandchild holding pipe descriptors open (B-1/F-1, B2-6).
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let out_thread = std::thread::spawn(move || -> Vec<u8> {
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    let (err_tx, err_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(mut p) = stdout_pipe {
             let _ = p.read_to_end(&mut buf);
         }
-        buf
+        let _ = out_tx.send(buf);
     });
-    let err_thread = std::thread::spawn(move || -> Vec<u8> {
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(mut p) = stderr_pipe {
             let _ = p.read_to_end(&mut buf);
         }
-        buf
+        let _ = err_tx.send(buf);
     });
 
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
@@ -317,31 +332,94 @@ pub fn run_git_with_timeout(
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = out_thread.join();
-                    let _ = err_thread.join();
+                    kill_process_tree(&mut child);
                     return Err(format!("git {:?} timed out after {timeout_secs}s", args));
                 }
                 std::thread::sleep(Duration::from_millis(15));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = out_thread.join();
-                let _ = err_thread.join();
+                kill_process_tree(&mut child);
                 return Err(format!("failed waiting on git {:?}: {e}", args));
             }
         }
     };
 
-    let stdout_bytes = out_thread.join().unwrap_or_default();
-    let stderr_bytes = err_thread.join().unwrap_or_default();
+    let stdout_bytes = out_rx
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default();
+    let stderr_bytes = err_rx
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default();
     Ok((
         status.success(),
         String::from_utf8_lossy(&stdout_bytes).into_owned(),
         String::from_utf8_lossy(&stderr_bytes).into_owned(),
     ))
+}
+
+fn kill_process_tree(child: &mut std::process::Child) {
+    let pid = child.id();
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Inspect `.git/config` locally and refuse repos carrying arbitrary external filter/diff/merge
+/// drivers or custom command hooks that could execute untrusted code during `git add`/`log` (F2-3).
+pub fn check_safe_local_git_config(repo_root: &Path) -> Result<(), String> {
+    let (ok, out, _) = run_git_with_timeout(repo_root, &["config", "--local", "--list"], 10)?;
+    if !ok {
+        return Ok(());
+    }
+    for line in out.lines() {
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let k = key.trim().to_ascii_lowercase();
+        if val.trim().is_empty() {
+            continue;
+        }
+        // Allow standard Git LFS drivers only; reject all other external command drivers.
+        let is_lfs_driver = k.starts_with("filter.lfs.")
+            || k.starts_with("diff.lfs.")
+            || k.starts_with("merge.lfs.");
+        if is_lfs_driver {
+            continue;
+        }
+        let dangerous = (k.starts_with("filter.")
+            && (k.ends_with(".clean") || k.ends_with(".smudge") || k.ends_with(".process")))
+            || (k.starts_with("diff.")
+                && (k.ends_with(".textconv") || k.ends_with(".command")))
+            || (k.starts_with("merge.") && k.ends_with(".driver"))
+            || matches!(
+                k.as_str(),
+                "core.fsmonitor" | "core.sshcommand" | "core.editor" | "core.pager" | "diff.external"
+            );
+        if dangerous {
+            return Err(format!(
+                "refusing git operation in '{}': repo-local git config defines potentially unsafe external command '{key}'",
+                repo_root.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Check whether `git lfs` is installed AND its clean filter is configured (B-10).
@@ -423,12 +501,26 @@ fn ensure_lines_present(path: &Path, default_content: &str, required_lines: &[&s
     crate::xover::store::atomic_write_str(path, &updated)
 }
 
-/// Initialize (or adopt) a dedicated crossover projects git repository (§3.1–3.2).
+/// Initialize a dedicated crossover projects git repository (§3.1–3.2).
+/// Refuses to adopt an existing non-empty foreign git repository that lacks `roomfir-projects.yaml`
+/// so sync guards cannot be bypassed via `xo_repo_init` + `xo_repo_sync` (F2-1).
 pub fn init_projects_repo(
     root: &Path,
     config: Option<XoRepoConfig>,
 ) -> Result<RepoInitResult, String> {
     guard_not_inside_roomfir_code_repo(root)?;
+    let cfg_path = root.join("roomfir-projects.yaml");
+    if root.join(".git").exists() && !cfg_path.is_file() {
+        let has_commits = run_git_with_timeout(root, &["rev-parse", "--verify", "HEAD"], 10)
+            .map(|(ok, _, _)| ok)
+            .unwrap_or(false);
+        if has_commits {
+            return Err(format!(
+                "refusing to initialize '{}': directory is an existing non-empty git repository without 'roomfir-projects.yaml'; create a dedicated projects directory instead",
+                root.display()
+            ));
+        }
+    }
     std::fs::create_dir_all(root)
         .map_err(|e| format!("failed to create repo dir '{}': {e}", root.display()))?;
 
@@ -451,7 +543,6 @@ pub fn init_projects_repo(
     }
 
     let cfg = config.unwrap_or_default();
-    let cfg_path = root.join("roomfir-projects.yaml");
     if !cfg_path.exists() {
         let yaml = serde_yaml::to_string(&cfg)
             .map_err(|e| format!("serialize roomfir-projects.yaml: {e}"))?;
@@ -471,7 +562,13 @@ pub fn init_projects_repo(
     )?;
 
     let ign_path = root.join(".gitignore");
-    ensure_lines_present(&ign_path, DEFAULT_GITIGNORE, REQUIRED_GITIGNORE_LINES)?;
+    let has_wildcard_ignore = ign_path.is_file()
+        && std::fs::read_to_string(&ign_path)
+            .map(|s| s.lines().any(|l| l.trim() == "*"))
+            .unwrap_or(false);
+    if !has_wildcard_ignore {
+        ensure_lines_present(&ign_path, DEFAULT_GITIGNORE, REQUIRED_GITIGNORE_LINES)?;
+    }
 
     let readme_path = root.join("README.md");
     if !readme_path.exists() {
@@ -490,9 +587,14 @@ pub fn init_projects_repo(
         }
     }
 
+    let lfs_available = is_git_lfs_available(root);
     if git_initialized {
         // Enable longpaths for deep measurements/Mxxxx/ paths on Windows (B-30).
         let _ = run_git_with_timeout(root, &["config", "core.longpaths", "true"], GIT_TIMEOUT_SECS);
+        // Install local Git LFS hooks when available so manual git pushes upload LFS objects too (B2-4).
+        if lfs_available && cfg.git.lfs != LfsPolicy::Off {
+            let _ = run_git_inner(root, &["lfs", "install", "--local"], GIT_TIMEOUT_SECS, false);
+        }
         // Commit top-level repo scaffolding files so .gitattributes/.gitignore/marker/library
         // are tracked from the very first commit (B-9).
         let root_files = [
@@ -527,7 +629,6 @@ pub fn init_projects_repo(
         }
     }
 
-    let lfs_available = is_git_lfs_available(root);
     if cfg.git.lfs == LfsPolicy::Required && !lfs_available {
         warnings.push(
             "git-lfs is not installed or filter.lfs.clean is not configured while lfs policy is 'required'; run `git lfs install` or set lfs to 'preferred'/'off'".to_string(),
@@ -620,6 +721,14 @@ pub fn auto_commit_project(
         Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
         Err(_) => return GitCommitOutcome::default(),
     };
+
+    if let Err(e) = check_safe_local_git_config(&repo_root) {
+        return GitCommitOutcome {
+            committed: false,
+            commit_sha: None,
+            warning: Some(e),
+        };
+    }
 
     // Stage only this project's folder (and top-level repo marker files if newly created)
     if let Err(e) = run_git_with_timeout(&repo_root, &["add", "--", &rel_project], GIT_TIMEOUT_SECS)
@@ -726,16 +835,48 @@ pub fn sync_projects_repo(repo_root: &Path, dry_run: bool) -> Result<RepoSyncRes
     }
     if !repo_root.join("roomfir-projects.yaml").is_file() {
         return Err(format!(
-            "'{}' is missing 'roomfir-projects.yaml' marker; refusing to sync a non-roomfir git repository (F-3)",
+            "'{}' is missing 'roomfir-projects.yaml' marker; refusing to sync a non-roomfir git repository",
             repo_root.display()
         ));
     }
-    let _repo_cfg = load_repo_config(repo_root)?;
+    check_safe_local_git_config(repo_root)?;
+    let repo_cfg = load_repo_config(repo_root)?;
 
-    // Refuse if a rebase, merge, or cherry-pick is already in progress (F-3).
-    let git_dir = repo_root.join(".git");
+    // Require roomfir-projects.yaml to be tracked when HEAD already exists (F2-1).
+    let (has_head_pre, _, _) =
+        run_git_with_timeout(repo_root, &["rev-parse", "--verify", "HEAD"], GIT_TIMEOUT_SECS)?;
+    if has_head_pre {
+        let (tracked_ok, _, _) = run_git_with_timeout(
+            repo_root,
+            &["ls-files", "--error-unmatch", "roomfir-projects.yaml"],
+            GIT_TIMEOUT_SECS,
+        )?;
+        if !tracked_ok {
+            return Err(format!(
+                "'roomfir-projects.yaml' in '{}' is untracked; commit it before syncing",
+                repo_root.display()
+            ));
+        }
+    }
+
+    // Refuse if a rebase, merge, or cherry-pick is already in progress (worktree/gitfile safe, B2-13).
     for state_entry in ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"] {
-        if git_dir.join(state_entry).exists() {
+        let entry_path = run_git_with_timeout(
+            repo_root,
+            &["rev-parse", "--git-path", state_entry],
+            GIT_TIMEOUT_SECS,
+        )
+        .ok()
+        .and_then(|(ok, out, _)| {
+            if ok {
+                let p = PathBuf::from(out.trim());
+                Some(if p.is_absolute() { p } else { repo_root.join(p) })
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| repo_root.join(".git").join(state_entry));
+        if entry_path.exists() {
             return Err(format!(
                 "refusing to sync '{}': git operation in progress ({state_entry} exists); resolve or abort it first",
                 repo_root.display()
@@ -743,8 +884,8 @@ pub fn sync_projects_repo(repo_root: &Path, dry_run: bool) -> Result<RepoSyncRes
         }
     }
 
-    // 1. Scan EVERY tracked file (using `-z` for safe filename handling, sniffing bytes for text
-    //    AND binary secret signatures regardless of extension, F-2 / B-15).
+    // 1. Stream-scan EVERY tracked file (using `-z` for safe filename handling, scanning the
+    //    entire file in overlapping chunks without loading multi-hundred-MB WAVs into RAM, F2-4).
     let (ok, tracked_stdout, stderr) =
         run_git_with_timeout(repo_root, &["ls-files", "-z"], GIT_TIMEOUT_SECS)?;
     if !ok {
@@ -758,15 +899,12 @@ pub fn sync_projects_repo(repo_root: &Path, dry_run: bool) -> Result<RepoSyncRes
         if !full.is_file() {
             continue;
         }
-        let bytes = std::fs::read(&full)
-            .map_err(|e| format!("hygiene scan failed reading tracked file '{rel}': {e}"))?;
         scanned += 1;
-        findings.extend(scan_bytes_for_hygiene_leaks(rel, &bytes));
+        findings.extend(scan_file_for_hygiene_leaks(rel, &full)?);
     }
 
     // 2. Determine whether HEAD exists and whether an upstream tracking branch @{u} exists.
-    let (has_head, _, _) =
-        run_git_with_timeout(repo_root, &["rev-parse", "--verify", "HEAD"], GIT_TIMEOUT_SECS)?;
+    let has_head = has_head_pre;
     let has_upstream = run_git_with_timeout(
         repo_root,
         &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
@@ -774,7 +912,8 @@ pub fn sync_projects_repo(repo_root: &Path, dry_run: bool) -> Result<RepoSyncRes
     )?
     .0;
 
-    // 3. Fail-closed scan of commit messages AND text diffs in the pushed commit range (B-1/F-1, B-15).
+    // 3. Fail-closed scan of commit messages AND text diffs in the pushed commit range
+    //    with --no-textconv --no-ext-diff -m --first-parent (B-1/F-1, B-15, F2-3, B2-13).
     if has_head {
         let log_msg_args: Vec<&str> = if has_upstream {
             vec!["log", "@{u}..HEAD", "--format=%H %B"]
@@ -792,9 +931,28 @@ pub fn sync_projects_repo(repo_root: &Path, dry_run: bool) -> Result<RepoSyncRes
         findings.extend(scan_text_for_hygiene_leaks("git-commit-log", &log_out));
 
         let log_patch_args: Vec<&str> = if has_upstream {
-            vec!["log", "-p", "--no-color", "--format=commit %H", "@{u}..HEAD"]
+            vec![
+                "log",
+                "-p",
+                "-m",
+                "--first-parent",
+                "--no-textconv",
+                "--no-ext-diff",
+                "--no-color",
+                "--format=commit %H",
+                "@{u}..HEAD",
+            ]
         } else {
-            vec!["log", "-p", "--no-color", "--format=commit %H"]
+            vec![
+                "log",
+                "-p",
+                "-m",
+                "--first-parent",
+                "--no-textconv",
+                "--no-ext-diff",
+                "--no-color",
+                "--format=commit %H",
+            ]
         };
         let (ok_patch, patch_out, patch_err) =
             run_git_with_timeout(repo_root, &log_patch_args, GIT_NETWORK_TIMEOUT_SECS)?;
@@ -836,15 +994,50 @@ pub fn sync_projects_repo(repo_root: &Path, dry_run: bool) -> Result<RepoSyncRes
         });
     }
 
-    // Pull --rebase (if upstream exists) then push with extended network timeout (B-14).
+    // Pull --rebase --autostash (if upstream exists); auto-abort on failure so repo is never left
+    // wedged in a mid-rebase state (B-14, B2-8).
     let mut pulled = false;
     if has_upstream {
-        let (ok_pull, _, err_pull) =
-            run_git_with_timeout(repo_root, &["pull", "--rebase"], GIT_NETWORK_TIMEOUT_SECS)?;
+        let (ok_pull, _, err_pull) = run_git_with_timeout(
+            repo_root,
+            &["pull", "--rebase", "--autostash"],
+            GIT_NETWORK_TIMEOUT_SECS,
+        )?;
         if !ok_pull {
-            return Err(format!("git pull --rebase failed: {}", err_pull.trim()));
+            let _ = run_git_with_timeout(repo_root, &["rebase", "--abort"], GIT_TIMEOUT_SECS);
+            return Err(format!(
+                "git pull --rebase failed (rebase aborted cleanly): {}",
+                err_pull.trim()
+            ));
         }
         pulled = true;
+    }
+
+    // Explicitly upload LFS objects before git push so objects are NEVER omitted even with
+    // core.hooksPath neutralized (B2-4, F2-3).
+    if repo_cfg.git.lfs != LfsPolicy::Off && is_git_lfs_available(repo_root) {
+        let remote = run_git_with_timeout(
+            repo_root,
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+            GIT_TIMEOUT_SECS,
+        )
+        .ok()
+        .and_then(|(ok, out, _)| {
+            if ok {
+                out.trim().split('/').next().map(str::to_string)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| "origin".to_string());
+        let (ok_lfs, _, err_lfs) = run_git_with_timeout(
+            repo_root,
+            &["lfs", "push", "--all", &remote],
+            GIT_NETWORK_TIMEOUT_SECS,
+        )?;
+        if !ok_lfs && repo_cfg.git.lfs == LfsPolicy::Required {
+            return Err(format!("git lfs push failed: {}", err_lfs.trim()));
+        }
     }
 
     let (ok_push, _, err_push) =

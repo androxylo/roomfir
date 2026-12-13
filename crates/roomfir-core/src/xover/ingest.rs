@@ -418,9 +418,29 @@ pub fn import_measurements(
         validated.push((item, entry, eff_pol, warnings));
     }
 
+    // F2-10: pre-commit hygiene check on imported raw measurement file (refuse embedded secrets;
+    // redact matches so secrets are never echoed).
+    let src_label = src_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("import");
+    let raw_hits = crate::xover::provenance::scan_file_for_hygiene_leaks(src_label, src_path)?;
+    if let Some(secret_hit) = raw_hits.iter().find(|h| h.rule == "secret_token") {
+        return Err(format!(
+            "refusing to import '{}': hygiene scan detected {} at {}",
+            src_label, secret_hit.rule, secret_hit.location
+        ));
+    }
+
     // Store raw file once (content-addressed SHA-256 deduplication, §3.4)
     let (sha256, rel_raw, _orig_file_name, mut all_warnings) =
         store.store_raw_file_unlocked(src_path)?;
+    for h in raw_hits {
+        all_warnings.push(format!(
+            "hygiene warning ({} at {}): strip machine-specific header before public sync",
+            h.rule, h.location
+        ));
+    }
 
     let mut imported_metas = Vec::with_capacity(validated.len());
     let now = now_utc_iso8601();
