@@ -48,9 +48,22 @@ pub fn generate_xo_report(
     out_dir_override: Option<&Path>,
 ) -> Result<XoReportOutput, String> {
     let project = store.load_project()?;
-    // D-21: derive side from explicit state_override or fallback active_state when side_override is None
+    // D-21: derive side from explicit state_override or fallback active_state when side_override is None,
+    // and reject conflicting (side_override, state_override) pairs.
     let (side, state_id) = match (side_override, state_override) {
-        (Some(s), Some(sid)) => (s, sid.to_string()),
+        (Some(s), Some(sid)) => {
+            let st = store.load_state(sid)?;
+            if let Some(st_side) = st.side
+                && st_side != s
+            {
+                return Err(format!(
+                    "report side conflict: state '{sid}' belongs to side '{}', not '{}'",
+                    st_side.as_str(),
+                    s.as_str()
+                ));
+            }
+            (s, sid.to_string())
+        }
         (None, Some(sid)) => {
             let st = store.load_state(sid)?;
             (st.side.unwrap_or(Side::Left), sid.to_string())
@@ -105,7 +118,7 @@ pub fn generate_xo_report(
     let mut chart_paths = Vec::new();
     let mut chart_md_links: Vec<(&str, String)> = Vec::new();
 
-    // Chart 1: Latest summed, reverse-null, and active-way solo curves for (side, state_id) (D-25)
+    // Chart 1: Latest PASSIVE (fir=None, D-12) summed, reverse-null, and active-way solo curves for (side, state_id) (D-25)
     let all_meas = list_measurements(store)?;
     let latest_sum = all_meas
         .iter()
@@ -113,6 +126,7 @@ pub fn generate_xo_report(
             m.side == side
                 && m.state.as_deref() == Some(state_id.as_str())
                 && m.kind == MeasurementKind::Summed
+                && m.fir.is_none()
         })
         .max_by(|a, b| meas_id_num(&a.id).cmp(&meas_id_num(&b.id)).then_with(|| a.id.cmp(&b.id)));
     let latest_null = all_meas
@@ -121,6 +135,7 @@ pub fn generate_xo_report(
             m.side == side
                 && m.state.as_deref() == Some(state_id.as_str())
                 && m.kind == MeasurementKind::NullReverse
+                && m.fir.is_none()
         })
         .max_by(|a, b| meas_id_num(&a.id).cmp(&meas_id_num(&b.id)).then_with(|| a.id.cmp(&b.id)));
 
@@ -160,6 +175,7 @@ pub fn generate_xo_report(
                     m.side == side
                         && m.state.as_deref() == Some(state_id.as_str())
                         && m.kind == MeasurementKind::DriverSolo
+                        && m.fir.is_none()
                         && m.active_ways.len() == 1
                         && m.active_ways[0] == *way_id
                 })
@@ -276,6 +292,7 @@ pub fn generate_xo_report(
                     m.side == side
                         && m.state.as_deref() == Some(sid.as_str())
                         && m.kind == MeasurementKind::Summed
+                        && m.fir.is_none()
                 })
                 .max_by(|a, b| meas_id_num(&a.id).cmp(&meas_id_num(&b.id)).then_with(|| a.id.cmp(&b.id)))
                 && let Ok(c) = load_curves(store, &m.id)
@@ -345,6 +362,7 @@ pub fn generate_xo_report(
     // Chart 4 & 5: Simulated electrical transfer & input impedance |Z_in(f)|
     let xfer_svg_path = charts_dir.join(&xfer_svg_name);
     let imp_svg_path = charts_dir.join(&imp_svg_name);
+    let mut wrote_xfer_chart = false;
     let mut wrote_imp_chart = false;
     if let Ok(sim) = simulate_state(store, &state_id, None) {
         let mut series: Vec<(String, &'static str, Vec<(f64, f64)>)> = Vec::new();
@@ -380,6 +398,7 @@ pub fn generate_xo_report(
             atomic_write_str(&xfer_svg_path, &svg)?;
             chart_paths.push(xfer_svg_path.to_string_lossy().into_owned());
             chart_md_links.push(("Simulated Electrical Transfer", format!("charts/{xfer_svg_name}")));
+            wrote_xfer_chart = true;
         }
 
         let z_pts: Vec<(f64, f64)> = sim
@@ -408,6 +427,9 @@ pub fn generate_xo_report(
             chart_md_links.push(("Simulated Input Impedance & EPDR", format!("charts/{imp_svg_name}")));
             wrote_imp_chart = true;
         }
+    }
+    if !wrote_xfer_chart && xfer_svg_path.is_file() {
+        let _ = fs::remove_file(&xfer_svg_path);
     }
     if !wrote_imp_chart && imp_svg_path.is_file() {
         let _ = fs::remove_file(&imp_svg_path);
@@ -1188,12 +1210,13 @@ fn escape_xml(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// Escape user-controlled text for safe Markdown inline/table rendering (D-20):
-/// prevents HTML injection, link injection, table breakage, and inline-code breakout.
+/// Escape user-controlled text for safe Markdown inline/table rendering (D-20, D2-7):
+/// escapes `\` first so `\|` and `\[x\](javascript:...)` cannot break tables or inject links.
 fn escape_md(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
     for ch in s.chars() {
         match ch {
+            '\\' => out.push_str("\\\\"),
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
@@ -1209,13 +1232,14 @@ fn escape_md(s: &str) -> String {
     out
 }
 
-/// Escape multi-line prose blocks while preserving line breaks (D-20).
+/// Escape multi-line prose blocks while preserving line breaks (D-20, D2-7).
 fn escape_md_block(s: &str) -> String {
     s.lines()
         .map(|line| {
             let mut out = String::with_capacity(line.len());
             for ch in line.chars() {
                 match ch {
+                    '\\' => out.push_str("\\\\"),
                     '&' => out.push_str("&amp;"),
                     '<' => out.push_str("&lt;"),
                     '>' => out.push_str("&gt;"),

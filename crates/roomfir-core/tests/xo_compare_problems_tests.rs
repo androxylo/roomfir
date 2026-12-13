@@ -979,3 +979,346 @@ fn r5_review_fixes_solo_norm_verdict_not_comparable_recurrence_and_idempotence()
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn r2_step5_solo_lpad_verdict_dev_rms_hypothesis_problem_collision_stale_guard_and_comparability() {
+    use roomfir_core::xover::problems::{DetectedProblem, reconcile_detected_problems};
+    use roomfir_core::xover::schema::{
+        ExpectedDirection, ExpectedOutcome, ProblemKind, ProblemSeverity,
+    };
+
+    let root = temp_dir("r2_step5");
+    let store = make_x7_store(&root);
+
+    // 1. D2-1: Pure ±3 dB tweeter solo L-pad change & +0.4 dB mic drift must NOT give Mixed/Regressed!
+    let spk_base = GoldenScenarios::lr4_aligned();
+    let mut spk_down3 = GoldenScenarios::lr4_aligned();
+    spk_down3.ways[1].reference_spl_db -= 3.0;
+    let mut spk_drift04 = GoldenScenarios::lr4_aligned();
+    spk_drift04.ways[1].reference_spl_db += 0.4;
+
+    let m_tw_0 = import_ir(
+        &store,
+        &root,
+        "d2_tw0.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| spk_base.eval_solo("tweeter", f)),
+        Side::Left,
+        Some("S0001"),
+        "SE0001",
+        MeasurementKind::DriverSolo,
+        vec!["tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    let s3 = store
+        .create_state_from_ops(
+            "S0001",
+            vec![ChangeOp::SetValue {
+                target: "tweeter.lpad.series".into(),
+                from: Some(UnitField::text("4.7R")),
+                to: UnitField::text("5.6R"),
+            }],
+            "Attenuate tweeter 3 dB".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            true,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+    let m_tw_dn = import_ir(
+        &store,
+        &root,
+        "d2_twdn.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| spk_down3.eval_solo("tweeter", f)),
+        Side::Left,
+        Some(&s3.id),
+        "SE0001",
+        MeasurementKind::DriverSolo,
+        vec!["tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    let m_tw_drift = import_ir(
+        &store,
+        &root,
+        "d2_twdr.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| spk_drift04.eval_solo("tweeter", f)),
+        Side::Left,
+        Some("S0001"),
+        "SE0001",
+        MeasurementKind::DriverSolo,
+        vec!["tweeter"],
+        None,
+        None,
+        "P1",
+    );
+
+    let cmp_dn = compare_measurements(&store, &m_tw_0, &m_tw_dn, false, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+    assert_eq!(
+        cmp_dn.verdict,
+        VerdictKind::NoSignificantChange,
+        "D2-1: pure -3 dB L-pad level shift on solo must NOT score Regressed/Mixed: {:?}",
+        cmp_dn.bands
+    );
+    let cmp_drift = compare_measurements(&store, &m_tw_0, &m_tw_drift, false, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+    assert_eq!(
+        cmp_drift.verdict,
+        VerdictKind::NoSignificantChange,
+        "D2-1: +0.4 dB broadband mic drift on solo must NOT score Mixed"
+    );
+
+    // 2. D2-2: Raising a too-quiet tweeter (-3 -> 0 dB) with expectation `dev_rms_db Down 2.5`
+    //    must evaluate Met (against rms_b - rms_a), NOT Contradicted with a polarity anomaly!
+    let mut spk_quiet_tw = GoldenScenarios::lr4_aligned();
+    spk_quiet_tw.ways[1].reference_spl_db -= 3.0;
+    let m_sum_quiet = import_ir(
+        &store,
+        &root,
+        "d2_sum_q.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_quiet_tw.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Left,
+        Some(&s3.id),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    let s4 = store
+        .create_state_from_ops(
+            &s3.id,
+            vec![ChangeOp::SetValue {
+                target: "tweeter.lpad.series".into(),
+                from: Some(UnitField::text("5.6R")),
+                to: UnitField::text("4.7R"),
+            }],
+            "Raise tweeter back to flat".into(),
+            None,
+            Some("Tweeter band flatness improves".into()),
+            vec![ExpectedOutcome {
+                measurement_kind: "summed".into(),
+                band_hz: Some([4400.0, 10_000.0]),
+                metric: "dev_rms_db".into(),
+                direction: ExpectedDirection::Down,
+                amount_db: Some(2.5),
+                tolerance_db: Some(1.0),
+            }],
+            None,
+            true,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+    let m_sum_flat = import_ir(
+        &store,
+        &root,
+        "d2_sum_f.wav",
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_base.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+        Side::Left,
+        Some(&s4.id),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    let cmp_hyp =
+        compare_measurements(&store, &m_sum_quiet, &m_sum_flat, false, None, AuthorKind::Cli)
+            .unwrap()
+            .value;
+    assert_eq!(cmp_hyp.hypothesis_check.len(), 1);
+    assert_eq!(
+        cmp_hyp.hypothesis_check[0].result,
+        HypothesisResult::Met,
+        "D2-2: dev_rms_db Down must evaluate against rms_b - rms_a, got: {:?}",
+        cmp_hyp.hypothesis_check[0]
+    );
+    assert!(
+        !cmp_hyp.anomalies.iter().any(|a| a.contains("opposite")),
+        "D2-2: must not emit false wiring/polarity anomaly: {:?}",
+        cmp_hyp.anomalies
+    );
+
+    // 3. D-12: comparing passive (fir=None) vs FIR-tagged (fir=Some) must be NotComparable
+    let fir_map = roomfir_core::xover::ingest::ImportMappingItem {
+        rew_index: 0,
+        side: Side::Left,
+        state: Some(s4.id.clone()),
+        session: Some("SE0001".into()),
+        kind: MeasurementKind::Summed,
+        active_ways: vec!["woofer".into(), "tweeter".into()],
+        inactive_handling: Default::default(),
+        polarity_override: BTreeMap::new(),
+        crossover: None,
+        position: "P1".into(),
+        angle: None,
+        drive: None,
+        timing: None,
+        gating: None,
+        mounting: None,
+        probe: None,
+        fir: Some("F0001".into()),
+        conditions: None,
+        repeat_of: None,
+    };
+    let wav_fir = root.join("d2_sum_fir.wav");
+    write_mono_f32_wav(
+        &wav_fir,
+        48_000,
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_base.eval_sum(&["woofer", "tweeter"], None, f)
+        }),
+    )
+    .unwrap();
+    let m_fir = roomfir_core::xover::ingest::import_measurements(
+        &store,
+        &wav_fir,
+        &[fir_map],
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value[0]
+        .id
+        .clone();
+    let cmp_fir =
+        compare_measurements(&store, &m_sum_flat, &m_fir, false, None, AuthorKind::Cli)
+            .unwrap()
+            .value;
+    assert_eq!(
+        cmp_fir.verdict,
+        VerdictKind::NotComparable,
+        "D-12: passive vs FIR-tagged comparison must be NotComparable"
+    );
+
+    // 4. D2-3: two nearby peaks in one digest must open TWO distinct ledger entries (no collapse!)
+    let p_a = DetectedProblem {
+        side: ProblemSide::Left,
+        kind: ProblemKind::Peak,
+        crossover: None,
+        band: Some("B3".into()),
+        range_hz: [840.0, 1190.0],
+        title: "peak 1000 Hz".into(),
+        severity: ProblemSeverity::Medium,
+        value: 4.5,
+        initial_status: ProblemStatus::Open,
+    };
+    let p_b = DetectedProblem {
+        side: ProblemSide::Left,
+        kind: ProblemKind::Peak,
+        crossover: None,
+        band: Some("B3".into()),
+        range_hz: [965.0, 1365.0],
+        title: "peak 1150 Hz".into(),
+        severity: ProblemSeverity::Medium,
+        value: 4.0,
+        initial_status: ProblemStatus::Open,
+    };
+    let d_two = reconcile_detected_problems(
+        &store,
+        ProblemSide::Left,
+        Some(&s4.id),
+        "M0050",
+        &[p_a.clone(), p_b],
+        &[ProblemKind::Peak],
+        AuthorKind::Cli,
+    )
+    .unwrap();
+    assert_eq!(
+        d_two.new.len(),
+        2,
+        "D2-3: two overlapping peaks in one digest must open 2 distinct problems: {d_two:?}"
+    );
+    assert!(d_two.improved.is_empty(), "D2-3: must not self-match as improved");
+
+    // 5. D2-5: resolving on M0051 then re-reconciling older M0050 must NOT reopen as Regressed!
+    let d_res = reconcile_detected_problems(
+        &store,
+        ProblemSide::Left,
+        Some(&s4.id),
+        "M0051",
+        &[],
+        &[ProblemKind::Peak],
+        AuthorKind::Cli,
+    )
+    .unwrap();
+    assert_eq!(d_res.resolved.len(), 2);
+    let d_stale = reconcile_detected_problems(
+        &store,
+        ProblemSide::Left,
+        Some(&s4.id),
+        "M0050",
+        &[p_a],
+        &[ProblemKind::Peak],
+        AuthorKind::Cli,
+    )
+    .unwrap();
+    assert!(
+        d_stale.regressed.is_empty() && d_stale.new.is_empty(),
+        "D2-5: stale older measurement M0050 must not reopen resolved problems: {d_stale:?}"
+    );
+
+    // 6. D2-11: PairMismatch recurring after resolution MUST emit delta.regressed!
+    let pm = DetectedProblem {
+        side: ProblemSide::Pair,
+        kind: ProblemKind::PairMismatch,
+        crossover: None,
+        band: Some("B4".into()),
+        range_hz: [3300.0, 10_000.0],
+        title: "L/R mismatch 2.2 dB".into(),
+        severity: ProblemSeverity::Low,
+        value: 2.2,
+        initial_status: ProblemStatus::DeferredToFir,
+    };
+    let _ = reconcile_detected_problems(
+        &store,
+        ProblemSide::Pair,
+        None,
+        "M0060",
+        std::slice::from_ref(&pm),
+        &[ProblemKind::PairMismatch],
+        AuthorKind::Cli,
+    )
+    .unwrap();
+    let _ = reconcile_detected_problems(
+        &store,
+        ProblemSide::Pair,
+        None,
+        "M0061",
+        &[],
+        &[ProblemKind::PairMismatch],
+        AuthorKind::Cli,
+    )
+    .unwrap();
+    let pm_recur = reconcile_detected_problems(
+        &store,
+        ProblemSide::Pair,
+        None,
+        "M0062",
+        &[pm],
+        &[ProblemKind::PairMismatch],
+        AuthorKind::Cli,
+    )
+    .unwrap();
+    assert_eq!(
+        pm_recur.regressed.len(),
+        1,
+        "D2-11: recurring resolved PairMismatch must emit delta.regressed: {pm_recur:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

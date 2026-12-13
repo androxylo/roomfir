@@ -266,14 +266,37 @@ fn x12_enforces_cap_no_boost_into_null_and_network_fault_refusal_guards() {
     import_fr(&store1, &fl1, Side::Left, Some("S0001"), MeasurementKind::Summed, vec!["woofer", "tweeter"], None);
     import_fr(&store1, &fr1, Side::Right, Some("S0002"), MeasurementKind::Summed, vec!["woofer", "tweeter"], None);
 
+    // D2-6 / D-13: 4.38 dB mismatch (> 3.0 dB FIR cap -> !fir_friendly) MUST be refused unless forced!
+    let req1_unforced = PairFirRequest {
+        max_correction_db: 1.5,
+        taps: 4_096,
+        force_ignore_network_fault: false,
+        ..PairFirRequest::default()
+    };
+    let unforced_err = design_pair_matching_fir(&store1, &req1_unforced, AuthorKind::Cli)
+        .unwrap_err();
+    assert!(
+        unforced_err.contains("NOT FIR-friendly"),
+        "D2-6: !fir_friendly mismatch must be refused unless forced, got: {unforced_err}"
+    );
+
+    // With force_ignore_network_fault=true, cap + no-boost-into-nulls + missing-decomposition warning apply.
     let req1 = PairFirRequest {
         max_correction_db: 1.5,
         taps: 4_096,
+        force_ignore_network_fault: true,
         ..PairFirRequest::default()
     };
-    let mf1 = design_pair_matching_fir(&store1, &req1, AuthorKind::Cli)
-        .expect("cap + null guard test should succeed")
-        .value;
+    let mut1 = design_pair_matching_fir(&store1, &req1, AuthorKind::Cli)
+        .expect("forced cap + null guard test should succeed");
+    assert!(
+        mut1.warnings
+            .iter()
+            .any(|w| w.contains("network-fault decomposition could not run")),
+        "D2-6: missing solo/naked decomposition must emit warning: {:?}",
+        mut1.warnings
+    );
+    let mf1 = mut1.value;
     assert!(
         mf1.applied_max_boost_db <= 1.51 && mf1.applied_max_cut_db >= -1.51,
         "correction exceeded ±1.5 dB cap: boost={}, cut={}",

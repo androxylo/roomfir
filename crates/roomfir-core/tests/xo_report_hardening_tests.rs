@@ -405,7 +405,7 @@ fn r8_report_markdown_escaping_side_derivation_and_example_lr4_values() {
 
     let ex_proj = ex_store.load_project().unwrap();
     let mut s1 = ex_store.load_state("S0001").unwrap();
-    s1.title = "Evil <img src=x onerror=1> [link](javascript:x) ```fence```".into();
+    s1.title = r"Evil <img src=x onerror=1> \| \[link\](javascript:x) ```fence```".into();
     let mut s2 = ex_store.load_state("S0002").unwrap();
     s2.title = "Right side <b>clean</b>".into();
 
@@ -426,6 +426,16 @@ fn r8_report_markdown_escaping_side_derivation_and_example_lr4_values() {
     assert!(!md_left.contains("<img"), "D-20: raw <img> must be escaped");
     assert!(md_left.contains("&lt;img"), "D-20: expected HTML-escaped <img>");
     assert!(!md_left.contains("[link](javascript:x)"), "D-20: markdown link must be escaped");
+    assert!(
+        md_left.contains(r"\\\|") && md_left.contains(r"\\\[link\\\]"),
+        "D2-7: backslash must be escaped before | and [ so \\| / \\[x](...) cannot inject"
+    );
+
+    // D-21: conflicting explicit (side=Left, state=Right-side S0002) MUST be rejected
+    assert!(
+        generate_xo_report(&store, Some(Side::Left), Some("S0002"), None).is_err(),
+        "D-21: conflicting side/state must return Err"
+    );
 
     // Pre-create a stale summed chart for r8-demo and verify generate_xo_report(side=None, state=Some("S0002"))
     // derives Side::Right and deletes the stale summed chart since S0002 has no measurements.

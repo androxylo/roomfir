@@ -4,7 +4,7 @@
 //! Same-side A-vs-B comparison engine (`xo_compare`), hypothesis check, anomaly detection,
 //! and multi-kind iteration verdict aggregation (`xo_iteration_verdict`) (§7.4–7.5, D12).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::xover::bands::derive_band_plan;
 use crate::xover::digest::{compute_and_store_digest, load_curves};
@@ -119,9 +119,10 @@ pub fn compare_measurements(
         .and_then(|r| r.repositioned_sigma_db.or(r.static_sigma_db));
 
     let threshold_for_band = |b: &BandSpec| -> f64 {
+        let f_center = (b.range_hz[0] * b.range_hz[1]).sqrt();
         if let Some(sig) = rep_sigma {
             (2.0 * sig).max(0.25)
-        } else if b.range_hz[0] >= 5000.0 {
+        } else if f_center >= 5000.0 {
             0.8
         } else {
             0.3
@@ -131,19 +132,24 @@ pub fn compare_measurements(
     // 2. Choose normalization band unaffected by the changed way (§7.4 step 2)
     //    For single-driver measurements (driver_solo, driver_naked, naked_probe) and null_reverse,
     //    there is NO unaffected way to anchor level against — normalizing on 300-3000 Hz would
-    //    erase L-pad/attenuation edits (D-1). Compare raw absolute SPL directly!
+    //    erase L-pad/attenuation edits (D-1). Keep level_mean_db un-normalized and score shape-only
+    //    dev_rms_db inside the active way's passband (D2-1).
     let changed_ways = changed_ways_from_diff(state_diff.as_ref());
-    let skip_norm = matches!(
+    let is_single_driver = matches!(
         meta_a.kind,
-        MeasurementKind::NullReverse
-            | MeasurementKind::DriverSolo
-            | MeasurementKind::DriverNaked
-            | MeasurementKind::NakedProbe
+        MeasurementKind::DriverSolo | MeasurementKind::DriverNaked | MeasurementKind::NakedProbe
     );
+    let skip_norm = is_single_driver || meta_a.kind == MeasurementKind::NullReverse;
     let (norm_report, offset_db) = if skip_norm {
         (None, 0.0)
     } else {
-        let norm_band = choose_normalization_band(&project, &bands, &changed_ways, meta_a.kind);
+        let norm_band = choose_normalization_band(
+            &project,
+            &bands,
+            &changed_ways,
+            meta_a.kind,
+            &meta_a.active_ways,
+        );
         let norm_thresh = threshold_for_band(&norm_band);
         let (off, resid) = compute_normalization(&curves_a, &curves_b, &norm_band);
         let ok = resid <= norm_thresh;
@@ -222,50 +228,71 @@ pub fn compare_measurements(
             }
         }
     } else {
-        // Acoustic response deltas (with normalization offset applied to B)
+        // Acoustic response deltas (with normalization offset applied to B).
+        // D2-1: for single-driver kinds (driver_solo / driver_naked / naked_probe), score shape-only
+        // dev_rms_db (each measurement relative to its own passband ref_level_db) and ONLY inside
+        // the active way's passband so pure L-pad level edits never produce false Mixed/Regressed
+        // flatness verdicts, while level_mean_db still reports the un-normalized level change.
+        let solo_passband_name = if is_single_driver && meta_a.active_ways.len() == 1 {
+            Some(format!("{}_passband", meta_a.active_ways[0]))
+        } else {
+            None
+        };
         for band in &bands {
             let thresh = threshold_for_band(band);
             let Some(stats_a) = band_target_stats(&curves_a, band, &project, dig_a.facts.ref_level_db, 0.0)
             else {
                 continue;
             };
-            let Some(stats_b) =
+            let Some(stats_b_raw) =
                 band_target_stats(&curves_b, band, &project, dig_a.facts.ref_level_db, offset_db)
             else {
                 continue;
             };
+            let stats_b_shape = if is_single_driver {
+                band_target_stats(&curves_b, band, &project, dig_b.facts.ref_level_db, 0.0)
+                    .unwrap_or_else(|| stats_b_raw.clone())
+            } else {
+                stats_b_raw.clone()
+            };
 
-            let d_rms = stats_b.dev_rms_db - stats_a.dev_rms_db;
+            let d_rms = stats_b_shape.dev_rms_db - stats_a.dev_rms_db;
             let sig_rms = d_rms.abs() >= thresh;
             let better_rms = d_rms < 0.0;
-            band_deltas.push(BandDelta {
-                id: band.id.clone(),
-                metric: "dev_rms_db".to_string(),
-                a: round2(stats_a.dev_rms_db),
-                b: round2(stats_b.dev_rms_db),
-                delta: round2(d_rms),
-                threshold: round2(thresh),
-                significant: sig_rms,
-                better: better_rms,
-            });
-            if sig_rms {
-                let w = priority_weight(VerdictPriority::OnAxisFlatness);
-                let mag = (d_rms.abs() / thresh).min(5.0) * w;
-                if better_rms {
-                    better_score += mag;
-                } else {
-                    worse_score += mag;
+            let in_solo_passband = solo_passband_name
+                .as_deref()
+                .map(|pb| band.name == pb)
+                .unwrap_or(true);
+            if !is_single_driver || in_solo_passband {
+                band_deltas.push(BandDelta {
+                    id: band.id.clone(),
+                    metric: "dev_rms_db".to_string(),
+                    a: round2(stats_a.dev_rms_db),
+                    b: round2(stats_b_shape.dev_rms_db),
+                    delta: round2(d_rms),
+                    threshold: round2(thresh),
+                    significant: sig_rms,
+                    better: better_rms,
+                });
+                if sig_rms {
+                    let w = priority_weight(VerdictPriority::OnAxisFlatness);
+                    let mag = (d_rms.abs() / thresh).min(5.0) * w;
+                    if better_rms {
+                        better_score += mag;
+                    } else {
+                        worse_score += mag;
+                    }
                 }
             }
 
-            let d_lvl = stats_b.level_mean_db - stats_a.level_mean_db;
+            let d_lvl = stats_b_raw.level_mean_db - stats_a.level_mean_db;
             let sig_lvl = d_lvl.abs() >= thresh;
-            let better_lvl = stats_b.level_mean_db.abs() < stats_a.level_mean_db.abs();
+            let better_lvl = stats_b_raw.level_mean_db.abs() < stats_a.level_mean_db.abs();
             band_deltas.push(BandDelta {
                 id: band.id.clone(),
                 metric: "level_mean_db".to_string(),
                 a: round2(stats_a.level_mean_db),
-                b: round2(stats_b.level_mean_db),
+                b: round2(stats_b_raw.level_mean_db),
                 delta: round2(d_lvl),
                 threshold: round2(thresh),
                 significant: sig_lvl,
@@ -527,30 +554,52 @@ pub fn evaluate_iteration_verdict(
     let project = store.load_project()?;
     let all = list_measurements(store)?;
 
-    let find_latest = |st: &str, kind: MeasurementKind| -> Option<XoMeasurementMeta> {
-        let mut m: Vec<XoMeasurementMeta> = all
-            .iter()
-            .filter(|x| {
-                x.side == side
-                    && x.state.as_deref() == Some(st)
-                    && x.position == position
-                    && x.kind == kind
-                    && x.fir.is_none() // D-12: exclude post-FIR measurements from passive verdicts
-            })
-            .cloned()
-            .collect();
-        // Numeric ID ordering so M10000 > M9999 (D-25)
-        m.sort_by(|a, b| id_numeric_key(&b.id).cmp(&id_numeric_key(&a.id)).then_with(|| b.id.cmp(&a.id)));
-        m.into_iter().next()
+    // D2-4: group measurements by `(kind_rank, crossover, canonical active_ways set)` so 3-way X1/X2
+    // null_reverse and pair_sum measurements are each matched to their corresponding counterpart.
+    type GroupKey = (u8, Option<String>, Vec<String>);
+    let group_key_of = |x: &XoMeasurementMeta| -> GroupKey {
+        let kind_rank = match x.kind {
+            MeasurementKind::Summed => 0,
+            MeasurementKind::NullReverse => 1,
+            MeasurementKind::PairSum => 2,
+            _ => 9,
+        };
+        let mut ways = x.active_ways.clone();
+        ways.sort();
+        ways.dedup();
+        (kind_rank, x.crossover.clone(), ways)
+    };
+    let latest_by_group = |st: &str| -> BTreeMap<GroupKey, XoMeasurementMeta> {
+        let mut groups: BTreeMap<GroupKey, XoMeasurementMeta> = BTreeMap::new();
+        for x in all.iter().filter(|x| {
+            x.side == side
+                && x.state.as_deref() == Some(st)
+                && x.position == position
+                && matches!(
+                    x.kind,
+                    MeasurementKind::Summed | MeasurementKind::NullReverse | MeasurementKind::PairSum
+                )
+                && x.fir.is_none() // D-12: exclude post-FIR measurements from passive verdicts
+        }) {
+            let key = group_key_of(x);
+            let replace = groups.get(&key).is_none_or(|cur| {
+                id_numeric_key(&x.id)
+                    .cmp(&id_numeric_key(&cur.id))
+                    .then_with(|| x.id.cmp(&cur.id))
+                    .is_gt()
+            });
+            if replace {
+                groups.insert(key, x.clone());
+            }
+        }
+        groups
     };
 
+    let groups_a = latest_by_group(state_a);
+    let groups_b = latest_by_group(state_b);
     let mut comps = Vec::new();
-    for kind in [
-        MeasurementKind::Summed,
-        MeasurementKind::NullReverse,
-        MeasurementKind::PairSum,
-    ] {
-        if let (Some(ma), Some(mb)) = (find_latest(state_a, kind), find_latest(state_b, kind)) {
+    for (key, ma) in &groups_a {
+        if let Some(mb) = groups_b.get(key) {
             let c = compare_measurements(store, &ma.id, &mb.id, false, None, actor)?.value;
             comps.push(c);
         }
@@ -576,6 +625,7 @@ pub fn evaluate_iteration_verdict(
     let mut min_conf = ConfidenceLevel::High;
     let mut anomalies = Vec::new();
 
+    let mut not_comparable_count = 0usize;
     for c in &comps {
         match c.verdict {
             VerdictKind::Improved => any_improved = true,
@@ -584,7 +634,20 @@ pub fn evaluate_iteration_verdict(
                 any_improved = true;
                 any_regressed = true;
             }
-            VerdictKind::NoSignificantChange | VerdictKind::NotComparable => {}
+            VerdictKind::NoSignificantChange => {}
+            VerdictKind::NotComparable => {
+                not_comparable_count += 1;
+                // D2-10 / D-4: surface partial NotComparable reasons instead of dropping silently.
+                if !c.reasons.is_empty() {
+                    anomalies.push(format!(
+                        "{} vs {} ({:?}) skipped as NotComparable: {}",
+                        c.a.measurement,
+                        c.b.measurement,
+                        c.kind,
+                        c.reasons.join("; ")
+                    ));
+                }
+            }
         }
         if matches!(c.confidence, ConfidenceLevel::Low) {
             min_conf = ConfidenceLevel::Low;
@@ -634,12 +697,20 @@ pub fn evaluate_iteration_verdict(
         .map(|sd| sd.attribution)
         .unwrap_or(AttributionKind::SingleChange);
 
-    let summary = format!(
-        "Iteration {state_a} -> {state_b} ({}, {position}): combined verdict = {:?} across {} kind(s).",
-        side.as_str(),
-        combined_verdict,
-        comps.len()
-    );
+    let evaluated_count = comps.len().saturating_sub(not_comparable_count);
+    let summary = if not_comparable_count > 0 {
+        format!(
+            "Iteration {state_a} -> {state_b} ({}, {position}): combined verdict = {:?} across {evaluated_count} evaluated comparison(s) ({not_comparable_count} NotComparable skipped).",
+            side.as_str(),
+            combined_verdict,
+        )
+    } else {
+        format!(
+            "Iteration {state_a} -> {state_b} ({}, {position}): combined verdict = {:?} across {evaluated_count} comparison(s).",
+            side.as_str(),
+            combined_verdict,
+        )
+    };
 
     Ok(IterationVerdictReport {
         side,
@@ -681,6 +752,20 @@ fn check_comparability(
         reasons.push(format!(
             "different active_ways ({:?} vs {:?})",
             a.active_ways, b.active_ways
+        ));
+    }
+    // D2-4: reject crossover mismatch (e.g. X1 vs X2 null_reverse/pair_sum)
+    if a.crossover != b.crossover && (a.crossover.is_some() || b.crossover.is_some()) {
+        reasons.push(format!(
+            "different crossovers ({:?} vs {:?})",
+            a.crossover, b.crossover
+        ));
+    }
+    // D-12: reject comparing passive (fir=None) against FIR-processed (fir=Some) measurements
+    if a.fir != b.fir {
+        reasons.push(format!(
+            "different FIR tags ({:?} vs {:?}); passive vs post-FIR comparisons require force=true",
+            a.fir, b.fir
         ));
     }
     if let (Some(aa), Some(ab)) = (a.angle, b.angle)
@@ -814,6 +899,7 @@ fn choose_normalization_band(
     bands: &[BandSpec],
     changed_ways: &BTreeSet<String>,
     kind: MeasurementKind,
+    active_ways: &[String],
 ) -> BandSpec {
     let ref_fallback = BandSpec {
         id: "ref".to_string(),
@@ -825,15 +911,17 @@ fn choose_normalization_band(
         return ref_fallback;
     }
     let changed = changed_ways.iter().next().unwrap();
-    // Way-name-agnostic passband selection (D-14): match bands named `<way>_passband` that do
-    // NOT belong to `changed`, preferring the passband farthest from `changed` in way order.
+    let active_set: BTreeSet<&str> = active_ways.iter().map(String::as_str).collect();
+    // Way-name-agnostic passband selection (D-14, D2-4): match bands named `<way>_passband`
+    // that belong to an ACTIVE way in `active_ways` and do NOT belong to `changed`, preferring
+    // the passband farthest from `changed` in way order.
     let changed_idx = project.speaker.ways.iter().position(|w| w == changed);
     let mut best_band: Option<(usize, &BandSpec)> = None;
     for b in bands {
         let Some(way_prefix) = b.name.strip_suffix("_passband") else {
             continue;
         };
-        if way_prefix == changed {
+        if way_prefix == changed || !active_set.contains(way_prefix) {
             continue;
         }
         let dist = match (
@@ -876,6 +964,7 @@ fn compute_normalization(a: &CurvesTable, b: &CurvesTable, band: &BandSpec) -> (
     (offset, resid_rms)
 }
 
+#[derive(Clone)]
 struct BandTargetStats {
     level_mean_db: f64,
     dev_rms_db: f64,
@@ -1017,12 +1106,20 @@ fn evaluate_expectation(
     if diffs.is_empty() {
         return None;
     }
-    let obs = diffs.iter().sum::<f64>() / diffs.len() as f64;
+    let obs_level = diffs.iter().sum::<f64>() / diffs.len() as f64;
     let rms_a = (dev_a.iter().map(|v| v * v).sum::<f64>() / dev_a.len() as f64).sqrt();
     let rms_b = (dev_b.iter().map(|v| v * v).sum::<f64>() / dev_b.len() as f64).sqrt();
+    let rms_delta = rms_b - rms_a;
     let mean_a_abs = (dev_a.iter().sum::<f64>() / dev_a.len() as f64).abs();
     let mean_b_abs = (dev_b.iter().sum::<f64>() / dev_b.len() as f64).abs();
     let tol = exp.tolerance_db.unwrap_or(0.5);
+
+    // D2-2: for `dev_rms_db`, Up/Down/Unchanged MUST evaluate against `rms_b - rms_a`, NOT level-mean!
+    let obs = if exp.metric == "dev_rms_db" {
+        rms_delta
+    } else {
+        obs_level
+    };
 
     let res = match exp.direction {
         ExpectedDirection::Up => {

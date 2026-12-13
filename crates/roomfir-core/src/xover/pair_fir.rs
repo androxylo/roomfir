@@ -261,8 +261,9 @@ pub fn design_pair_matching_fir(
         }
     };
 
-    // Guard 1: Check §7.7 network-fault decomposition across ALL selected positions using
-    // read-only analysis so refused requests never leave side-effect comparisons/commits (D-13, D-16).
+    // Guard 1: Check §7.7 network-fault decomposition AND FIR-friendliness across ALL selected
+    // positions using read-only analysis so refused requests never leave side-effect commits (D-13, D-16, D2-6).
+    let mut design_warnings: Vec<String> = Vec::new();
     for pos in &positions {
         let pair_check = analyze_pair_match_readonly(
             store,
@@ -278,38 +279,58 @@ pub fn design_pair_matching_fir(
                 pair_check.summary
             ));
         }
+        if !pair_check.fir_friendly && !req.force_ignore_network_fault {
+            return Err(format!(
+                "Refusing to design L/R matching FIR: pair mismatch at '{pos}' between {left_state} and {right_state} is NOT FIR-friendly ({}). Fix the underlying discrepancy first, or pass force_ignore_network_fault=true to override.",
+                pair_check.summary
+            ));
+        }
+        let has_decomp = pair_check
+            .bands
+            .iter()
+            .any(|b| b.delta_network_rms_db.is_some());
+        if !has_decomp {
+            design_warnings.push(format!(
+                "network-fault decomposition could not run at '{pos}' (missing solo/naked driver measurements); verify passive crossover wiring manually"
+            ));
+        }
     }
 
-    // Collect latest comparable non-FIR summed measurements across selected positions
+    // Collect latest comparable non-FIR summed measurements across selected positions (numeric ID order, D-25)
     let mut left_meas_ids = Vec::new();
     let mut right_meas_ids = Vec::new();
     let mut left_curves_list: Vec<CurvesTable> = Vec::new();
     let mut right_curves_list: Vec<CurvesTable> = Vec::new();
     let mut digest_versions = Vec::new();
     let mut max_gate_valid_hz = 20.0_f64;
+    let meas_num_key = |id: &str| -> u64 {
+        id.strip_prefix('M')
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
 
     for pos in &positions {
         let ml = all_meas
             .iter()
-            .rev()
-            .find(|m| {
+            .filter(|m| {
                 m.side == Side::Left
                     && m.state.as_deref() == Some(left_state.as_str())
                     && m.kind == MeasurementKind::Summed
                     && m.position == *pos
                     && m.fir.is_none()
             })
+            .max_by(|a, b| meas_num_key(&a.id).cmp(&meas_num_key(&b.id)).then_with(|| a.id.cmp(&b.id)))
             .ok_or_else(|| format!("no summed measurement for left {left_state} at '{pos}'"))?;
         let mr = all_meas
             .iter()
-            .rev()
-            .find(|m| {
+            .filter(|m| {
                 m.side == Side::Right
                     && m.state.as_deref() == Some(right_state.as_str())
                     && m.kind == MeasurementKind::Summed
                     && m.position == *pos
                     && m.fir.is_none()
             })
+            .max_by(|a, b| meas_num_key(&a.id).cmp(&meas_num_key(&b.id)).then_with(|| a.id.cmp(&b.id)))
             .ok_or_else(|| format!("no summed measurement for right {right_state} at '{pos}'"))?;
 
         let (dl, cl) = ensure_digest_and_curves(store, &ml.id, actor)?;
@@ -325,8 +346,17 @@ pub fn design_pair_matching_fir(
         right_curves_list.push(cr);
     }
 
-    let n = left_curves_list[0].rows.len();
-    let freqs: Vec<f64> = left_curves_list[0].rows.iter().map(|r| r.freq_hz).collect();
+    // D-29: bound by minimum curve length across all positions so a shorter curve table never panics
+    let n = left_curves_list
+        .iter()
+        .chain(right_curves_list.iter())
+        .map(|c| c.rows.len())
+        .min()
+        .unwrap_or(0);
+    if n == 0 {
+        return Err("pair FIR design requires non-empty measurement curves".to_string());
+    }
+    let freqs: Vec<f64> = left_curves_list[0].rows[..n].iter().map(|r| r.freq_hz).collect();
     let mut l_avg = vec![0.0_f64; n];
     let mut r_avg = vec![0.0_f64; n];
     let mut valid_mask = vec![true; n];
@@ -577,7 +607,10 @@ pub fn design_pair_matching_fir(
         actor,
     );
     drop(lock);
-    let warnings = commit.warning.clone().into_iter().collect();
+    let mut warnings = design_warnings;
+    if let Some(w) = commit.warning.clone() {
+        warnings.push(w);
+    }
     Ok(StoreMutation {
         value: manifest,
         commit,
@@ -606,25 +639,30 @@ pub fn verify_pair_fir(
         .unwrap_or_else(|| "P1".to_string());
 
     let all = list_measurements(store)?;
+    let meas_num_key = |id: &str| -> u64 {
+        id.strip_prefix('M')
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
     let ml = all
         .iter()
-        .rev()
-        .find(|m| {
+        .filter(|m| {
             m.side == Side::Left
                 && m.kind == MeasurementKind::Summed
                 && m.position == position
                 && m.fir.as_deref() == Some(fir_id)
         })
+        .max_by(|a, b| meas_num_key(&a.id).cmp(&meas_num_key(&b.id)).then_with(|| a.id.cmp(&b.id)))
         .ok_or_else(|| format!("no left summed measurement tagged fir='{fir_id}' at '{position}'"))?;
     let mr = all
         .iter()
-        .rev()
-        .find(|m| {
+        .filter(|m| {
             m.side == Side::Right
                 && m.kind == MeasurementKind::Summed
                 && m.position == position
                 && m.fir.as_deref() == Some(fir_id)
         })
+        .max_by(|a, b| meas_num_key(&a.id).cmp(&meas_num_key(&b.id)).then_with(|| a.id.cmp(&b.id)))
         .ok_or_else(|| format!("no right summed measurement tagged fir='{fir_id}' at '{position}'"))?;
 
     let (_, cl) = ensure_digest_and_curves(store, &ml.id, actor)?;

@@ -416,14 +416,45 @@ fn reconcile_detected_problems_scoped(
     let mut matched_indices = std::collections::BTreeSet::new();
     let mut mutated = false;
 
-    // 1. Match or open each detected problem
+    // D2-5: skip stale-measurement reconciliation when `measurement_id` is strictly older
+    // (smaller numeric Mxxxx ID) than the latest measurement already recorded for this side.
+    let parse_meas_num = |id: &str| -> Option<u64> { id.strip_prefix('M')?.parse::<u64>().ok() };
+    if let Some(cur_num) = parse_meas_num(measurement_id) {
+        let max_seen = ledger
+            .problems
+            .iter()
+            .filter(|p| p.side == side)
+            .flat_map(|p| {
+                std::iter::once(p.opened.measurement.as_str())
+                    .chain(p.history.iter().map(|h| h.measurement.as_str()))
+            })
+            .filter_map(parse_meas_num)
+            .max();
+        if let Some(latest) = max_seen
+            && cur_num < latest
+        {
+            return Ok(ProblemsDelta::default());
+        }
+    }
+
+    // 1. Match or open each detected problem (D2-3: skip indices already matched in this pass
+    //    and choose the unmatched candidate with the highest range overlap so two features in
+    //    one digest can never collapse into a single ledger entry!)
     for det in detected {
-        let existing_idx = ledger.problems.iter().position(|p| {
-            p.side == det.side
-                && p.kind == det.kind
-                && p.crossover == det.crossover
-                && range_overlap_ratio(p.range_hz, det.range_hz) >= 0.5
-        });
+        let existing_idx = ledger
+            .problems
+            .iter()
+            .enumerate()
+            .filter(|(idx, p)| {
+                !matched_indices.contains(idx)
+                    && p.side == det.side
+                    && p.kind == det.kind
+                    && p.crossover == det.crossover
+            })
+            .map(|(idx, p)| (idx, range_overlap_ratio(p.range_hz, det.range_hz)))
+            .filter(|&(_, ov)| ov >= 0.5)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(idx, _)| idx);
 
         if let Some(idx) = existing_idx {
             matched_indices.insert(idx);
@@ -447,9 +478,27 @@ fn reconcile_detected_problems_scoped(
                 continue;
             }
 
-            // D-6: A previously Resolved problem that recurs is ALWAYS Regressed (never compared
-            // against a 0.0 resolved sentinel, which falsely marked recurring ShallowNull Improving!).
+            // D-6 / D2-11: A previously Resolved problem that recurs is ALWAYS Regressed (including
+            // PairMismatch recurrence so delta is never silently empty).
             let trend = if entry.kind == ProblemKind::PairMismatch {
+                if entry.status == ProblemStatus::Resolved {
+                    delta.regressed.push(entry.id.clone());
+                } else {
+                    let prev_val = entry
+                        .history
+                        .iter()
+                        .rev()
+                        .find(|h| h.trend != ProblemStatus::Resolved)
+                        .map(|h| h.value)
+                        .unwrap_or(entry.opened.value);
+                    let (is_better, is_worse) =
+                        compare_problem_values(entry.kind, prev_val, det.value);
+                    if is_better {
+                        delta.improved.push(entry.id.clone());
+                    } else if is_worse {
+                        delta.regressed.push(entry.id.clone());
+                    }
+                }
                 ProblemStatus::DeferredToFir
             } else if entry.status == ProblemStatus::Resolved {
                 delta.regressed.push(entry.id.clone());
