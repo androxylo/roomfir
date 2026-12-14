@@ -690,9 +690,16 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     drop(lock);
 
     // 7. Compute digest & reconcile problems immediately.
+    //    For `null_reverse` captures, also auto-run `evaluate_null_test` so an authoritative
+    //    normalized null depth (paired sum or band-edge fallback) and its ledger problems are
+    //    recorded immediately (C3-6, G3-8, D3-2).
     let dig_run = compute_and_store_digest(store, &meas_id, false, actor)?;
+    if req.kind == MeasurementKind::NullReverse {
+        let _ = crate::xover::null_test::evaluate_null_test(store, &meas_id, None, actor);
+    }
     let bands = derive_band_plan(&project);
-    let _ = reconcile_problems_for_digest(store, &dig_run.digest, &project, &bands, actor);
+    let latest_dig = crate::xover::digest::load_digest(store, &meas_id).unwrap_or(dig_run.digest.clone());
+    let _ = reconcile_problems_for_digest(store, &latest_dig, &project, &bands, actor);
 
     let commit = auto_commit_project(
         store.root(),

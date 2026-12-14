@@ -552,6 +552,7 @@ pub fn evaluate_crossover_with_opts(
 
     // Write CrossoverSummary onto the involved measurements' digests under ProjectLock (§11 X6, C-25)
     let _lock = ProjectLock::acquire(store.root())?;
+    let mut reconciled_digest = None;
     for mid in [Some(solo_a.id.as_str()), Some(solo_b.id.as_str()), sum_meta.as_ref().map(|m| m.id.as_str())]
         .into_iter()
         .flatten()
@@ -559,9 +560,21 @@ pub fn evaluate_crossover_with_opts(
         if let Ok(mut d) = load_digest(store, mid) {
             d.crossover_eval = Some(summary.clone());
             save_digest(store, &d)?;
+            if sum_meta.as_ref().map(|m| m.id.as_str()) == Some(mid) || reconciled_digest.is_none() {
+                reconciled_digest = Some(d);
+            }
         }
     }
     drop(_lock);
+
+    // D3-2: Reconcile crossover-eval problems (SlopeAsymmetry, PhaseTrackingNarrow,
+    // SummationMismatch) into problems.yaml whenever crossover evaluation runs.
+    if let Some(ref rd) = reconciled_digest {
+        let bands = crate::xover::bands::derive_band_plan(&project);
+        let _ = crate::xover::problems::reconcile_crossover_problems(
+            store, rd, &project, &bands, actor,
+        );
+    }
 
     Ok(CrossoverEvaluation {
         slope_a_label: slope_a

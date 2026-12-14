@@ -163,6 +163,10 @@ pub struct DigestFacts {
     pub phase: DigestPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub naked: Option<NakedDriverFacts>,
+    /// For `null_reverse` measurements: minimum smoothed level in the crossover band minus
+    /// `ref_level_db` (relative dB, NOT raw dBFS) (C3-6, G3-8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub null_rel_ref_db: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +194,15 @@ pub struct NullTestSummary {
     pub shape: ReverseSumShape,
     pub quadrature_expected: bool,
     pub meets_target: Option<bool>,
+    /// Sub-result: null depth meets `-min_null_depth_db` (and minimum not clipped at band edge) (C3-5, G3-3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_ok: Option<bool>,
+    /// Sub-result: `|null_offset_oct| <= tolerance_oct` (and minimum not clipped at band edge) (C3-5, G3-3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freq_ok: Option<bool>,
+    /// Reference used for `null_depth_db`: `"paired_sum"` or `"band_edges"` (C3-6, G3-8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -317,6 +330,7 @@ impl CurvesTable {
     pub fn to_csv(&self) -> String {
         let mut out = String::with_capacity(self.rows.len() * 88 + 128);
         out.push_str(&format!("# phase_ref: {}\n", self.phase_ref));
+        out.push_str("# spl_units: uncalibrated dBFS unless SPL-calibrated; use digest.null_test.null_depth_db (N-S) for null depth\n");
         out.push_str("freq_hz,spl_db,spl_db_s6,phase_deg,minphase_deg,phase_unwrapped_deg,excess_gd_ms,h2_dbc,h3_dbc,thd_pct,noise_db,valid\n");
         for r in &self.rows {
             let opt = |v: Option<f64>| -> String {

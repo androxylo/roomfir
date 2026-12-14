@@ -1314,3 +1314,173 @@ fn r3_step4_woofer_hf_phase_tweeter_no_datasheet_tau_invariance_qts_and_drift_ac
 
     let _ = std::fs::remove_dir_all(&r_drift);
 }
+
+#[test]
+fn r3_step5_null_search_band_tolerance_gate_auto_eval_and_ledger_wiring() {
+    use roomfir_core::xover::bands::derive_band_plan;
+    use roomfir_core::xover::compare::compare_measurements;
+    use roomfir_core::xover::digest::{compute_and_store_digest, load_digest};
+    use roomfir_core::xover::problems::{load_problems_ledger, reconcile_problems_for_digest};
+    use roomfir_core::xover::schema::ProblemKind;
+
+    // 1. C3-4 & C3-5/G3-3: Target = 3000 Hz ± 0.25 oct, actual LR4 crossover = 1450 Hz (deep null
+    //    below target/2 = 1500 Hz!). Must NOT clip at 1500 Hz, MUST set depth_ok=true, freq_ok=false,
+    //    meets_target=false!
+    let root = temp_dir("r3_step5_null");
+    let mut proj = project_2way("LR4", 20.0, 20.0);
+    proj.crossovers[0].target_hz = 3000.0;
+    proj.crossovers[0].tolerance_oct = 0.25;
+    proj.crossovers[0].min_null_depth_db = 20.0;
+    let store = XoProjectStore::init(&root, "r3s5", proj.clone(), None, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+
+    let spk_1450 = SyntheticSpeaker {
+        name: "lr4_1450".into(),
+        session_offset: SessionOffset::ZERO,
+        ways: vec![
+            SyntheticWay {
+                way_id: "woofer".into(),
+                driver: DriverModel::default_woofer(),
+                include_driver_response: false,
+                reference_spl_db: 85.0,
+                filter: FilterSpec::LowPass {
+                    alignment: FilterAlignment::Lr4,
+                    fc_hz: 1450.0,
+                },
+                gain_trim_db: 0.0,
+                polarity: SynthPol::Normal,
+                delay_s: 0.0,
+            },
+            SyntheticWay {
+                way_id: "tweeter".into(),
+                driver: DriverModel::default_tweeter(),
+                include_driver_response: false,
+                reference_spl_db: 85.0,
+                filter: FilterSpec::HighPass {
+                    alignment: FilterAlignment::Lr4,
+                    fc_hz: 1450.0,
+                },
+                gain_trim_db: 0.0,
+                polarity: SynthPol::Normal,
+                delay_s: 0.0,
+            },
+        ],
+    };
+    let ir_null_deep = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_1450.eval_sum(&["woofer", "tweeter"], Some("tweeter"), f)
+    });
+    let ir_sum = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_1450.eval_sum(&["woofer", "tweeter"], None, f)
+    });
+
+    // Import lone null_reverse FIRST (M0001) -> auto-digest populates null_test (band_edges) & null_rel_ref_db (C3-6/G3-8)
+    let m_null1 = import_wav_for(
+        &store,
+        &root,
+        "null_1450.wav",
+        &ir_null_deep,
+        MeasurementKind::NullReverse,
+        vec!["woofer", "tweeter"],
+        Some("X1"),
+        Some("tweeter"),
+    );
+    let dig_lone = compute_and_store_digest(&store, &m_null1, false, AuthorKind::Cli)
+        .unwrap()
+        .digest;
+    assert!(
+        dig_lone.facts.null_rel_ref_db.is_some(),
+        "C3-6: null_reverse digest must expose null_rel_ref_db"
+    );
+    let nt_lone = dig_lone
+        .null_test
+        .as_ref()
+        .expect("C3-6/G3-8: lone null_reverse digest must auto-populate null_test");
+    assert_eq!(nt_lone.reference_kind.as_deref(), Some("band_edges"));
+    let csv_txt = std::fs::read_to_string(
+        store.root().join("measurements").join(&m_null1).join("curves.csv"),
+    )
+    .unwrap();
+    assert!(
+        csv_txt.contains("# spl_units:"),
+        "G3-8: curves.csv must include explicit # spl_units header"
+    );
+
+    // Now import paired summed SECOND (M0002, higher ID!) and reconcile M0002 into problems.yaml first (D3-2 scenario)
+    let m_sum = import_wav_for(
+        &store,
+        &root,
+        "sum_1450.wav",
+        &ir_sum,
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        Some("X1"),
+        None,
+    );
+    let dig_sum = compute_and_store_digest(&store, &m_sum, false, AuthorKind::Cli)
+        .unwrap()
+        .digest;
+    let bands = derive_band_plan(&proj);
+    let _ = reconcile_problems_for_digest(&store, &dig_sum, &proj, &bands, AuthorKind::Cli).unwrap();
+
+    // Evaluate paired null_test on M0001 AFTER M0002 is already reconciled!
+    let nt = evaluate_null_test(&store, &m_null1, None, AuthorKind::Cli).unwrap();
+    assert_eq!(nt.reference_kind.as_deref(), Some("paired_sum"));
+    assert!(
+        (nt.null_freq_hz - 1450.0).abs() < 40.0,
+        "C3-4: null must be located near 1450 Hz (NOT clipped at 1500 Hz target/2 edge), got {} Hz",
+        nt.null_freq_hz
+    );
+    assert!(nt.null_depth_db <= -25.0, "expected deep null, got {}", nt.null_depth_db);
+    assert_eq!(nt.depth_ok, Some(true), "C3-5: depth_ok should be true");
+    assert_eq!(nt.freq_ok, Some(false), "C3-5: freq_ok should be false (-1.05 oct > 0.25 oct)");
+    assert_eq!(
+        nt.meets_target,
+        Some(false),
+        "C3-5/G3-3: meets_target MUST be false when null_offset_oct exceeds tolerance_oct!"
+    );
+
+    // D3-2: M0001's XoOffset problem MUST have entered problems.yaml even though M0002 had higher ID!
+    let ledger = load_problems_ledger(&store).unwrap();
+    assert!(
+        ledger.problems.iter().any(|p| p.kind == ProblemKind::XoOffset),
+        "D3-2: evaluate_null_test must reconcile XoOffset into problems.yaml (not blocked by newer M0002): {:?}",
+        ledger.problems
+    );
+
+    // 2. D3-2 & D3-5: Shallow null (-10 dB) opens ShallowNull in ledger AND compares cleanly against M0001!
+    let mut spk_shallow = spk_1450.clone();
+    spk_shallow.ways[1].delay_s = 0.20e-3; // large delay mismatch -> shallow null!
+    let ir_null_shallow = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk_shallow.eval_sum(&["woofer", "tweeter"], Some("tweeter"), f)
+    });
+    let m_null2 = import_wav_for(
+        &store,
+        &root,
+        "null_shallow.wav",
+        &ir_null_shallow,
+        MeasurementKind::NullReverse,
+        vec!["woofer", "tweeter"],
+        Some("X1"),
+        Some("tweeter"),
+    );
+    // Do NOT call evaluate_null_test manually — compare_measurements must auto-evaluate it (D3-5)!
+    let cmp = compare_measurements(&store, &m_null1, &m_null2, false, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+    assert!(
+        cmp.bands.iter().any(|b| b.metric == "null_depth_db"),
+        "D3-5: null_reverse comparison must auto-populate null_depth_db band delta: {cmp:?}"
+    );
+    let dig2 = load_digest(&store, &m_null2).unwrap();
+    assert!(dig2.null_test.is_some());
+    let _ = evaluate_null_test(&store, &m_null2, None, AuthorKind::Cli).unwrap();
+    let ledger2 = load_problems_ledger(&store).unwrap();
+    assert!(
+        ledger2.problems.iter().any(|p| p.kind == ProblemKind::ShallowNull),
+        "D3-2: shallow null must open ShallowNull problem in ledger: {:?}",
+        ledger2.problems
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

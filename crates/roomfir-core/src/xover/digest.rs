@@ -316,6 +316,38 @@ pub fn compute_and_store_digest(
     let (quality, facts, curves) =
         compute_facts_and_curves(&meta, &project, state.as_ref(), &bands, &data, capture_clipped)?;
 
+    // C3-6 / G3-8: For `null_reverse` measurements, automatically compute an authoritative
+    // normalized `null_test` at digest time (paired with latest matching summed/pair_sum if its
+    // curves exist, otherwise band-edge referenced and clearly labeled `"band_edges"`).
+    let mut effective_null_test = prev_null_test;
+    if meta.kind == MeasurementKind::NullReverse
+        && effective_null_test.is_none()
+        && let Some(xo_id) = meta.crossover.as_deref()
+        && let Some(xo) = project.crossovers.iter().find(|x| x.id == xo_id)
+    {
+        let paired = crate::xover::null_test::find_paired_sum(store, &meta).ok().flatten();
+        let paired_curves = paired
+            .as_ref()
+            .and_then(|sm| load_curves(store, &sm.id).ok());
+        let paired_meta = if paired_curves.is_some() {
+            paired.as_ref()
+        } else {
+            None
+        };
+        if let Ok(nt) = crate::xover::null_test::compute_null_metrics_with_state(
+            &curves,
+            paired_curves.as_ref(),
+            xo,
+            state.as_ref(),
+            &meta,
+            paired_meta,
+            &project,
+            quality.gate_valid_above_hz,
+        ) {
+            effective_null_test = Some(nt);
+        }
+    }
+
     let evaluation = compute_evaluation(
         &meta,
         &project,
@@ -323,7 +355,7 @@ pub fn compute_and_store_digest(
         &bands,
         &curves,
         &facts,
-        prev_null_test.as_ref(),
+        effective_null_test.as_ref(),
         &g_sha,
         &bp_sha,
         &ai_sha,
@@ -346,7 +378,7 @@ pub fn compute_and_store_digest(
         },
         quality,
         facts,
-        null_test: prev_null_test,
+        null_test: effective_null_test,
         crossover_eval: prev_crossover_eval,
         evaluation,
     };
@@ -688,6 +720,7 @@ fn compute_facts_and_curves(
                     phase_ref: "impedance".to_string(),
                 },
                 naked: None,
+                null_rel_ref_db: None,
             };
             Ok((
                 quality,
@@ -1081,6 +1114,29 @@ fn compute_acoustic_facts_and_curves(
         None
     };
 
+    let null_rel_ref_db = if meta.kind == MeasurementKind::NullReverse {
+        let xo_range = meta
+            .crossover
+            .as_deref()
+            .and_then(|cid| project.crossovers.iter().find(|x| x.id == cid))
+            .map(|x| [x.target_hz * 0.35, x.target_hz * 2.5])
+            .unwrap_or([200.0, 10_000.0]);
+        let min_in_xo = freqs
+            .iter()
+            .zip(spl_s24.iter())
+            .zip(valid_mask.iter())
+            .filter(|&((&f, &v), &ok)| ok && f >= xo_range[0] && f <= xo_range[1] && v.is_finite())
+            .map(|((_, &v), _)| v)
+            .fold(f64::INFINITY, f64::min);
+        if min_in_xo.is_finite() {
+            Some(round1(min_in_xo - ref_level_db))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let facts = DigestFacts {
         ref_level_db: round2(ref_level_db),
         bandwidth: BandwidthSummary {
@@ -1096,6 +1152,7 @@ fn compute_acoustic_facts_and_curves(
             phase_ref: phase_ref.clone(),
         },
         naked,
+        null_rel_ref_db,
     };
 
     let rows: Vec<CurveRow> = (0..n)

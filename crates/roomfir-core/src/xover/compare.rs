@@ -45,8 +45,21 @@ pub fn compare_measurements(
     let meta_b = load_measurement_meta(store, meas_b_id)?;
 
     // Ensure digests & curves exist
-    let dig_a = compute_and_store_digest(store, meas_a_id, false, actor)?.digest;
-    let dig_b = compute_and_store_digest(store, meas_b_id, false, actor)?.digest;
+    let mut dig_a = compute_and_store_digest(store, meas_a_id, false, actor)?.digest;
+    let mut dig_b = compute_and_store_digest(store, meas_b_id, false, actor)?.digest;
+    // D3-5: For `null_reverse` comparisons, auto-evaluate null_test on demand if missing.
+    if meta_a.kind == MeasurementKind::NullReverse && dig_a.null_test.is_none() {
+        let _ = crate::xover::null_test::evaluate_null_test(store, meas_a_id, None, actor);
+        if let Ok(d) = crate::xover::digest::load_digest(store, meas_a_id) {
+            dig_a = d;
+        }
+    }
+    if meta_b.kind == MeasurementKind::NullReverse && dig_b.null_test.is_none() {
+        let _ = crate::xover::null_test::evaluate_null_test(store, meas_b_id, None, actor);
+        if let Ok(d) = crate::xover::digest::load_digest(store, meas_b_id) {
+            dig_b = d;
+        }
+    }
     let curves_a = load_curves(store, meas_a_id)?;
     let curves_b = load_curves(store, meas_b_id)?;
 
@@ -230,6 +243,26 @@ pub fn compare_measurements(
                     worse_score += mag;
                 }
             }
+        } else {
+            // D3-5: Never silently report NoSignificantChange with 0 bands when null_test is absent!
+            let mut missing = Vec::new();
+            if dig_a.null_test.is_none() {
+                missing.push(format!("null_test not evaluated for {}", meta_a.id));
+            }
+            if dig_b.null_test.is_none() {
+                missing.push(format!("null_test not evaluated for {}", meta_b.id));
+            }
+            return build_not_comparable(
+                store,
+                &meta_a,
+                &meta_b,
+                &dig_a,
+                &dig_b,
+                state_diff,
+                rationale,
+                missing,
+                actor,
+            );
         }
     } else {
         // Acoustic response deltas (with normalization offset applied to B).

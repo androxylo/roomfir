@@ -457,6 +457,16 @@ fn end_to_end_four_state_iteration_verdicts_hypothesis_and_problem_lifecycle() {
         None,
         "P1",
     );
+    // First compare S0001 vs S0003 nulls (before S0005's deep null is evaluated) so shallow_null is open
+    let _ = compare_measurements(&store, &s1_null, &s3_null, false, None, AuthorKind::Mcp).unwrap();
+    let ledger_before = load_problems_ledger(&store).unwrap();
+    assert!(
+        ledger_before
+            .problems
+            .iter()
+            .any(|p| p.kind == ProblemKind::ShallowNull && p.status != ProblemStatus::Resolved)
+    );
+
     let s5_null = import_ir(
         &store,
         &root,
@@ -474,16 +484,6 @@ fn end_to_end_four_state_iteration_verdicts_hypothesis_and_problem_lifecycle() {
         "P1",
     );
     let _ = evaluate_null_test(&store, &s5_null, Some(&s5_sum), AuthorKind::Mcp).unwrap();
-
-    // First compare S0001 vs S0003 nulls so shallow_null is opened in problems.yaml
-    let _ = compare_measurements(&store, &s1_null, &s3_null, false, None, AuthorKind::Mcp).unwrap();
-    let ledger_before = load_problems_ledger(&store).unwrap();
-    assert!(
-        ledger_before
-            .problems
-            .iter()
-            .any(|p| p.kind == ProblemKind::ShallowNull && p.status != ProblemStatus::Resolved)
-    );
 
     // Iteration verdict S0003 -> S0005 across summed + null_reverse -> Improved, shallow_null resolved!
     let iter_rep =

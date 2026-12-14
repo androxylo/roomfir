@@ -125,6 +125,17 @@ pub fn evaluate_null_test(
     save_digest(store, &updated)?;
     drop(_lock);
 
+    // D3-2: Always reconcile null-derived problems (ShallowNull, XoOffset) into problems.yaml
+    // when null evaluation runs (scoped so a newer summed capture cannot block it).
+    let bands = derive_band_plan(&project);
+    let _ = crate::xover::problems::reconcile_null_problems(
+        store,
+        &updated,
+        &project,
+        &bands,
+        actor,
+    );
+
     Ok(summary)
 }
 
@@ -207,14 +218,33 @@ pub fn compute_null_metrics_with_state(
         _ => (None, None),
     };
 
-    // Derive crossover band range from the project band plan when present (C-18)
+    // Derive crossover band range from the project band plan when present (C-18), and widen the
+    // search window to `[min(xo_lo, 0.35*target), max(xo_hi, 2.5*target)]` (clamped away from
+    // neighboring crossovers in 3-ways) so a shifted acoustic crossover is not silently clipped
+    // to the target band edge (C3-4).
     let bands = derive_band_plan(project);
     let target_band_name = format!("xo:{}", xo.id);
-    let [xo_lo, xo_hi] = bands
+    let [plan_lo, plan_hi] = bands
         .iter()
         .find(|b| b.name == target_band_name)
         .map(|b| b.range_hz)
         .unwrap_or([xo.target_hz * 0.5, xo.target_hz * 2.0]);
+    let mut xo_lo = plan_lo.min(xo.target_hz * 0.35);
+    let mut xo_hi = plan_hi.max(xo.target_hz * 2.5);
+    for other in &project.crossovers {
+        if other.id == xo.id {
+            continue;
+        }
+        if other.target_hz < xo.target_hz {
+            xo_lo = xo_lo.max(other.target_hz * 1.4);
+        } else if other.target_hz > xo.target_hz {
+            xo_hi = xo_hi.min(other.target_hz / 1.4);
+        }
+    }
+    if xo_lo >= xo_hi {
+        xo_lo = plan_lo;
+        xo_hi = plan_hi;
+    }
 
     // AND valid masks of null_curves and sum_curves when paired (C-18)
     let idxs: Vec<usize> = freqs
@@ -350,16 +380,22 @@ pub fn compute_null_metrics_with_state(
         2.0 * ratio.atan().to_degrees()
     };
 
+    // C3-4: Detect when the located minimum sits at either edge of the search band (within 2 bins).
+    let at_band_edge = !quadrature_expected && (min_pos <= 2 || min_pos + 3 >= idxs.len());
+
     // Shape classification (check inverted polarity & double minimum first)
     let shape = if inverted_design {
         ReverseSumShape::Inverted
+    } else if at_band_edge {
+        ReverseSumShape::None
     } else {
         classify_null_shape(&idxs, &diff_db, null_depth_db, null_width_oct)
     };
 
-    // Alignment-dependent pass/fail
-    let meets_target = if is_custom {
-        None
+    // Alignment-dependent pass/fail (C3-5 / G3-3: enforce BOTH depth AND |null_offset_oct| <= tolerance_oct;
+    // never set meets_target = true when the minimum is clipped at the band edge, C3-4).
+    let (depth_ok, freq_ok, meets_target) = if is_custom {
+        (None, None, None)
     } else if quadrature_expected {
         // For odd-order Butterworth (BW1/BW3): Δφ ≈ 90° so N ≈ S (±1.5 dB) near target_hz
         let target_idx = idxs
@@ -371,15 +407,30 @@ pub fn compute_null_metrics_with_state(
                     .total_cmp(&(freqs[b] - xo.target_hz).abs())
             })
             .unwrap();
-        Some(diff_db[target_idx].abs() <= 1.5)
+        let ok = diff_db[target_idx].abs() <= 1.5;
+        (Some(ok), Some(true), Some(ok))
     } else {
-        Some(null_depth_db <= -xo.min_null_depth_db)
+        let d_ok = !at_band_edge && null_depth_db <= -xo.min_null_depth_db;
+        let f_ok = !at_band_edge && null_offset_oct.abs() <= xo.tolerance_oct;
+        (Some(d_ok), Some(f_ok), Some(d_ok && f_ok))
     };
 
     // Practical requirements checks (§6.4)
     let mut warnings = Vec::new();
     if let Some(inv_w) = inverted_polarity_warning {
         warnings.push(inv_w);
+    }
+    if at_band_edge {
+        warnings.push(format!(
+            "null minimum lies at the search band edge ({:.0} Hz in [{:.0}..{:.0}] Hz); true null may lie outside search range (C3-4)",
+            null_freq_hz, xo_lo, xo_hi
+        ));
+    }
+    if !quadrature_expected && null_offset_oct.abs() > xo.tolerance_oct {
+        warnings.push(format!(
+            "off_target: null frequency {:.0} Hz is {:+.2} oct from target {:.0} Hz (> ±{:.2} oct tolerance, C3-5)",
+            null_freq_hz, null_offset_oct, xo.target_hz, xo.tolerance_oct
+        ));
     }
     if let Some(pos) = project.measurement.positions.get(&null_meta.position) {
         if let Some(dist_m) = pos.distance_m {
@@ -425,6 +476,12 @@ pub fn compute_null_metrics_with_state(
         );
     }
 
+    let reference_kind = Some(if sum_meta.is_some() {
+        "paired_sum".to_string()
+    } else {
+        "band_edges".to_string()
+    });
+
     Ok(NullTestSummary {
         crossover: xo.id.clone(),
         paired_sum: sum_meta.map(|m| m.id.clone()),
@@ -440,6 +497,9 @@ pub fn compute_null_metrics_with_state(
         shape,
         quadrature_expected,
         meets_target,
+        depth_ok,
+        freq_ok,
+        reference_kind,
         warnings,
     })
 }

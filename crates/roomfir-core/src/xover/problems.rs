@@ -87,7 +87,11 @@ pub fn detect_problems_from_digest(
         let tol_oct = xo.map(|x| x.tolerance_oct).unwrap_or(0.2);
         let xo_range = [(target_hz * 0.5).round(), (target_hz * 2.0).round()];
 
-        if !nt.quadrature_expected && nt.meets_target == Some(false) {
+        let depth_failed = nt
+            .depth_ok
+            .map(|ok| !ok)
+            .unwrap_or_else(|| nt.null_depth_db > -min_depth);
+        if !nt.quadrature_expected && depth_failed {
             let sev = if nt.null_depth_db > -12.0 {
                 ProblemSeverity::High
             } else if nt.null_depth_db > -16.0 {
@@ -377,6 +381,68 @@ pub fn reconcile_problems_for_digest(
     )
 }
 
+/// Reconcile ONLY null-test problems (`ShallowNull`, `XoOffset`) from a `null_reverse` digest
+/// after `evaluate_null_test` updates `digest.null_test` (D3-2).
+pub fn reconcile_null_problems(
+    store: &XoProjectStore,
+    digest: &XoDigest,
+    project: &XoProject,
+    bands: &[BandSpec],
+    actor: AuthorKind,
+) -> Result<ProblemsDelta, String> {
+    let Some(ref nt) = digest.null_test else {
+        return Ok(ProblemsDelta::default());
+    };
+    let scope_kinds = vec![ProblemKind::ShallowNull, ProblemKind::XoOffset];
+    let detected: Vec<DetectedProblem> = detect_problems_from_digest(digest, project, bands)
+        .into_iter()
+        .filter(|d| scope_kinds.contains(&d.kind))
+        .collect();
+    reconcile_detected_problems_scoped(
+        store,
+        ProblemSide::from(digest.side),
+        digest.state.as_deref(),
+        &digest.measurement,
+        &detected,
+        &scope_kinds,
+        Some(nt.crossover.as_str()),
+        actor,
+    )
+}
+
+/// Reconcile ONLY crossover-evaluation problems (`SlopeAsymmetry`, `PhaseTrackingNarrow`,
+/// `SummationMismatch`) after `evaluate_crossover` updates `digest.crossover_eval` (D3-2).
+pub fn reconcile_crossover_problems(
+    store: &XoProjectStore,
+    digest: &XoDigest,
+    project: &XoProject,
+    bands: &[BandSpec],
+    actor: AuthorKind,
+) -> Result<ProblemsDelta, String> {
+    let Some(ref ce) = digest.crossover_eval else {
+        return Ok(ProblemsDelta::default());
+    };
+    let scope_kinds = vec![
+        ProblemKind::SlopeAsymmetry,
+        ProblemKind::PhaseTrackingNarrow,
+        ProblemKind::SummationMismatch,
+    ];
+    let detected: Vec<DetectedProblem> = detect_problems_from_digest(digest, project, bands)
+        .into_iter()
+        .filter(|d| scope_kinds.contains(&d.kind))
+        .collect();
+    reconcile_detected_problems_scoped(
+        store,
+        ProblemSide::from(digest.side),
+        digest.state.as_deref(),
+        &digest.measurement,
+        &detected,
+        &scope_kinds,
+        Some(ce.crossover.as_str()),
+        actor,
+    )
+}
+
 /// Reconcile an explicit list of detected problems (used by both digest updates and pair/drift checks).
 pub fn reconcile_detected_problems(
     store: &XoProjectStore,
@@ -416,14 +482,23 @@ fn reconcile_detected_problems_scoped(
     let mut matched_indices = std::collections::BTreeSet::new();
     let mut mutated = false;
 
-    // D2-5: skip stale-measurement reconciliation when `measurement_id` is strictly older
-    // (smaller numeric Mxxxx ID) than the latest measurement already recorded for this side.
+    // D2-5 / D3-2: Skip stale-measurement reconciliation when `measurement_id` is strictly older
+    // than the latest measurement already recorded for this side **within the same observable
+    // kind scope (and crossover when scoped)**. Scoping by kind prevents a newer `summed` capture
+    // (e.g. M0025) from permanently blocking `M0024`'s `ShallowNull`/`XoOffset` problems!
     let parse_meas_num = |id: &str| -> Option<u64> { id.strip_prefix('M')?.parse::<u64>().ok() };
     if let Some(cur_num) = parse_meas_num(measurement_id) {
         let max_seen = ledger
             .problems
             .iter()
-            .filter(|p| p.side == side)
+            .filter(|p| {
+                p.side == side
+                    && observable_kinds.contains(&p.kind)
+                    && match (observed_crossover, p.crossover.as_deref()) {
+                        (Some(obs), Some(px)) => obs == px,
+                        _ => true,
+                    }
+            })
             .flat_map(|p| {
                 std::iter::once(p.opened.measurement.as_str())
                     .chain(p.history.iter().map(|h| h.measurement.as_str()))
