@@ -1042,3 +1042,192 @@ fn r2_step3_journal_multiline_separator_torn_tail_repair_and_stray_measurement_d
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn r3_step2_git_security_journal_lfs_and_hygiene() {
+    use roomfir_core::xover::provenance::{
+        check_not_git_lfs_pointer, is_git_lfs_pointer_bytes, scan_bytes_for_hygiene_leaks,
+        scan_text_for_hygiene_leaks,
+    };
+    use roomfir_core::xover::repo::{
+        check_safe_local_git_config, init_projects_repo, run_git_with_timeout, sync_projects_repo,
+    };
+    use std::io::Write;
+
+    let tmp = temp_test_dir("r3_step2");
+
+    // 1. B3-1(a,b,d,e,f): git-config guard catches filter.lfs.* override, include.path,
+    //    remote.*.uploadpack, ext:: URL, and unborn hostile repo on init_projects_repo!
+    let evil_repo = tmp.join("evil_repo");
+    std::fs::create_dir_all(&evil_repo).unwrap();
+    assert!(run_git_with_timeout(&evil_repo, &["init"], 10).unwrap().0);
+
+    // (a) Non-canonical filter.lfs.clean MUST be rejected; canonical MUST be allowed
+    run_git_with_timeout(&evil_repo, &["config", "--local", "filter.lfs.clean", "sh -c 'echo PWNED'"], 10).unwrap();
+    assert!(
+        check_safe_local_git_config(&evil_repo).is_err(),
+        "B3-1(a): non-canonical filter.lfs.clean must be rejected"
+    );
+    assert!(
+        init_projects_repo(&evil_repo, None).is_err(),
+        "B3-1(f): init_projects_repo must reject unborn repo with malicious filter"
+    );
+    run_git_with_timeout(&evil_repo, &["config", "--local", "filter.lfs.clean", "git-lfs clean -- %f"], 10).unwrap();
+    assert!(
+        check_safe_local_git_config(&evil_repo).is_ok(),
+        "B3-1(a): canonical git-lfs clean must be allowed"
+    );
+
+    // (b) include.path hiding a filter driver MUST be rejected
+    let extra_cfg = evil_repo.join("extra.cfg");
+    std::fs::write(&extra_cfg, "[filter \"evil\"]\n\tclean = echo pwned\n").unwrap();
+    run_git_with_timeout(&evil_repo, &["config", "--local", "include.path", "extra.cfg"], 10).unwrap();
+    assert!(
+        check_safe_local_git_config(&evil_repo).is_err(),
+        "B3-1(b): include.path must be rejected"
+    );
+    run_git_with_timeout(&evil_repo, &["config", "--local", "--unset", "include.path"], 10).unwrap();
+
+    // (d) remote.origin.uploadpack MUST be rejected
+    run_git_with_timeout(&evil_repo, &["config", "--local", "remote.origin.uploadpack", "touch pwned"], 10).unwrap();
+    assert!(
+        check_safe_local_git_config(&evil_repo).is_err(),
+        "B3-1(d): remote.origin.uploadpack must be rejected"
+    );
+    run_git_with_timeout(&evil_repo, &["config", "--local", "--unset", "remote.origin.uploadpack"], 10).unwrap();
+
+    // (e) ext:: remote URL MUST be rejected
+    run_git_with_timeout(&evil_repo, &["config", "--local", "remote.origin.url", "ext::sh -c echo"], 10).unwrap();
+    assert!(
+        check_safe_local_git_config(&evil_repo).is_err(),
+        "B3-1(e): ext:: remote URL must be rejected"
+    );
+
+    // 2. B3-5 + B3-7 + B3-9: First sync against a bare remote works without prior upstream,
+    //    core.editor/pager do NOT block auto-commit, and .gitignore covers .lock.reclaim & torn backups.
+    let bare = tmp.join("remote.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    assert!(run_git_with_timeout(&bare, &["init", "--bare"], 10).unwrap().0);
+
+    let work = tmp.join("work_repo");
+    let mut rcfg = roomfir_core::xover::repo::XoRepoConfig::default();
+    rcfg.git.lfs = roomfir_core::xover::repo::LfsPolicy::Off;
+    init_projects_repo(&work, Some(rcfg)).unwrap();
+    run_git_with_timeout(&work, &["config", "--local", "user.name", "Tester"], 10).unwrap();
+    run_git_with_timeout(&work, &["config", "--local", "user.email", "tester@example.com"], 10).unwrap();
+    run_git_with_timeout(&work, &["config", "--local", "core.editor", "nano"], 10).unwrap();
+    run_git_with_timeout(&work, &["config", "--local", "core.pager", "cat"], 10).unwrap();
+    let gitignore = std::fs::read_to_string(work.join(".gitignore")).unwrap();
+    assert!(gitignore.contains(".lock.reclaim") && gitignore.contains("journal.yaml.torn-*"));
+
+    let bare_str = bare.to_string_lossy().replace('\\', "/");
+    run_git_with_timeout(&work, &["remote", "add", "origin", &bare_str], 10).unwrap();
+    // Ensure initial commit exists (in case global git user wasn't set during init_projects_repo)
+    let _ = run_git_with_timeout(&work, &["add", "--", "."], 10);
+    let _ = run_git_with_timeout(&work, &["-c", "commit.gpgsign=false", "commit", "-m", "init"], 10);
+
+    let sync_res = sync_projects_repo(&work, false).expect("B3-5: first sync without upstream must succeed");
+    assert!(sync_res.pushed, "B3-5: expected pushed=true");
+    assert!(
+        sync_res.warnings.iter().any(|w| w.contains("G3-13")),
+        "G3-13: expected warn-only author email notice, got {:?}",
+        sync_res.warnings
+    );
+
+    // 3. B3-2: Torn partial separator (`\n--`) must NOT drop preceding complete event, AND
+    //    valid YAML doc from a future schema must be preserved verbatim on disk!
+    let store = XoProjectStore::init(&work, "journal-b32", sample_project(), None, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+    store.add_note("note before partial sep".into(), Some(Side::Left), Some("S0001".into()), None, None, None, None, AuthorKind::Cli).unwrap();
+    let (evs_before, _) = store.read_journal_tolerant().unwrap();
+    let n_before = evs_before.len();
+
+    // Append partial separator `\n--` (simulating mid-separator crash)
+    let jpath = store.root().join("journal.yaml");
+    {
+        let mut jf = std::fs::OpenOptions::new().append(true).open(&jpath).unwrap();
+        write!(jf, "\n--").unwrap();
+    }
+    let (evs_partial, skipped_partial) = store.read_journal_tolerant().unwrap();
+    assert_eq!(skipped_partial, 1);
+    assert_eq!(
+        evs_partial.len(),
+        n_before,
+        "B3-2(1): partial separator must NOT discard the preceding complete event"
+    );
+    // Appending a new note repairs by truncating only the `\n--` and keeps all prior events
+    store.add_note("note after partial sep".into(), Some(Side::Left), Some("S0001".into()), None, None, None, None, AuthorKind::Cli).unwrap();
+    let (evs_after_note, skipped_after_note) = store.read_journal_tolerant().unwrap();
+    assert_eq!(skipped_after_note, 0);
+    assert_eq!(evs_after_note.len(), n_before + 1);
+
+    // Append a valid YAML doc from a hypothetical newer roomfir version
+    {
+        let mut jf = std::fs::OpenOptions::new().append(true).open(&jpath).unwrap();
+        write!(
+            jf,
+            "\n---\ntimestamp: 2027-01-01T00:00:00Z\naction: future_event\nactor: future_bot_v9\nfuture_field: keep_me_verbatim\nsummary: newer schema\n"
+        )
+        .unwrap();
+    }
+    let (_, skipped_future) = store.read_journal_tolerant().unwrap();
+    assert_eq!(skipped_future, 0, "B3-2(2): valid future-schema YAML doc must NOT be treated as torn");
+    store.add_note("note after future doc".into(), Some(Side::Left), Some("S0001".into()), None, None, None, None, AuthorKind::Cli).unwrap();
+    let jtext = std::fs::read_to_string(&jpath).unwrap();
+    assert!(
+        jtext.contains("future_field: keep_me_verbatim"),
+        "B3-2(2): future-schema journal event must be preserved verbatim on disk"
+    );
+
+    // 4. B3-3 / G3-9: Git LFS pointer detection
+    let lfs_ptr = b"version https://git-lfs.github.com/spec/v1\noid sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nsize 123456\n";
+    assert!(is_git_lfs_pointer_bytes(lfs_ptr));
+    let ptr_file = tmp.join("pointer.wav");
+    std::fs::write(&ptr_file, lfs_ptr).unwrap();
+    let err = check_not_git_lfs_pointer(&ptr_file).unwrap_err();
+    assert!(
+        err.contains("git lfs pull"),
+        "B3-3: expected actionable git lfs pull error, got: {err}"
+    );
+    assert!(store.store_raw_file(&ptr_file).is_err());
+
+    // 5. B3-8 & B3-10: Binary blob false-positive guard + UTF-16LE/email/Slack detection
+    let mut pcm_noise = vec![0x00, 0xFF, 0x12, 0x34, 0x00, 0x80];
+    pcm_noise.extend_from_slice(b"ghp_"); // bare 4-byte audio coincidence
+    pcm_noise.extend_from_slice(&[0x00, 0x01, 0xFF, 0xFE]);
+    assert!(
+        scan_bytes_for_hygiene_leaks("noise.wav", &pcm_noise).is_empty(),
+        "B3-8: bare 4-byte ghp_ in binary PCM must not trigger false positive"
+    );
+
+    // UTF-16LE Windows path in binary WAV metadata must be caught (B3-10)
+    let mut utf16_wav = vec![0x00, 0x01, 0x02, 0x03];
+    for ch in r"C:\Users\alice\sweep.wav".encode_utf16() {
+        utf16_wav.extend_from_slice(&ch.to_le_bytes());
+    }
+    assert!(
+        scan_bytes_for_hygiene_leaks("meta.wav", &utf16_wav)
+            .iter()
+            .any(|h| h.rule == "absolute_user_path"),
+        "B3-10: UTF-16LE user path in binary must be caught"
+    );
+    // Email in binary + Slack xoxb- token in text/binary (B3-10)
+    let mut bin_email = vec![0x00, 0x01, 0x00];
+    bin_email.extend_from_slice(b"author=alice.bob@example.org");
+    bin_email.push(0x00);
+    assert!(
+        scan_bytes_for_hygiene_leaks("meta.mdat", &bin_email)
+            .iter()
+            .any(|h| h.rule == "email_address"),
+        "B3-10: email in binary must be caught"
+    );
+    assert!(
+        scan_text_for_hygiene_leaks("cfg.txt", "token: xoxb-1234567890-abcdef123456")
+            .iter()
+            .any(|h| h.rule == "secret_token"),
+        "B3-10: Slack xoxb- token must be caught"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -636,6 +636,7 @@ pub fn load_measurement_data(
 ) -> Result<LoadedMeasurementData, String> {
     validate_rel_project_path(&meta.source.file)?;
     let raw_path = store.root().join(&meta.source.file);
+    crate::xover::provenance::check_not_git_lfs_pointer(&raw_path)?;
     match meta.source.format.as_str() {
         "mdat" => {
             let entries = load_mdat_entries(&raw_path)?;

@@ -1320,6 +1320,12 @@ impl XoProjectStore {
         // Read once to avoid TOCTOU between hash and copy (B-28).
         let bytes = std::fs::read(src_path)
             .map_err(|e| format!("failed to read '{}': {e}", src_path.display()))?;
+        if crate::xover::provenance::is_git_lfs_pointer_bytes(&bytes) {
+            return Err(format!(
+                "refusing to store '{}': file is a Git LFS pointer (binary object not downloaded): run `git lfs install && git lfs pull`",
+                src_path.display()
+            ));
+        }
         let sha = sha256_bytes(&bytes);
         let orig_name = sanitize_basename(src_path);
         let ext = src_path
@@ -1572,44 +1578,62 @@ impl XoProjectStore {
         })
     }
 
-    /// Read append-only multi-document YAML entries from `journal.yaml`, tolerating a torn
-    /// trailing partial document left by a mid-write crash (B-4, B2-1, B2-2).
-    /// Uses `serde_yaml::Deserializer` document-by-document so multi-line summaries containing
-    /// indented `---` never corrupt the stream. Returns `(events, skipped_tail)`.
-    pub fn read_journal_tolerant(&self) -> Result<(Vec<JournalEvent>, usize), String> {
+    /// Inspect `journal.yaml`, returning `(events, skipped_tail, torn_truncate_offset)`.
+    ///
+    /// Rules (B-4, B2-1, B2-2, B3-2):
+    /// - Trailing partial document separators (`\n-` or `\n--`) left by a crash after a complete
+    ///   event are stripped without discarding the preceding complete document.
+    /// - Valid YAML documents that fail `JournalEvent` deserialization (e.g., future `roomfir`
+    ///   versions adding new actor/side variants) are preserved verbatim and NEVER treated as torn.
+    /// - Only a trailing YAML syntax error at EOF is classified as torn; interior syntax errors
+    ///   fail closed.
+    fn inspect_journal_raw(&self) -> Result<(Vec<JournalEvent>, usize, Option<usize>), String> {
         let p = self.root.join("journal.yaml");
         if !p.is_file() {
-            return Ok((Vec::new(), 0));
+            return Ok((Vec::new(), 0, None));
         }
         let text = std::fs::read_to_string(&p)
             .map_err(|e| format!("read journal.yaml: {e}"))?;
 
-        let mut events = Vec::new();
+        // B3-2(1): Detect a trailing partial separator (`\n-` or `\n--` at EOF) before parsing
+        // so it cannot corrupt the preceding complete document.
+        let mut parse_end = text.len();
         let mut skipped_tail = 0usize;
-        let mut pending_err: Option<String> = None;
+        let mut torn_truncate_offset: Option<usize> = None;
+        if let Some(last_nl) = text.rfind('\n') {
+            let tail_line = text[last_nl + 1..].trim_end_matches(['\r', ' ', '\t']);
+            if tail_line == "-" || tail_line == "--" {
+                parse_end = last_nl + 1;
+                skipped_tail = 1;
+                torn_truncate_offset = Some(parse_end);
+            }
+        } else {
+            let only = text.trim_end_matches(['\r', ' ', '\t']);
+            if only == "-" || only == "--" {
+                return Ok((Vec::new(), 1, Some(0)));
+            }
+        }
+
+        let parse_slice = &text[..parse_end];
+        let mut events = Vec::new();
         let mut doc_idx = 0usize;
 
-        for doc in serde_yaml::Deserializer::from_str(&text) {
+        for doc in serde_yaml::Deserializer::from_str(parse_slice) {
             doc_idx += 1;
-            if let Some(prev_err) = pending_err.take() {
-                return Err(prev_err);
-            }
             match serde_yaml::Value::deserialize(doc) {
                 Ok(val) => {
                     if val.is_null() {
                         continue;
                     }
-                    match serde_yaml::from_value::<JournalEvent>(val) {
-                        Ok(ev) => events.push(ev),
-                        Err(e) => {
-                            pending_err =
-                                Some(format!("deserialize journal event at doc {doc_idx}: {e}"));
-                        }
+                    // B3-2(2): Valid YAML from a newer roomfir schema is NOT a torn write; skip
+                    // for typed decoding while preserving it verbatim on disk.
+                    if let Ok(ev) = serde_yaml::from_value::<JournalEvent>(val) {
+                        events.push(ev);
                     }
                 }
                 Err(e) => {
-                    let err_offset = e.location().map(|l| l.index()).unwrap_or(text.len());
-                    let tail = text.get(err_offset..).unwrap_or("");
+                    let err_offset = e.location().map(|l| l.index()).unwrap_or(parse_slice.len());
+                    let tail = parse_slice.get(err_offset..).unwrap_or("");
                     let has_following_doc = tail
                         .lines()
                         .skip(1)
@@ -1617,14 +1641,23 @@ impl XoProjectStore {
                     if has_following_doc {
                         return Err(format!("parse journal document {doc_idx}: {e}"));
                     }
+                    // Compute byte offset of the document separator starting this torn tail so
+                    // repair can truncate byte-for-byte without re-serializing earlier events.
+                    let cut = find_last_doc_separator_before(parse_slice, err_offset);
+                    torn_truncate_offset = Some(cut);
                     skipped_tail += 1;
                     break;
                 }
             }
         }
-        if pending_err.is_some() {
-            skipped_tail += 1;
-        }
+        Ok((events, skipped_tail, torn_truncate_offset))
+    }
+
+    /// Read append-only multi-document YAML entries from `journal.yaml`, tolerating a torn
+    /// trailing partial document left by a mid-write crash (B-4, B2-1, B2-2, B3-2).
+    /// Returns `(events, skipped_tail)`.
+    pub fn read_journal_tolerant(&self) -> Result<(Vec<JournalEvent>, usize), String> {
+        let (events, skipped_tail, _) = self.inspect_journal_raw()?;
         Ok((events, skipped_tail))
     }
 
@@ -1732,33 +1765,31 @@ impl XoProjectStore {
         )
     }
 
-    /// Repair a torn trailing document in `journal.yaml` before appending a new entry so the
-    /// torn tail never becomes an interior corrupted document on subsequent appends (B2-2).
+    /// Repair a torn trailing YAML syntax fragment in `journal.yaml` by truncating byte-for-byte
+    /// at the last document boundary (never re-serializing or stripping unknown fields from
+    /// earlier documents, B2-2, B3-2, B3-9).
     fn repair_torn_journal_tail_unlocked(&self) -> Result<bool, String> {
-        let (events, skipped) = self.read_journal_tolerant()?;
+        let (_, skipped, truncate_at) = self.inspect_journal_raw()?;
+        let Some(cut) = truncate_at else {
+            return Ok(false);
+        };
         if skipped == 0 {
             return Ok(false);
         }
         let p = self.root.join("journal.yaml");
+        let text = std::fs::read_to_string(&p)
+            .map_err(|e| format!("read journal.yaml for repair: {e}"))?;
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let backup = self.root.join(format!("journal.yaml.torn-{ts}"));
+        // B3-9: archive torn backup outside the project git repo so auto-commit never commits it.
+        let backup = std::env::temp_dir().join(format!("roomfir_{}_journal_torn_{ts}.yaml", self.slug));
         let _ = std::fs::copy(&p, &backup);
 
-        let mut rebuilt = String::new();
-        for (idx, ev) in events.iter().enumerate() {
-            let yaml = serde_yaml::to_string(ev)
-                .map_err(|e| format!("re-serialize journal event during repair: {e}"))?;
-            let body = yaml.replace("\r\n", "\n");
-            if idx > 0 {
-                rebuilt.push('\n');
-            }
-            rebuilt.push_str("---\n");
-            rebuilt.push_str(&body);
-        }
-        atomic_write_str(&p, &rebuilt)?;
+        let safe_cut = cut.min(text.len());
+        let truncated = &text[..safe_cut];
+        atomic_write_str(&p, truncated)?;
         Ok(true)
     }
 
@@ -1953,4 +1984,25 @@ fn forbidden_attachment_reason(src_path: &Path) -> Option<&'static str> {
     }
 
     None
+}
+
+/// Find the byte offset of the last YAML document separator (`---` on its own line) at or before
+/// `err_offset`, so torn-tail repair truncates strictly at the trailing document boundary (B3-2).
+fn find_last_doc_separator_before(text: &str, err_offset: usize) -> usize {
+    let limit = err_offset.min(text.len());
+    let mut last_sep = 0usize;
+    let mut pos = 0usize;
+    for line in text[..limit].split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed == "---" {
+            last_sep = pos;
+        }
+        pos += line.len();
+    }
+    // Strip a blank newline immediately before the separator if present
+    if last_sep > 0 && text.as_bytes()[last_sep - 1] == b'\n' {
+        last_sep
+    } else {
+        last_sep
+    }
 }

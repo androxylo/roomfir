@@ -413,8 +413,40 @@ fn is_likely_text(sample: &[u8]) -> bool {
     false
 }
 
+/// Detect whether a byte slice is a Git LFS pointer file (<= 1 KiB starting with the canonical
+/// Git LFS v1 spec header, B3-3 / G3-9).
+pub fn is_git_lfs_pointer_bytes(bytes: &[u8]) -> bool {
+    const LFS_HEADER: &[u8] = b"version https://git-lfs.github.com/spec/v1";
+    bytes.len() <= 1024 && bytes.starts_with(LFS_HEADER)
+}
+
+/// Check if a file on disk is an undownloaded Git LFS pointer and return a clear actionable error
+/// instead of letting audio/MDAT parsers emit cryptic magic-number errors (B3-3 / G3-9).
+pub fn check_not_git_lfs_pointer(path: &std::path::Path) -> Result<(), String> {
+    use std::io::Read;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(());
+    };
+    if meta.len() > 1024 || meta.len() == 0 {
+        return Ok(());
+    }
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return Ok(());
+    };
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    if f.read_to_end(&mut buf).is_ok() && is_git_lfs_pointer_bytes(&buf) {
+        return Err(format!(
+            "raw file '{}' is a Git LFS pointer (binary object not downloaded): run `git lfs install && git lfs pull`",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 fn scan_binary_slice_for_secrets(location: &str, slice: &[u8], hits: &mut Vec<HygieneFinding>) {
-    const BIN_MARKERS: &[&[u8]] = &[
+    // Only long unambiguous PEM headers are matched as raw substrings (B3-8: no short 4-byte
+    // prefixes like bare `ghp_` that collide randomly in float PCM audio!).
+    const PEM_MARKERS: &[&[u8]] = &[
         b"-----BEGIN PRIVATE KEY-----",
         b"-----BEGIN RSA PRIVATE KEY-----",
         b"-----BEGIN OPENSSH PRIVATE KEY-----",
@@ -422,13 +454,8 @@ fn scan_binary_slice_for_secrets(location: &str, slice: &[u8], hits: &mut Vec<Hy
         b"-----BEGIN DSA PRIVATE KEY-----",
         b"-----BEGIN ENCRYPTED PRIVATE KEY-----",
         b"-----BEGIN PGP PRIVATE KEY BLOCK-----",
-        b"ghp_",
-        b"github_pat_",
-        b"sk-or-v1-",
-        b"sk-proj-",
-        b"sk-ant-",
     ];
-    for &marker in BIN_MARKERS {
+    for &marker in PEM_MARKERS {
         if slice.windows(marker.len()).any(|w| w == marker) {
             hits.push(HygieneFinding {
                 rule: "secret_token".to_string(),
@@ -438,19 +465,18 @@ fn scan_binary_slice_for_secrets(location: &str, slice: &[u8], hits: &mut Vec<Hy
             return;
         }
     }
-    // Check AWS AKIA[A-Z0-9]{16} in binary bytes
-    if slice.windows(20).any(|w| {
-        &w[..4] == b"AKIA" && w[4..20].iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-    }) {
+    // Full-grammar token matching in binary blobs (B3-8, B3-10): eliminates 4-byte PCM false
+    // positives while catching real GitHub/Anthropic/OpenAI/Slack/Google/GitLab/AWS keys.
+    if contains_binary_secret_grammar(slice) {
         hits.push(HygieneFinding {
             rule: "secret_token".to_string(),
             location: location.to_string(),
-            excerpt: "<redacted AWS key in binary blob>".to_string(),
+            excerpt: "<redacted secret token in binary blob>".to_string(),
         });
         return;
     }
-    // B2-7: Also scan printable ASCII runs (>= 10 bytes) in binary blobs (e.g. REW .mdat
-    // Java modified-UTF-8 metadata) for absolute user paths like `C:\Users\<name>\...`.
+
+    // B2-7 / B3-10: Scan printable ASCII runs (>= 8 bytes) for user paths, emails, and tokens.
     let mut i = 0usize;
     while i < slice.len() {
         if (0x20..=0x7E).contains(&slice[i]) {
@@ -458,7 +484,7 @@ fn scan_binary_slice_for_secrets(location: &str, slice: &[u8], hits: &mut Vec<Hy
             while i < slice.len() && (0x20..=0x7E).contains(&slice[i]) {
                 i += 1;
             }
-            if i - start >= 10
+            if i - start >= 8
                 && let Ok(run) = std::str::from_utf8(&slice[start..i])
             {
                 let lower = run.to_ascii_lowercase();
@@ -470,11 +496,105 @@ fn scan_binary_slice_for_secrets(location: &str, slice: &[u8], hits: &mut Vec<Hy
                     });
                     return;
                 }
+                if looks_like_email(run) {
+                    hits.push(HygieneFinding {
+                        rule: "email_address".to_string(),
+                        location: location.to_string(),
+                        excerpt: "<redacted email address in binary blob>".to_string(),
+                    });
+                    return;
+                }
             }
         } else {
             i += 1;
         }
     }
+
+    // B3-10: Extract UTF-16LE printable ASCII runs (e.g. Windows WAV LIST/iXML metadata) at both
+    // even and odd byte alignments and check user paths, secret tokens, and emails.
+    for align in 0..2 {
+        let mut j = align;
+        let mut run = String::new();
+        while j + 1 < slice.len() {
+            let lo = slice[j];
+            let hi = slice[j + 1];
+            if hi == 0 && (0x20..=0x7E).contains(&lo) {
+                run.push(lo as char);
+            } else {
+                if run.len() >= 8 && check_extracted_run(location, &run, hits) {
+                    return;
+                }
+                run.clear();
+            }
+            j += 2;
+        }
+        if run.len() >= 8 && check_extracted_run(location, &run, hits) {
+            return;
+        }
+    }
+}
+
+fn check_extracted_run(location: &str, run: &str, hits: &mut Vec<HygieneFinding>) -> bool {
+    let lower = run.to_ascii_lowercase();
+    if contains_absolute_user_path(&lower) {
+        hits.push(HygieneFinding {
+            rule: "absolute_user_path".to_string(),
+            location: location.to_string(),
+            excerpt: "<redacted user path in binary blob>".to_string(),
+        });
+        return true;
+    }
+    if contains_secret_token(run, &lower) {
+        hits.push(HygieneFinding {
+            rule: "secret_token".to_string(),
+            location: location.to_string(),
+            excerpt: "<redacted secret token in binary blob>".to_string(),
+        });
+        return true;
+    }
+    if looks_like_email(run) {
+        hits.push(HygieneFinding {
+            rule: "email_address".to_string(),
+            location: location.to_string(),
+            excerpt: "<redacted email address in binary blob>".to_string(),
+        });
+        return true;
+    }
+    false
+}
+
+fn has_prefix_followed_by<F: Fn(u8) -> bool>(
+    slice: &[u8],
+    prefix: &[u8],
+    min_tail: usize,
+    pred: F,
+) -> bool {
+    let total = prefix.len() + min_tail;
+    if slice.len() < total {
+        return false;
+    }
+    slice.windows(total).any(|w| {
+        &w[..prefix.len()] == prefix && w[prefix.len()..].iter().all(|&b| pred(b))
+    })
+}
+
+fn contains_binary_secret_grammar(slice: &[u8]) -> bool {
+    let is_alnum = |b: u8| b.is_ascii_alphanumeric();
+    let is_token_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+    let is_aws_char = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit();
+
+    has_prefix_followed_by(slice, b"AKIA", 16, is_aws_char)
+        || has_prefix_followed_by(slice, b"ghp_", 20, is_alnum)
+        || has_prefix_followed_by(slice, b"github_pat_", 22, is_token_char)
+        || has_prefix_followed_by(slice, b"sk-ant-", 20, is_token_char)
+        || has_prefix_followed_by(slice, b"sk-proj-", 20, is_token_char)
+        || has_prefix_followed_by(slice, b"sk-or-v1-", 20, is_token_char)
+        || has_prefix_followed_by(slice, b"AIza", 20, is_token_char)
+        || has_prefix_followed_by(slice, b"glpat-", 20, is_token_char)
+        || has_prefix_followed_by(slice, b"xoxb-", 10, is_token_char)
+        || has_prefix_followed_by(slice, b"xoxp-", 10, is_token_char)
+        || has_prefix_followed_by(slice, b"xoxa-", 10, is_token_char)
+        || has_prefix_followed_by(slice, b"xoxr-", 10, is_token_char)
 }
 
 fn contains_absolute_user_path(lower: &str) -> bool {
@@ -518,6 +638,11 @@ fn contains_secret_token(raw: &str, lower: &str) -> bool {
         "sk-or-v1-",
         "sk-proj-",
         "sk-ant-",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxr-",
         "-----begin private key-----",
         "-----begin rsa private key-----",
         "-----begin openssh private key-----",
@@ -554,7 +679,11 @@ fn contains_secret_token(raw: &str, lower: &str) -> bool {
 
 fn looks_like_email(line: &str) -> bool {
     for token in line.split(|c: char| {
-        c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']')
+        c.is_whitespace()
+            || matches!(
+                c,
+                '<' | '>' | '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '=' | ':'
+            )
     }) {
         let Some((local, domain)) = token.split_once('@') else {
             continue;
