@@ -1121,5 +1121,103 @@ fn r7_epdr_open_series_per_leaf_power_lr2_impedance_cross_session_and_tweeter_pr
         fs_param.value
     );
 
+    // A3-2: compute_sensitivity must preserve coil DCR (and LCR measured) during ±5% perturbation!
+    let dcr_state_0 = store
+        .create_state_from_ops(
+            "S0001",
+            vec![ChangeOp::AddBlock {
+                way: "woofer".into(),
+                after: "start".into(),
+                block: NetworkItem::Block(BlockSpec {
+                    block: BlockKind::Lowpass,
+                    id: "W_LP_DCR".into(),
+                    order: Some(2),
+                    topology: None,
+                    role: None,
+                    kind: None,
+                    target: None,
+                    target_hz: None,
+                    target_db: None,
+                    mode: None,
+                    alignment_intent: None,
+                    intent: None,
+                    bypassed: None,
+                    parts: BTreeMap::from([
+                        (
+                            "L1".into(),
+                            ImpedanceExpr::Part(PartSpec {
+                                l: Some(UnitField::text("1.0mH")),
+                                dcr: Some(UnitField::text("0.51R")),
+                                ..PartSpec::default()
+                            }),
+                        ),
+                        ("C1".into(), part_c("18uF")),
+                    ]),
+                }),
+            }],
+            "Woofer LP with 0.51R DCR".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            false,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+    let dcr_state_nodcr = store
+        .create_state_from_ops(
+            &dcr_state_0.id,
+            vec![ChangeOp::ReplacePart {
+                target: "woofer.W_LP_DCR.L1".into(),
+                part: PartSpec {
+                    l: Some(UnitField::text("1.0mH")),
+                    dcr: None,
+                    ..PartSpec::default()
+                },
+            }],
+            "Woofer LP without DCR".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            false,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+    let sens_with_dcr = compute_sensitivity(
+        &store,
+        &dcr_state_0.id,
+        "band_mean_db",
+        Some("B3"),
+        Some("P1"),
+    )
+    .unwrap();
+    let sens_no_dcr = compute_sensitivity(
+        &store,
+        &dcr_state_nodcr.id,
+        "band_mean_db",
+        Some("B3"),
+        Some("P1"),
+    )
+    .unwrap();
+    let l1_with = sens_with_dcr
+        .ranked
+        .iter()
+        .find(|e| e.block_id == "W_LP_DCR" && e.part_name == "L1")
+        .expect("expected W_LP_DCR.L1 sensitivity");
+    let l1_no = sens_no_dcr
+        .ranked
+        .iter()
+        .find(|e| e.block_id == "W_LP_DCR" && e.part_name == "L1")
+        .expect("expected W_LP_DCR.L1 sensitivity");
+    assert!(
+        (l1_with.sensitivity_per_ln - l1_no.sensitivity_per_ln).abs() > 0.01,
+        "A3-2: coil sensitivity must reflect its 0.51R DCR instead of stripping DCR to 0R (with={:.4}, without={:.4})",
+        l1_with.sensitivity_per_ln,
+        l1_no.sensitivity_per_ln
+    );
+
     let _ = fs::remove_dir_all(&root);
 }

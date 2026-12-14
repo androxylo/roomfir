@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::xover::bands::derive_band_plan;
 use crate::xover::digest::{compute_and_store_digest, load_curves};
 use crate::xover::ingest::{list_measurements, load_measurement_meta};
-use crate::xover::ops::diff_states;
+use crate::xover::ops::{count_acoustic_ops, diff_states};
 use crate::xover::problems::{
     DetectedProblem, reconcile_detected_problems, reconcile_problems_for_digest,
 };
@@ -62,9 +62,13 @@ pub fn compare_measurements(
     let state_diff = match (&state_a, &state_b) {
         (Some(sa), Some(sb)) => {
             let d = diff_states(sa, sb);
-            let attribution = if d.ops.is_empty() {
+            // G3-5: Count only physical acoustic circuit changes toward attribution; bench
+            // annotations (DCR/ESR/LCR measured, inventory_id, intent) do not make a single
+            // physical edit "multi_change_ambiguous".
+            let acoustic_n = count_acoustic_ops(Some(sa), &d.ops);
+            let attribution = if acoustic_n == 0 {
                 AttributionKind::NoCircuitChange
-            } else if d.ops.len() == 1 {
+            } else if acoustic_n == 1 {
                 AttributionKind::SingleChange
             } else {
                 AttributionKind::MultiChangeAmbiguous

@@ -805,7 +805,13 @@ ways:
     if let NetworkItem::Block(b) = &updated.ways["woofer"].network[0]
         && let ImpedanceExpr::Part(p) = &b.parts["L1"]
     {
-        assert!(p.dcr.is_none(), "A2-4: primary set_value must clear stale dcr");
+        // A3-1 / A3-2: primary set_value preserves dcr/esr for diff/apply symmetry and realistic
+        // what-if/sensitivity operating point, while clearing stale LCR measured & part identity.
+        assert_eq!(
+            p.dcr.as_ref().map(|v| v.as_str()),
+            Some("0.18R"),
+            "A3-1: primary set_value must preserve dcr"
+        );
         assert!(p.measured.is_none(), "A-1: primary set_value must clear stale measured");
         assert!(p.inventory_id.is_none());
     } else {
@@ -863,4 +869,216 @@ ways:
         "A2-2: root state with ops must fail validation: {:?}",
         rep_root.errors
     );
+}
+
+#[test]
+fn r3_step3_dcr_roundtrip_property_bypass_cap_ids_and_g3_5_diffs() {
+    use roomfir_core::xover::blocks::{ExpandedElement, expand_state};
+    use roomfir_core::xover::ops::count_acoustic_ops;
+    use roomfir_core::xover::schema::{BypassMode, PartSpec};
+    use roomfir_core::xover::validate::{validate_state, validate_state_with_history};
+    use std::collections::BTreeMap;
+
+    // 1. A3-1: Realistic coil edit keeping DCR round-trips identically and validates with history!
+    let parent: XoState = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S0013
+side: right
+title: "parent"
+created: "2026-12-14"
+ways:
+  woofer:
+    driver: woofer
+    network:
+      - block: lowpass
+        id: W_LP
+        order: 2
+        parts:
+          L1: { L: 1.0mH, dcr: 0.51R }
+          C1: { C: 22uF }
+"#,
+    )
+    .unwrap();
+    let mut child = parent.clone();
+    child.id = "S0014".into();
+    child.parent = Some("S0013".into());
+    if let NetworkItem::Block(b) = &mut child.ways.get_mut("woofer").unwrap().network[0]
+        && let ImpedanceExpr::Part(p) = b.parts.get_mut("L1").unwrap()
+    {
+        p.l = Some(UnitField::text("0.82mH"));
+    }
+    let d = diff_states(&parent, &child);
+    assert_eq!(d.ops.len(), 1);
+    let replayed = apply_ops(&parent, &d.ops).unwrap();
+    assert_eq!(replayed.ways, child.ways, "A3-1: apply(P, diff(P, C)) must equal C");
+    child.change = Some(roomfir_core::xover::schema::StateChange {
+        summary: d.summary.clone(),
+        ops: d.ops.clone(),
+        hypothesis: None,
+        expected: Vec::new(),
+        batch_reason: None,
+    });
+    let mut known = BTreeMap::new();
+    known.insert("S0013".to_string(), parent.clone());
+    let vr = validate_state_with_history(&child, None, &known);
+    assert!(vr.valid, "A3-1: child keeping DCR must validate with history: {:?}", vr.errors);
+
+    // 2. A3-1 randomized property test (2,000 parent/child pairs covering DCR/ESR/measured/bypassed)
+    let mut seed: u64 = 0x5EED_CAFE_1234_5678;
+    let mut next_u32 = || -> u32 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 32) as u32
+    };
+    let l_vals = ["0.47mH", "0.68mH", "0.82mH", "1.0mH", "1.2mH"];
+    let dcr_vals = [None, Some("0.18R"), Some("0.25R"), Some("0.51R")];
+    let meas_vals = [None, Some("0.69mH"), Some("1.01mH")];
+    let inv_vals = [None, Some("COIL-A"), Some("COIL-B")];
+    let byp_vals = [None, Some(BypassMode::Short), Some(BypassMode::Open)];
+    let mk_part = |rng: &mut dyn FnMut() -> u32| -> PartSpec {
+        PartSpec {
+            r: None,
+            l: Some(UnitField::text(l_vals[(rng() as usize) % l_vals.len()])),
+            c: None,
+            measured: meas_vals[(rng() as usize) % meas_vals.len()].map(UnitField::text),
+            dcr: dcr_vals[(rng() as usize) % dcr_vals.len()].map(UnitField::text),
+            esr: None,
+            tolerance: None,
+            part_type: None,
+            voltage: None,
+            power_w: None,
+            core: None,
+            wire_awg: None,
+            part: None,
+            inventory_id: inv_vals[(rng() as usize) % inv_vals.len()].map(String::from),
+            bypassed: byp_vals[(rng() as usize) % byp_vals.len()],
+            note: None,
+        }
+    };
+    for case in 0..2000 {
+        let mut p_st = parent.clone();
+        let mut c_st = parent.clone();
+        if let NetworkItem::Block(b) = &mut p_st.ways.get_mut("woofer").unwrap().network[0] {
+            b.parts.insert("L1".into(), ImpedanceExpr::Part(mk_part(&mut next_u32)));
+        }
+        if let NetworkItem::Block(b) = &mut c_st.ways.get_mut("woofer").unwrap().network[0] {
+            b.parts.insert("L1".into(), ImpedanceExpr::Part(mk_part(&mut next_u32)));
+        }
+        let dd = diff_states(&p_st, &c_st);
+        let rep = apply_ops(&p_st, &dd.ops).unwrap_or_else(|e| panic!("case {case} apply failed: {e}"));
+        assert_eq!(rep.ways, c_st.ways, "case {case} round-trip mismatch; ops={:?}", dd.ops);
+    }
+
+    // 3. G3-5: order 1->2 adding C1 produces ONE ReplaceBlock op (not [SetParam, ReplaceBlock]),
+    //    ReplacePart summary shows field-by-field values, and bench DCR edit is annotation-only.
+    let mut order1 = parent.clone();
+    if let NetworkItem::Block(b) = &mut order1.ways.get_mut("woofer").unwrap().network[0] {
+        b.order = Some(1);
+        b.parts.remove("C1");
+    }
+    let d_ord = diff_states(&order1, &parent);
+    assert_eq!(d_ord.ops.len(), 1, "G3-5: order 1->2 must be a single ReplaceBlock op: {:?}", d_ord.ops);
+
+    let mut dcr_and_l = parent.clone();
+    if let NetworkItem::Block(b) = &mut dcr_and_l.ways.get_mut("woofer").unwrap().network[0]
+        && let ImpedanceExpr::Part(p) = b.parts.get_mut("L1").unwrap()
+    {
+        p.l = Some(UnitField::text("1.2mH"));
+        p.dcr = Some(UnitField::text("0.60R"));
+    }
+    let d_rep = diff_states(&parent, &dcr_and_l);
+    assert!(
+        d_rep.summary.contains("1.0mH -> 1.2mH") && d_rep.summary.contains("0.51R -> 0.60R"),
+        "G3-5: ReplacePart summary must show values, got: {}",
+        d_rep.summary
+    );
+
+    let mut dcr_only = parent.clone();
+    if let NetworkItem::Block(b) = &mut dcr_only.ways.get_mut("woofer").unwrap().network[0]
+        && let ImpedanceExpr::Part(p) = b.parts.get_mut("L1").unwrap()
+    {
+        p.dcr = Some(UnitField::text("0.52R"));
+    }
+    let d_ann = diff_states(&parent, &dcr_only);
+    assert_eq!(
+        count_acoustic_ops(Some(&parent), &d_ann.ops),
+        0,
+        "G3-5: DCR-only edit must count as 0 acoustic ops"
+    );
+
+    // 4. A-9: Block-level bypass on bypass_cap (open = no-op, short = shorts preceding series)
+    let byp_open: XoState = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S0040
+side: left
+title: "bypass_cap block open"
+created: "2026-12-14"
+ways:
+  tweeter:
+    driver: tweeter
+    network:
+      - block: series_resistor
+        id: R1
+        parts: { R: { R: 2.2R } }
+      - block: bypass_cap
+        id: BC1
+        bypassed: open
+        parts: { C: { C: 0.1uF } }
+"#,
+    )
+    .unwrap();
+    let exp_open = expand_state(&byp_open).unwrap();
+    assert_eq!(exp_open.ways["tweeter"].elements.len(), 1);
+    assert!(
+        matches!(exp_open.ways["tweeter"].elements[0], ExpandedElement::Series { .. }),
+        "A-9: open-bypassed bypass_cap must leave preceding series element intact (not push OpenSeries)"
+    );
+
+    let mut byp_short = byp_open.clone();
+    if let NetworkItem::Block(b) = &mut byp_short.ways.get_mut("tweeter").unwrap().network[1] {
+        b.bypassed = Some(BypassMode::Short);
+    }
+    let exp_short = expand_state(&byp_short).unwrap();
+    assert_eq!(exp_short.ways["tweeter"].elements.len(), 1);
+    assert!(
+        matches!(exp_short.ways["tweeter"].elements[0], ExpandedElement::ShortSeries { .. }),
+        "A-9: short-bypassed bypass_cap must short the preceding series element"
+    );
+
+    // 5. A-10 & A-11: raw 'start'/'end', block 'series_1', and netlist part 'C.1' all rejected
+    let bad_ids: XoState = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S0041
+side: left
+title: "bad ids"
+created: "2026-12-14"
+ways:
+  woofer:
+    driver: woofer
+    network:
+      - id: end
+        series: { R: 1.0R }
+      - block: series_resistor
+        id: series_1
+        parts: { R: { R: 2.0R } }
+      - netlist:
+          id: NL1
+          nodes: [in, out, gnd]
+          parts:
+            - id: C.1
+              between: [in, out]
+              C: 10uF
+            - id: R2
+              between: [out, gnd]
+              R: 10R
+"#,
+    )
+    .unwrap();
+    let rep_ids = validate_state(&bad_ids, None);
+    assert!(!rep_ids.valid);
+    assert!(rep_ids.errors.iter().any(|e| e.code == "invalid_element_id"), "A-10 raw 'end': {:?}", rep_ids.errors);
+    assert!(rep_ids.errors.iter().any(|e| e.code == "invalid_block_id"), "A-11 block 'series_1': {:?}", rep_ids.errors);
+    assert!(rep_ids.errors.iter().any(|e| e.code == "invalid_part_id"), "A-10 netlist part 'C.1': {:?}", rep_ids.errors);
 }

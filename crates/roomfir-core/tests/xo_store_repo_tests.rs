@@ -1231,3 +1231,85 @@ fn r3_step2_git_security_journal_lfs_and_hygiene() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn r3_step3_project_update_warnings_ref_guards_and_side_conflicts() {
+    use roomfir_core::xover::plan::build_measurement_plan;
+    use roomfir_core::xover::session::start_session;
+
+    let tmp = temp_test_dir("r3_step3");
+    let store = XoProjectStore::init(
+        &tmp,
+        "r3-step3",
+        sample_project(),
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+
+    // 1. A3-5 / F2-16: Clearing crossovers on a 2-way must error with clean formatted message (no Debug dump).
+    let mut bad_proj = store.load_project().unwrap();
+    bad_proj.crossovers.clear();
+    let err = store
+        .update_project(bad_proj, "clear crossovers", AuthorKind::Cli)
+        .unwrap_err();
+    assert!(
+        err.contains("incomplete_crossover_coverage") && !err.contains("ValidationIssue {"),
+        "A3-5/F2-16: expected formatted incomplete_crossover_coverage error, got: {err}"
+    );
+
+    // 2. A3-5: Validation warnings (e.g. inverted way order) must surface in StoreMutation.warnings.
+    let mut warn_proj = store.load_project().unwrap();
+    warn_proj.speaker.ways = vec!["tweeter".into(), "woofer".into()];
+    let upd = store
+        .update_project(warn_proj, "reorder ways", AuthorKind::Cli)
+        .unwrap();
+    assert!(
+        upd.warnings.iter().any(|w| w.contains("way_order_inverted")),
+        "A3-5: validate_project warnings must surface on mutate_project, got: {:?}",
+        upd.warnings
+    );
+
+    // 3. F2-9: add_note rejects unknown measurement & state IDs; start_session rejects unknown position.
+    let note_m_err = store
+        .add_note(
+            "bad meas".into(),
+            None,
+            None,
+            Some("M9999".into()),
+            None,
+            None,
+            None,
+            AuthorKind::Cli,
+        )
+        .unwrap_err();
+    assert!(note_m_err.contains("M9999"), "F2-9 note meas: {note_m_err}");
+    let note_s_err = store
+        .add_note(
+            "bad state".into(),
+            None,
+            Some("S9999".into()),
+            None,
+            None,
+            None,
+            None,
+            AuthorKind::Cli,
+        )
+        .unwrap_err();
+    assert!(note_s_err.contains("S9999"), "F2-9 note state: {note_s_err}");
+
+    let sess_err = start_session(&store, Side::Left, "P9".into(), None, AuthorKind::Cli)
+        .unwrap_err();
+    assert!(sess_err.contains("P9"), "F2-9 session pos: {sess_err}");
+
+    // 4. F2-7: build_measurement_plan rejects side/state mismatch (right state S0002 with Side::Left).
+    let plan_err = build_measurement_plan(&store, Side::Left, Some("S0002"), None).unwrap_err();
+    assert!(
+        plan_err.contains("side conflict"),
+        "F2-7: expected side conflict for S0002 on Left, got: {plan_err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

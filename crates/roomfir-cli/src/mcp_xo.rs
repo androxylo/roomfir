@@ -818,7 +818,22 @@ fn call_xo_state_create(args: &Value, default_xo_root: Option<&Path>) -> Result<
     let (store, _) = open_from_args(args, default_xo_root)?;
     let proj = store.load_project()?;
     let parent_id = match opt_str(args, "parent")? {
-        Some(p) => p.to_string(),
+        Some(p) => {
+            // F2-7: If caller also supplies `side`, verify it agrees with `parent`'s side.
+            if let Some(explicit_side) = opt_side(args)? {
+                let parent_st = store.load_state(p)?;
+                if let Some(ps) = parent_st.side
+                    && ps != explicit_side
+                {
+                    return Err(format!(
+                        "side conflict: parent state '{p}' belongs to side '{}', not '{}'",
+                        ps.as_str(),
+                        explicit_side.as_str()
+                    ));
+                }
+            }
+            p.to_string()
+        }
         None => {
             let side = require_side(args)?;
             proj.active_state
@@ -1596,9 +1611,7 @@ fn call_xo_iteration_verdict(
     let proj = store.load_project()?;
     let state_b = resolve_state_id(args, &proj)?;
     let st_b = store.load_state(&state_b)?;
-    let side = opt_side(args)?
-        .or(st_b.side)
-        .ok_or_else(|| "unable to determine side".to_string())?;
+    let side = resolve_checked_side(args, &st_b)?;
     let state_a = match opt_str(args, "parent")? {
         Some(p) => p.to_string(),
         None => st_b
@@ -1685,8 +1698,16 @@ fn call_xo_measurement_plan(
     default_xo_root: Option<&Path>,
 ) -> Result<Value, String> {
     let (store, _) = open_from_args(args, default_xo_root)?;
-    let side = opt_side(args)?.unwrap_or(Side::Left);
+    let proj = store.load_project()?;
     let state_override = opt_str(args, "state")?;
+    // F2-7: When `state` is provided, derive & cross-check `side` from that state instead of
+    // silently defaulting to `left`.
+    let side = if let Some(sid) = state_override {
+        let st = store.load_state(sid)?;
+        resolve_checked_side(args, &st)?
+    } else {
+        opt_side(args)?.unwrap_or_else(|| resolve_default_side(&proj))
+    };
     let pos_override = opt_str(args, "position")?;
     let plan = build_measurement_plan(&store, side, state_override, pos_override)?;
     let summary = plan.summary.clone();
@@ -1698,7 +1719,8 @@ fn call_xo_measurement_plan(
 
 fn call_xo_suggest_next(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
     let (store, _) = open_from_args(args, default_xo_root)?;
-    let side = opt_side(args)?.unwrap_or(Side::Left);
+    let proj = store.load_project()?;
+    let side = opt_side(args)?.unwrap_or_else(|| resolve_default_side(&proj));
     let sug = suggest_next_steps(&store, side)?;
     let summary = sug.summary.clone();
     Ok(json!({
@@ -1810,9 +1832,7 @@ fn call_xo_timing_fit(args: &Value, default_xo_root: Option<&Path>) -> Result<Va
     if run {
         let state_id = resolve_state_id(args, &proj)?;
         let st = store.load_state(&state_id)?;
-        let eff_side = side
-            .or(st.side)
-            .ok_or_else(|| "missing 'side' for xo_timing_fit".to_string())?;
+        let eff_side = resolve_checked_side(args, &st)?;
         let xo = crossover.ok_or_else(|| "project has no crossovers defined".to_string())?;
         let eval = evaluate_crossover(&store, eff_side, &state_id, &xo, &position, AuthorKind::Mcp)?;
         let summary = match &eval.timing_fit {
@@ -1927,7 +1947,15 @@ fn call_xo_impedance_estimate(
     default_xo_root: Option<&Path>,
 ) -> Result<Value, String> {
     let (store, _) = open_from_args(args, default_xo_root)?;
-    let side = opt_side(args)?.unwrap_or(Side::Left);
+    let proj = store.load_project()?;
+    // F2-7: Honor optional `state` side inference & conflict check, or fall back to the active
+    // working side rather than hard-coding `Side::Left`.
+    let side = if let Some(sid) = opt_str(args, "state")? {
+        let st = store.load_state(sid)?;
+        resolve_checked_side(args, &st)?
+    } else {
+        opt_side(args)?.unwrap_or_else(|| resolve_default_side(&proj))
+    };
     let way = require_str(args, "way")?;
     let refit = opt_bool(args, "refit")?.unwrap_or(true);
     let pos = opt_str(args, "position")?;
@@ -2156,11 +2184,39 @@ fn parse_detail(args: &Value) -> Result<DetailLevel, String> {
     }
 }
 
+/// Pick the most sensible default side when caller omits both `side` and `state` (F2-7):
+/// prefer a side with a champion or non-baseline active state (`S0003+`) when the other side is
+/// untouched (`S0001`/`S0002`), falling back to `Side::Left` when both are equal/initial.
+fn resolve_default_side(proj: &XoProject) -> Side {
+    let left_champ = proj.champion_state.get(&Side::Left).and_then(|o| o.as_deref()).is_some();
+    let right_champ = proj.champion_state.get(&Side::Right).and_then(|o| o.as_deref()).is_some();
+    if right_champ && !left_champ {
+        return Side::Right;
+    }
+    if left_champ && !right_champ {
+        return Side::Left;
+    }
+    let parse_num = |s: Option<&str>| -> u32 {
+        s.and_then(|id| id.strip_prefix('S'))
+            .and_then(|n| n.parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    let l_num = parse_num(proj.active_state.get(&Side::Left).and_then(|o| o.as_deref()));
+    let r_num = parse_num(proj.active_state.get(&Side::Right).and_then(|o| o.as_deref()));
+    if r_num > 2 && l_num <= 2 {
+        return Side::Right;
+    }
+    if l_num == 0 && r_num > 0 {
+        return Side::Right;
+    }
+    Side::Left
+}
+
 fn resolve_state_id(args: &Value, proj: &XoProject) -> Result<String, String> {
     if let Some(s) = opt_str(args, "state")? {
         return Ok(s.to_string());
     }
-    let side = opt_side(args)?.unwrap_or(Side::Left);
+    let side = opt_side(args)?.unwrap_or_else(|| resolve_default_side(proj));
     proj.active_state
         .get(&side)
         .cloned()
@@ -2919,7 +2975,8 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "project": { "type": "string" },
                     "xo_root": { "type": "string" },
-                    "side": { "type": "string", "enum": ["left", "right"], "default": "left" },
+                    "side": { "type": "string", "enum": ["left", "right"] },
+                    "state": { "type": "string", "description": "Optional state ID from which to infer side (cross-checked against 'side' if both are supplied)." },
                     "way": { "type": "string" },
                     "position": { "type": "string" },
                     "refit": { "type": "boolean", "default": true },

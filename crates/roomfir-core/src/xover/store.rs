@@ -30,7 +30,9 @@ use crate::xover::schema::{
     AuthorKind, ChangeOp, ExpectedOutcome, ImpedanceExpr, NetworkItem, PartSpec, Polarity, Side,
     StateChange, StateKind, StateStatus, WaySpec, XoProject, XoState,
 };
-use crate::xover::validate::{validate_project, validate_state, validate_state_with_history};
+use crate::xover::validate::{
+    format_validation_issues, validate_project, validate_state, validate_state_with_history,
+};
 use crate::xover::{XO_PROJECT_SCHEMA, XO_STATE_SCHEMA};
 
 /// Atomic write with `*.tmp`, `sync_all`, and Windows bounded replace retry (5 × 50 ms, §3.5).
@@ -566,7 +568,10 @@ impl XoProjectStore {
         }
         let pr = validate_project(&project);
         if !pr.valid {
-            return Err(format!("invalid project.yaml: {:?}", pr.errors));
+            return Err(format!(
+                "invalid project.yaml: {}",
+                format_validation_issues(&pr.errors)
+            ));
         }
 
         let now = now_utc_iso8601();
@@ -579,7 +584,10 @@ impl XoProjectStore {
 
         let rl = validate_state(&s_left, Some(&project));
         if !rl.valid {
-            return Err(format!("invalid baseline left state: {:?}", rl.errors));
+            return Err(format!(
+                "invalid baseline left state: {}",
+                format_validation_issues(&rl.errors)
+            ));
         }
 
         let mut s_right = baseline_right.unwrap_or_else(|| {
@@ -599,7 +607,10 @@ impl XoProjectStore {
 
         let rr = validate_state(&s_right, Some(&project));
         if !rr.valid {
-            return Err(format!("invalid baseline right state: {:?}", rr.errors));
+            return Err(format!(
+                "invalid baseline right state: {}",
+                format_validation_issues(&rr.errors)
+            ));
         }
 
         project
@@ -752,9 +763,25 @@ impl XoProjectStore {
             }
         }
 
+        // A3-5 / F2-13: Require at least `ways.len() - 1` crossover points on multi-way updates
+        // so evaluate, null test, and capture are not silently broken.
+        if updated.speaker.ways.len() >= 2
+            && updated.crossovers.len() < updated.speaker.ways.len() - 1
+        {
+            return Err(format!(
+                "invalid updated project.yaml: incomplete_crossover_coverage: {}-way speaker requires at least {} crossover point(s), got {} @ crossovers",
+                updated.speaker.ways.len(),
+                updated.speaker.ways.len() - 1,
+                updated.crossovers.len()
+            ));
+        }
+
         let rep = validate_project(&updated);
         if !rep.valid {
-            return Err(format!("invalid updated project.yaml: {:?}", rep.errors));
+            return Err(format!(
+                "invalid updated project.yaml: {}",
+                format_validation_issues(&rep.errors)
+            ));
         }
 
         self.write_project_unlocked(&updated)?;
@@ -771,7 +798,15 @@ impl XoProjectStore {
             &format!("update project — {summary}"),
             actor,
         );
-        let warnings = commit.warning.clone().into_iter().collect();
+        // A3-5: Surface validate_project warnings alongside any commit warning.
+        let mut warnings: Vec<String> = rep
+            .warnings
+            .iter()
+            .map(|w| format!("{}: {} @ {}", w.code, w.message, w.path))
+            .collect();
+        if let Some(w) = &commit.warning {
+            warnings.push(w.clone());
+        }
         Ok(StoreMutation {
             value: updated,
             commit,
@@ -952,7 +987,10 @@ impl XoProjectStore {
 
         let report = validate_state_with_history(&child, Some(&proj), &known);
         if !report.valid {
-            return Err(format!("state validation failed: {:?}", report.errors));
+            return Err(format!(
+                "state validation failed: {}",
+                format_validation_issues(&report.errors)
+            ));
         }
 
         self.write_state_unlocked(&child)?;
@@ -1036,7 +1074,10 @@ impl XoProjectStore {
 
         let report = validate_state_with_history(&child, Some(&proj), &known);
         if !report.valid {
-            return Err(format!("state validation failed: {:?}", report.errors));
+            return Err(format!(
+                "state validation failed: {}",
+                format_validation_issues(&report.errors)
+            ));
         }
 
         self.write_state_unlocked(&child)?;
@@ -1140,7 +1181,10 @@ impl XoProjectStore {
 
         let report = validate_state_with_history(&mirrored, Some(&proj), &known);
         if !report.valid {
-            return Err(format!("mirrored state validation failed: {:?}", report.errors));
+            return Err(format!(
+                "mirrored state validation failed: {}",
+                format_validation_issues(&report.errors)
+            ));
         }
 
         self.write_state_unlocked(&mirrored)?;
@@ -1411,6 +1455,22 @@ impl XoProjectStore {
             validate_xo_id(mid)?;
         }
         let _lock = ProjectLock::acquire(&self.root)?;
+        // F2-9: Validate referenced state and measurement IDs actually exist in this project.
+        if let Some(ref sid) = state_id
+            && !self.root.join("states").join(format!("{sid}.yaml")).is_file()
+        {
+            return Err(format!("note references unknown state '{sid}'"));
+        }
+        if let Some(ref mid) = measurement_id
+            && !self
+                .root
+                .join("measurements")
+                .join(mid)
+                .join("meta.yaml")
+                .is_file()
+        {
+            return Err(format!("note references unknown measurement '{mid}'"));
+        }
         let id = self.allocate_id_unlocked("notes", 'N', 4)?;
         let entry = NoteEntry {
             id: id.clone(),
@@ -1469,6 +1529,24 @@ impl XoProjectStore {
         }
 
         let _lock = ProjectLock::acquire(&self.root)?;
+        // F2-9: Validate referenced state and measurement IDs actually exist in this project.
+        if let Some(ref sid) = state_id
+            && !self.root.join("states").join(format!("{sid}.yaml")).is_file()
+        {
+            return Err(format!("attachment references unknown state '{sid}'"));
+        }
+        if let Some(ref mid) = measurement_id
+            && !self
+                .root
+                .join("measurements")
+                .join(mid)
+                .join("meta.yaml")
+                .is_file()
+        {
+            return Err(format!(
+                "attachment references unknown measurement '{mid}'"
+            ));
+        }
         let meta = std::fs::metadata(src_path)
             .map_err(|e| format!("failed to stat '{}': {e}", src_path.display()))?;
         if !meta.is_file() {

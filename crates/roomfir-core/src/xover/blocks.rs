@@ -219,8 +219,34 @@ fn expand_block(
 ) -> Result<(), String> {
     let source_id = block.id.clone();
 
-    // Block-level bypass semantics
+    // Block-level bypass semantics (A-9: handle bypass_cap explicitly because it parallels the
+    // immediately preceding series element rather than inserting a standalone series/shunt branch).
     if let Some(mode) = block.bypassed {
+        if block.block == BlockKind::BypassCap {
+            let Some(prev_series) = out.last_mut().filter(|el| {
+                matches!(el, ExpandedElement::Series { .. })
+            }) else {
+                return Err(format!(
+                    "bypass_cap '{way_id}.{}' must immediately follow a series element to parallel with",
+                    block.id
+                ));
+            };
+            match mode {
+                BypassMode::Open => {
+                    // Open-bypassing a parallel bypass cap disconnects only the cap (no-op).
+                    return Ok(());
+                }
+                BypassMode::Short => {
+                    // Shorting a parallel bypass cap shorts the series element it parallels.
+                    let sid = match prev_series {
+                        ExpandedElement::Series { source_id, .. } => source_id.clone(),
+                        _ => source_id,
+                    };
+                    *prev_series = ExpandedElement::ShortSeries { source_id: sid };
+                    return Ok(());
+                }
+            }
+        }
         match mode {
             BypassMode::Short => {
                 if is_shunt_only_block(block) {

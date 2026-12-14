@@ -107,6 +107,16 @@ pub fn build_measurement_plan(
         .or_else(|| project.active_state.get(&side).cloned().flatten())
         .ok_or_else(|| format!("no active state on side '{}'", side.as_str()))?;
     let state = store.load_state(&state_id)?;
+    if let Some(st_side) = state.side
+        && st_side != side
+    {
+        return Err(format!(
+            "side conflict: state '{}' belongs to side '{}', not '{}'",
+            state.id,
+            st_side.as_str(),
+            side.as_str()
+        ));
+    }
     let position = position_override
         .map(String::from)
         .or_else(|| project.measurement.default_position.clone())

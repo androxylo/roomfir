@@ -54,6 +54,22 @@ pub fn start_session(
     actor: AuthorKind,
 ) -> Result<SessionRecord, String> {
     let _lock = ProjectLock::acquire(store.root())?;
+    // F2-9: Validate that the requested position is declared in project.yaml.
+    let proj = store.load_project()?;
+    if !proj.measurement.positions.is_empty()
+        && !proj.measurement.positions.contains_key(&position)
+    {
+        let valid: Vec<&str> = proj
+            .measurement
+            .positions
+            .keys()
+            .map(String::as_str)
+            .collect();
+        return Err(format!(
+            "unknown position '{position}' (defined positions: {})",
+            valid.join(", ")
+        ));
+    }
     let mut idx = load_sessions(store)?;
     // Compute monotonic session ID across both sessions.yaml and journal/ids.yaml (B-16).
     let mut max_num = idx

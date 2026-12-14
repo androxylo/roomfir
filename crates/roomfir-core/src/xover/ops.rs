@@ -393,6 +393,29 @@ fn diff_same_id_item(
         (NetworkItem::Block(pb), NetworkItem::Block(cb)) if pb.block == cb.block => {
             let block_target = format!("{way_id}.{id}");
 
+            // G3-5 / A-15: Check part key sets FIRST (e.g. filter order changed 1->2 adding C1).
+            // Emitting SetParam before ReplaceBlock created a phantom multi-change state!
+            let p_keys: Vec<&String> = pb.parts.keys().collect();
+            let c_keys: Vec<&String> = cb.parts.keys().collect();
+            if p_keys != c_keys {
+                ops.push(ChangeOp::ReplaceBlock {
+                    way: way_id.to_string(),
+                    block_id: id.to_string(),
+                    block: NetworkItem::Block(cb.clone()),
+                });
+                let detail = if pb.order != cb.order {
+                    format!(
+                        "replaced {block_target} (order {:?} -> {:?})",
+                        pb.order, cb.order
+                    )
+                } else {
+                    format!("replaced {block_target}")
+                };
+                summary.push(detail);
+                *pb = cb.clone();
+                return;
+            }
+
             // Parameter diffs
             diff_block_params(&block_target, pb, cb, ops, summary);
 
@@ -424,20 +447,6 @@ fn diff_same_id_item(
                 });
                 summary.push(format!("updated {block_target} intent"));
                 pb.alignment_intent = cb.alignment_intent.clone();
-            }
-
-            // If part key sets changed (e.g. order changed), replace whole block in ONE op (A-15)
-            let p_keys: Vec<&String> = pb.parts.keys().collect();
-            let c_keys: Vec<&String> = cb.parts.keys().collect();
-            if p_keys != c_keys {
-                ops.push(ChangeOp::ReplaceBlock {
-                    way: way_id.to_string(),
-                    block_id: id.to_string(),
-                    block: NetworkItem::Block(cb.clone()),
-                });
-                summary.push(format!("replaced {block_target}"));
-                *pb = cb.clone();
-                return;
             }
 
             // Per-part diffs
@@ -540,7 +549,10 @@ fn diff_part_spec(
         let same_kind = pp.r.is_some() == cp.r.is_some()
             && pp.l.is_some() == cp.l.is_some()
             && pp.c.is_some() == cp.c.is_some();
-        if same_kind && let (Some(fv), Some(tv)) = (p_val, c_val) {
+        if same_kind
+            && let (Some(fv), Some(tv)) = (p_val, c_val)
+            && fv.as_str() != tv.as_str()
+        {
             ops.push(ChangeOp::SetValue {
                 target: target.to_string(),
                 from: Some(fv.clone()),
@@ -575,12 +587,153 @@ fn diff_part_spec(
         return;
     }
 
-    // Otherwise emit a clean ReplacePart op
+    // Otherwise emit a clean ReplacePart op with field-by-field summary (G3-5)
     ops.push(ChangeOp::ReplacePart {
         target: target.to_string(),
         part: cp.clone(),
     });
-    summary.push(format!("replaced {target}"));
+    summary.push(format_part_diff_summary(target, pp, cp));
+}
+
+fn format_part_diff_summary(target: &str, pp: &PartSpec, cp: &PartSpec) -> String {
+    let mut changes: Vec<String> = Vec::new();
+    let p_val = pp.r.as_ref().or(pp.l.as_ref()).or(pp.c.as_ref());
+    let c_val = cp.r.as_ref().or(cp.l.as_ref()).or(cp.c.as_ref());
+    if p_val != c_val {
+        changes.push(format!(
+            "{} -> {}",
+            p_val.map(|v| v.as_str()).unwrap_or("none"),
+            c_val.map(|v| v.as_str()).unwrap_or("none")
+        ));
+    }
+    if pp.dcr != cp.dcr {
+        changes.push(format!(
+            "dcr {} -> {}",
+            pp.dcr.as_ref().map(|v| v.as_str()).unwrap_or("none"),
+            cp.dcr.as_ref().map(|v| v.as_str()).unwrap_or("none")
+        ));
+    }
+    if pp.esr != cp.esr {
+        changes.push(format!(
+            "esr {} -> {}",
+            pp.esr.as_ref().map(|v| v.as_str()).unwrap_or("none"),
+            cp.esr.as_ref().map(|v| v.as_str()).unwrap_or("none")
+        ));
+    }
+    if pp.measured != cp.measured {
+        changes.push(format!(
+            "measured {} -> {}",
+            pp.measured.as_ref().map(|v| v.as_str()).unwrap_or("none"),
+            cp.measured.as_ref().map(|v| v.as_str()).unwrap_or("none")
+        ));
+    }
+    if pp.bypassed != cp.bypassed {
+        changes.push(format!("bypassed {:?} -> {:?}", pp.bypassed, cp.bypassed));
+    }
+    if pp.inventory_id != cp.inventory_id {
+        changes.push(format!(
+            "inventory_id {} -> {}",
+            pp.inventory_id.as_deref().unwrap_or("none"),
+            cp.inventory_id.as_deref().unwrap_or("none")
+        ));
+    }
+    if pp.part != cp.part {
+        changes.push(format!(
+            "part {} -> {}",
+            pp.part.as_deref().unwrap_or("none"),
+            cp.part.as_deref().unwrap_or("none")
+        ));
+    }
+    if changes.is_empty() {
+        format!("updated metadata on {target}")
+    } else {
+        format!("{target}: {}", changes.join(", "))
+    }
+}
+
+/// Returns `true` if `op` is a bench-annotation / metadata-only edit (recording DCR/ESR/LCR
+/// `measured`, `inventory_id`, part label, tolerance, or alignment intent) that does NOT change
+/// the physical circuit topology or primary R/L/C values (G3-5).
+pub fn is_annotation_only_op(parent: Option<&XoState>, op: &ChangeOp) -> bool {
+    match op {
+        ChangeOp::SetIntent { .. } => true,
+        ChangeOp::SetValue { target, .. } => {
+            let segs: Vec<&str> = target.split('.').collect();
+            matches!(
+                segs.as_slice(),
+                [_, _, _, "measured" | "dcr" | "esr" | "tolerance" | "voltage"]
+            )
+        }
+        ChangeOp::ReplacePart { target, part } => {
+            let Some(p_state) = parent else {
+                return false;
+            };
+            let segs: Vec<&str> = target.split('.').collect();
+            let [way_id, block_id, part_name] = segs.as_slice() else {
+                return false;
+            };
+            let Some(prev) = find_part_ref(p_state, way_id, block_id, part_name) else {
+                return false;
+            };
+            // Primary R/L/C and bypass state unchanged => pure metadata/annotation edit (dcr,
+            // esr, measured, inventory_id, tolerance, core, notes, ...).
+            prev.r == part.r
+                && prev.l == part.l
+                && prev.c == part.c
+                && prev.bypassed == part.bypassed
+        }
+        _ => false,
+    }
+}
+
+/// Count the number of physical acoustic circuit-changing ops, excluding pure bench annotations
+/// (e.g., recording measured DCR/LCR values or inventory IDs) (G3-5).
+pub fn count_acoustic_ops(parent: Option<&XoState>, ops: &[ChangeOp]) -> usize {
+    ops.iter()
+        .filter(|op| !is_annotation_only_op(parent, op))
+        .count()
+}
+
+fn find_part_ref<'a>(
+    state: &'a XoState,
+    way_id: &str,
+    block_id: &str,
+    part_name: &str,
+) -> Option<&'a PartSpec> {
+    let w = state.ways.get(way_id)?;
+    let idx = find_network_item_index(&w.network, block_id)?;
+    match &w.network[idx] {
+        NetworkItem::Block(b) => match b.parts.get(part_name)? {
+            ImpedanceExpr::Part(p) => Some(p),
+            _ => None,
+        },
+        NetworkItem::Netlist(n) => n
+            .netlist
+            .parts
+            .iter()
+            .find(|p| p.id == part_name)
+            .map(|p| &p.spec),
+        NetworkItem::Series(s) => {
+            if part_name == "series" {
+                match &s.series {
+                    ImpedanceExpr::Part(p) => Some(p),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        NetworkItem::Shunt(s) => {
+            if part_name == "shunt" {
+                match &s.shunt {
+                    ImpedanceExpr::Part(p) => Some(p),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+    }
 }
 
 fn apply_set_value(
@@ -661,14 +814,13 @@ fn apply_set_value(
 
     *slot = Some(to.clone());
     // Changing a part's primary R/L/C value invalidates any prior LCR `measured`, `inventory_id`,
-    // `part` label, and coil/cap parasitics (`dcr`, `esr`) so old part metadata never silently
-    // shadows the newly swapped physical component (A-1, A2-4).
+    // and `part` label so old part identity never shadows the new value (A-1).
+    // Preserve `dcr` and `esr` so diff/apply remain strictly symmetric (A3-1) and what-if /
+    // sensitivity do not evaluate coils at a 0-ohm DCR operating point (A3-2).
     if sub_field.is_none() {
         spec.measured = None;
         spec.inventory_id = None;
         spec.part = None;
-        spec.dcr = None;
-        spec.esr = None;
     }
     Ok(())
 }

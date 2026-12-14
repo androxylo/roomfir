@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::xover::blocks::expand_state;
-use crate::xover::ops::check_ops_consistency;
+use crate::xover::ops::{check_ops_consistency, count_acoustic_ops};
 use crate::xover::schema::{
     BlockKind, BlockSpec, ImpedanceExpr, NetlistSpec, NetworkItem, PartSpec, ResistorRole,
     StateKind, TargetGoalKind, WayRole, WaySpec, XoProject, XoState,
@@ -73,6 +73,15 @@ impl ValidationReport {
             message: message.into(),
         });
     }
+}
+
+/// Format validation issues as concise human-readable `code: message @ path` entries (A3-1, F2-16).
+pub fn format_validation_issues(issues: &[ValidationIssue]) -> String {
+    issues
+        .iter()
+        .map(|i| format!("{}: {} @ {}", i.code, i.message, i.path))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Validate a `project.yaml` document (`roomfir.xo_project/1`).
@@ -624,9 +633,13 @@ pub fn validate_state_with_history(
         );
     }
 
-    // Multi-change warning
+    // Multi-change warning (G3-5: ignore pure annotation/metadata edits like DCR/LCR/inventory_id)
+    let parent_for_ops = state
+        .parent
+        .as_deref()
+        .and_then(|pid| known_states.get(pid));
     if let Some(change) = &state.change
-        && change.ops.len() > 1
+        && count_acoustic_ops(parent_for_ops, &change.ops) > 1
         && change
             .batch_reason
             .as_deref()
@@ -634,12 +647,12 @@ pub fn validate_state_with_history(
             .unwrap_or("")
             .is_empty()
     {
+        let acoustic_n = count_acoustic_ops(parent_for_ops, &change.ops);
         r.warn(
             "multi_change_state",
             "change.ops",
             format!(
-                "multi-change state ({} ops without batch_reason): attribution of effects will be ambiguous",
-                change.ops.len()
+                "multi-change state ({acoustic_n} acoustic ops without batch_reason): attribution of effects will be ambiguous"
             ),
         );
     }
@@ -793,7 +806,9 @@ fn is_valid_circuit_id(id: &str) -> bool {
 }
 
 fn is_valid_block_id(id: &str) -> bool {
-    is_valid_circuit_id(id) && !matches!(id, "start" | "end")
+    is_valid_circuit_id(id)
+        && !matches!(id, "start" | "end")
+        && !is_reserved_auto_element_id(id)
 }
 
 fn validate_way(
@@ -830,7 +845,7 @@ fn validate_way(
                         "invalid_block_id",
                         format!("{item_path}.id"),
                         format!(
-                            "block id '{}' must match ^[A-Za-z][A-Za-z0-9_-]*$ and cannot be 'start' or 'end' (A-10)",
+                            "block id '{}' must match ^[A-Za-z][A-Za-z0-9_-]*$ and cannot be 'start', 'end', or reserved 'series_N'/'shunt_N' (A-10, A-11)",
                             block.id
                         ),
                     );
@@ -856,15 +871,12 @@ fn validate_way(
                 if let Some(id) = &el.id
                     && !id.trim().is_empty()
                 {
-                    if is_reserved_auto_element_id(id)
-                        || id.contains('.')
-                        || id.chars().any(char::is_whitespace)
-                    {
+                    if !is_valid_block_id(id) {
                         r.error(
                             "invalid_element_id",
                             format!("{item_path}.id"),
                             format!(
-                                "invalid raw element id '{id}': dots, whitespace, and reserved series_N/shunt_N names are forbidden"
+                                "invalid raw element id '{id}': must match ^[A-Za-z][A-Za-z0-9_-]*$ and cannot be 'start', 'end', or reserved 'series_N'/'shunt_N' (A-10, A-11)"
                             ),
                         );
                     }
@@ -899,15 +911,12 @@ fn validate_way(
                 if let Some(id) = &el.id
                     && !id.trim().is_empty()
                 {
-                    if is_reserved_auto_element_id(id)
-                        || id.contains('.')
-                        || id.chars().any(char::is_whitespace)
-                    {
+                    if !is_valid_block_id(id) {
                         r.error(
                             "invalid_element_id",
                             format!("{item_path}.id"),
                             format!(
-                                "invalid raw element id '{id}': dots, whitespace, and reserved series_N/shunt_N names are forbidden"
+                                "invalid raw element id '{id}': must match ^[A-Za-z][A-Za-z0-9_-]*$ and cannot be 'start', 'end', or reserved 'series_N'/'shunt_N' (A-10, A-11)"
                             ),
                         );
                     }
@@ -951,7 +960,7 @@ fn validate_way(
                         "invalid_block_id",
                         format!("{item_path}.netlist.id"),
                         format!(
-                            "netlist id '{}' must match ^[A-Za-z][A-Za-z0-9_-]*$ and cannot be 'start' or 'end' (A-10)",
+                            "netlist id '{}' must match ^[A-Za-z][A-Za-z0-9_-]*$ and cannot be 'start', 'end', or reserved 'series_N'/'shunt_N' (A-10, A-11)",
                             nl.id
                         ),
                     );
@@ -1592,6 +1601,15 @@ fn validate_netlist(
         let p_path = format!("{path}.parts[{p_idx}]");
         if part.id.trim().is_empty() {
             r.error("missing_part_id", format!("{p_path}.id"), "netlist part id must be non-empty");
+        } else if !is_valid_circuit_id(&part.id) {
+            r.error(
+                "invalid_part_id",
+                format!("{p_path}.id"),
+                format!(
+                    "netlist part id '{}' must match ^[A-Za-z][A-Za-z0-9_-]*$ (no dots or whitespace, A-10)",
+                    part.id
+                ),
+            );
         } else if !seen_parts.insert(part.id.clone()) {
             r.error(
                 "duplicate_part_id",

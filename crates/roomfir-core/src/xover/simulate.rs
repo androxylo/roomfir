@@ -935,7 +935,7 @@ pub fn compute_sensitivity(
     let eps = 0.05_f64; // +-5% perturbation
 
     for (way_id, way) in &state.ways {
-        for item in &way.network {
+        for (item_idx, item) in way.network.iter().enumerate() {
             if let crate::xover::schema::NetworkItem::Block(block) = item {
                 for (pname, expr) in &block.parts {
                     if let crate::xover::schema::ImpedanceExpr::Part(spec) = expr {
@@ -952,23 +952,41 @@ pub fn compute_sensitivity(
                         let Some(v0) = cur_val.filter(|v| *v > 0.0) else {
                             continue;
                         };
-                        let target_path = format!("{way_id}.{}.{pname}", block.id);
-                        let v_hi = crate::xover::units::canonical_string(qty, v0 * (1.0 + eps));
-                        let v_lo = crate::xover::units::canonical_string(qty, v0 * (1.0 - eps));
-                        let op_hi = ChangeOp::SetValue {
-                            target: target_path.clone(),
-                            from: None,
-                            to: crate::xover::units::UnitField::text(v_hi),
+                        // A3-2: Perturb the primary value (and any LCR `measured` value
+                        // proportionally) directly on a cloned state, preserving `dcr`, `esr`,
+                        // and all other parasitics so d(metric)/d(ln X) is evaluated at the exact
+                        // operating point of `state`.
+                        let perturb_state = |scale: f64| -> XoState {
+                            let mut st = state.clone();
+                            if let Some(w) = st.ways.get_mut(way_id)
+                                && let Some(crate::xover::schema::NetworkItem::Block(b)) =
+                                    w.network.get_mut(item_idx)
+                                && let Some(crate::xover::schema::ImpedanceExpr::Part(p)) =
+                                    b.parts.get_mut(pname)
+                            {
+                                let scaled = crate::xover::units::UnitField::text(
+                                    crate::xover::units::canonical_string(qty, v0 * scale),
+                                );
+                                match qty {
+                                    QuantityKind::Resistance => p.r = Some(scaled),
+                                    QuantityKind::Inductance => p.l = Some(scaled),
+                                    QuantityKind::Capacitance => p.c = Some(scaled),
+                                    _ => {}
+                                }
+                                if let Some(ref m) = p.measured
+                                    && let Ok(m0) = m.parse(qty)
+                                    && m0 > 0.0
+                                {
+                                    p.measured = Some(crate::xover::units::UnitField::text(
+                                        crate::xover::units::canonical_string(qty, m0 * scale),
+                                    ));
+                                }
+                            }
+                            st
                         };
-                        let op_lo = ChangeOp::SetValue {
-                            target: target_path,
-                            from: None,
-                            to: crate::xover::units::UnitField::text(v_lo),
-                        };
-                        if let (Ok(st_hi), Ok(st_lo)) =
-                            (apply_ops(&state, &[op_hi]), apply_ops(&state, &[op_lo]))
-                            && let (Ok(m_hi), Ok(m_lo)) = (eval_metric(&st_hi), eval_metric(&st_lo))
-                        {
+                        let st_hi = perturb_state(1.0 + eps);
+                        let st_lo = perturb_state(1.0 - eps);
+                        if let (Ok(m_hi), Ok(m_lo)) = (eval_metric(&st_hi), eval_metric(&st_lo)) {
                             let d_ln = ((1.0 + eps) / (1.0 - eps)).ln();
                             let sens = (m_hi - m_lo) / d_ln;
                             entries.push(SensitivityEntry {
