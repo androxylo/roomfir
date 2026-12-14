@@ -497,7 +497,8 @@ pub fn resolve_driver_impedance(
         return (est.model, format!("zest({})", est.updated_utc));
     }
     if let Some(drv) = project.drivers.get(way) {
-        let model = DriverImpedanceModel::from_driver_spec(drv, side);
+        let is_tw = crate::xover::is_tweeter_way(project, way);
+        let model = DriverImpedanceModel::from_driver_spec_with_role(drv, side, is_tw);
         let src = if drv
             .units
             .get(&side)

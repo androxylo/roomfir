@@ -291,10 +291,9 @@ pub trait AcousticTransceiver {
     }
 
     /// Expected leading silence + capture pre-roll offset in seconds before playback sample 0
-    /// reaches the microphone stream (e.g., 1.55 s for `WasapiHardwareTransceiver`, E2-2).
-    fn lead_offset_s(&self) -> f64 {
-        0.0
-    }
+    /// reaches the microphone stream (e.g., 1.55 s for `WasapiHardwareTransceiver`, E2-2, E3-9).
+    /// Required (no silent 0.0 default) so wrapper transceivers cannot forget to forward it.
+    fn lead_offset_s(&self) -> f64;
 }
 
 /// Validate that a hardware capture duration fits cleanly within `ap-capture`'s 120 s hard limit

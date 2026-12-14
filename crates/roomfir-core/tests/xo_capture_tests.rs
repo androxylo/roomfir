@@ -360,6 +360,9 @@ impl AcousticTransceiver for SpyTransceiver {
     fn capture_rate_hz(&self) -> u32 {
         self.inner.capture_rate_hz()
     }
+    fn lead_offset_s(&self) -> f64 {
+        self.inner.lead_offset_s()
+    }
     fn device_names(&self) -> (String, String) {
         self.inner.device_names()
     }
@@ -727,6 +730,9 @@ fn r7_chirp_fractional_delay_phase_rotation_absent_ref_and_discontinuity_guards(
         fn capture_rate_hz(&self) -> u32 {
             self.0.capture_rate_hz()
         }
+        fn lead_offset_s(&self) -> f64 {
+            self.0.lead_offset_s()
+        }
         fn device_names(&self) -> (String, String) {
             self.0.device_names()
         }
@@ -948,6 +954,9 @@ ways:
         fn capture_rate_hz(&self) -> u32 {
             self.inner.capture_rate_hz()
         }
+        fn lead_offset_s(&self) -> f64 {
+            self.inner.lead_offset_s()
+        }
         fn play_and_capture(
             &mut self,
             l: &[f64],
@@ -1009,4 +1018,178 @@ ways:
     assert!(validate_capture_request(&proj, None, &req_huge).is_err());
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn r3_step1_d11_driver_keyed_roles_and_capture_guards() {
+    use roomfir_core::xover::capture::validate_capture_request_with_store;
+    use roomfir_core::xover::simulate::resolve_driver_impedance;
+    use roomfir_core::xover::validate::{validate_project, validate_state};
+    use roomfir_core::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way, is_tweeter_way_in_state};
+
+    let (root0, store0) = make_temp_project("r3_step1");
+    let mut proj = store0.load_project().unwrap();
+    let st1 = store0.load_state("S0001").unwrap();
+
+    // 1. E3-1: Non-keyword tweeter listed first next to a classified woofer MUST fail safe as tweeter
+    //    AND fail project validation with ambiguous_way_role!
+    for unknown_tw in ["compression", "t1", "beryllium", "hochtoener", "27tdfc", "cd1"] {
+        let mut p = proj.clone();
+        p.speaker.ways = vec![unknown_tw.into(), "woofer".into()];
+        let tw_drv = p.drivers.remove("tweeter").unwrap();
+        p.drivers.insert(unknown_tw.into(), DriverSpec { role: None, datasheet: None, ..tw_drv });
+        p.crossovers[0].between = [unknown_tw.into(), "woofer".into()];
+        assert!(
+            is_tweeter_way(&p, unknown_tw),
+            "E3-1: unclassified '{unknown_tw}' next to woofer must fail-safe as tweeter"
+        );
+        let req = base_req(MeasurementKind::DriverNaked, &[unknown_tw], None);
+        let chk = validate_capture_request(&p, None, &req).expect("should clamp to 800 Hz");
+        assert!(chk.tweeter_floor_clamped && chk.effective_start_hz >= TWEETER_MIN_SWEEP_HZ);
+        let vr = validate_project(&p);
+        assert!(
+            !vr.valid && vr.errors.iter().any(|e| e.code == "ambiguous_way_role"),
+            "E3-1: expected ambiguous_way_role error for [{unknown_tw}, woofer], got {:?}",
+            vr.errors
+        );
+    }
+
+    // 2. E3-2: Mis-typed role on way named 'tweeter' MUST NOT turn off D11 and MUST fail validation!
+    for bad_role in [WayRole::Woofer, WayRole::Fullrange, WayRole::Midrange] {
+        let mut p = proj.clone();
+        p.drivers.get_mut("tweeter").unwrap().role = Some(bad_role);
+        assert!(
+            is_tweeter_way(&p, "tweeter"),
+            "E3-2: role={bad_role:?} on 'tweeter' must NOT disable D11"
+        );
+        let req = base_req(MeasurementKind::DriverNaked, &["tweeter"], None);
+        let chk = validate_capture_request(&p, None, &req).unwrap();
+        assert!(chk.tweeter_floor_clamped && chk.effective_start_hz >= TWEETER_MIN_SWEEP_HZ);
+        let vr = validate_project(&p);
+        assert!(
+            !vr.valid && vr.errors.iter().any(|e| e.code == "role_name_contradiction"),
+            "E3-2: expected role_name_contradiction for role={bad_role:?}, got {:?}",
+            vr.errors
+        );
+    }
+
+    // E3-2b: Both ways set to role: woofer -> validation rejects with missing_tweeter_way and
+    // high-side way still gets D11 protection!
+    {
+        let mut p = proj.clone();
+        p.speaker.ways = vec!["low_unit".into(), "high_unit".into()];
+        let w = p.drivers.remove("woofer").unwrap();
+        let t = p.drivers.remove("tweeter").unwrap();
+        p.drivers.insert("low_unit".into(), DriverSpec { role: Some(WayRole::Woofer), datasheet: None, ..w });
+        p.drivers.insert("high_unit".into(), DriverSpec { role: Some(WayRole::Woofer), datasheet: None, ..t });
+        p.crossovers[0].between = ["low_unit".into(), "high_unit".into()];
+        assert!(is_tweeter_way(&p, "high_unit"), "E3-2: high-side way must fail-safe when project has no tweeter");
+        let vr = validate_project(&p);
+        assert!(
+            !vr.valid && vr.errors.iter().any(|e| e.code == "missing_tweeter_way"),
+            "E3-2: expected missing_tweeter_way error, got {:?}",
+            vr.errors
+        );
+    }
+
+    // 3. E3-3: Swapping state ways.woofer.driver = "tweeter" MUST trigger D11 AND fail validate_state!
+    {
+        let mut swapped = st1.clone();
+        swapped.ways.get_mut("woofer").unwrap().driver = "tweeter".into();
+        swapped.ways.get_mut("tweeter").unwrap().driver = "woofer".into();
+        assert!(
+            is_tweeter_way_in_state(&proj, Some(&swapped), "woofer"),
+            "E3-3: way 'woofer' wired to tweeter driver must be classified as tweeter"
+        );
+        let req_solo = base_req(MeasurementKind::DriverSolo, &["woofer"], Some(&swapped.id));
+        let chk = validate_capture_request(&proj, Some(&swapped), &req_solo).unwrap();
+        assert!(
+            chk.tweeter_floor_clamped && chk.effective_start_hz >= TWEETER_MIN_SWEEP_HZ,
+            "E3-3: driver_solo on way mapped to tweeter driver must clamp to >= 800 Hz"
+        );
+        let sv = validate_state(&swapped, Some(&proj));
+        assert!(
+            !sv.valid && sv.errors.iter().any(|e| e.code == "driver_way_role_mismatch"),
+            "E3-3: expected driver_way_role_mismatch error, got {:?}",
+            sv.errors
+        );
+    }
+
+    // 4. A3-4: 3-way with "dome" midrange (role: None) warns instead of hard-erroring on low-side X2
+    {
+        let mut p3 = proj.clone();
+        p3.speaker.ways = vec!["woofer".into(), "dome".into(), "tweeter".into()];
+        let mid_drv = DriverSpec {
+            model: "3-inch dome midrange".into(),
+            role: None,
+            library: None,
+            nominal_impedance_ohm: Some(8.0),
+            datasheet: None,
+            baffle_position_mm: None,
+            acoustic_depth_mm: None,
+            units: BTreeMap::new(),
+        };
+        p3.drivers.insert("dome".into(), mid_drv);
+        p3.crossovers = vec![
+            CrossoverPoint {
+                id: "X1".into(),
+                between: ["woofer".into(), "dome".into()],
+                target_hz: 600.0,
+                tolerance_oct: 0.2,
+                alignment_intent: None,
+                min_null_depth_db: 20.0,
+            },
+            CrossoverPoint {
+                id: "X2".into(),
+                between: ["dome".into(), "tweeter".into()],
+                target_hz: 3200.0,
+                tolerance_oct: 0.2,
+                alignment_intent: None,
+                min_null_depth_db: 20.0,
+            },
+        ];
+        let vr3 = validate_project(&p3);
+        assert!(vr3.valid, "A3-4: 3-way with dome midrange must not hard-fail: {:?}", vr3.errors);
+        assert!(
+            vr3.warnings.iter().any(|w| w.code == "ambiguous_way_role_order"),
+            "A3-4: expected ambiguous_way_role_order warning, got {:?}",
+            vr3.warnings
+        );
+    }
+
+    // 5. E3-7: resolve_driver_impedance uses tweeter T/S defaults even when role is None (name-inferred)
+    {
+        let root = std::env::temp_dir().join(format!("roomfir_r3_step1_e37_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        proj.drivers.get_mut("tweeter").unwrap().role = None;
+        proj.drivers.get_mut("tweeter").unwrap().datasheet = None;
+        let store = XoProjectStore::init(&root, "e37-test", proj.clone(), Some(st1.clone()), None, AuthorKind::Cli)
+            .unwrap()
+            .value;
+        let (tw_model, _) = resolve_driver_impedance(&store, &proj, Side::Left, "tweeter");
+        assert!(
+            tw_model.fs_hz >= 800.0,
+            "E3-7: name-inferred tweeter without datasheet must use tweeter fs default (>=800 Hz), got {}",
+            tw_model.fs_hz
+        );
+
+        // 6. E3-8 / F2-6: validate_capture_request_with_store rejects nonexistent repeat_of/fir AND 60+60s duration
+        let mut req_bad = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+        req_bad.repeat_of = Some("M9999".into());
+        assert!(validate_capture_request_with_store(Some(&store), &proj, None, &req_bad).is_err());
+        req_bad.repeat_of = None;
+        req_bad.fir = Some("F9999".into());
+        assert!(validate_capture_request_with_store(Some(&store), &proj, None, &req_bad).is_err());
+        req_bad.fir = None;
+        req_bad.duration_s = 40.0;
+        req_bad.xo_detail_sweep = true;
+        req_bad.xo_detail_duration_s = 30.0;
+        assert!(
+            validate_capture_request_with_store(Some(&store), &proj, None, &req_bad).is_err(),
+            "F2-6: combined 40s + 30s sweep must be rejected"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+    let _ = fs::remove_dir_all(&root0);
 }

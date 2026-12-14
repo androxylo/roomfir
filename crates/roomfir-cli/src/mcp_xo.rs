@@ -15,7 +15,7 @@ use roomfir_core::xover::capture::{
     DEFAULT_XO_CAPTURE_DURATION_S, DEFAULT_XO_CAPTURE_END_HZ, DEFAULT_XO_CAPTURE_LEVEL_DBFS,
     DEFAULT_XO_CAPTURE_START_HZ, DEFAULT_XO_DETAIL_DURATION_S, DEFAULT_XO_PLAYBACK_GAIN_DB,
     HARD_MAX_XO_LEVEL_DBFS, XoCaptureRequest, build_capture_wiring_prompt,
-    capture_xo_measurement_live, validate_capture_request,
+    capture_xo_measurement_live, validate_capture_request_with_store,
 };
 use roomfir_core::xover::compare::{compare_measurements, evaluate_iteration_verdict};
 use roomfir_core::xover::crossover::evaluate_crossover;
@@ -503,12 +503,22 @@ fn call_xo_project_init(args: &Value, default_xo_root: Option<&Path>) -> Result<
         };
         let xo_hz = opt_f64(args, "xo_hz")?.unwrap_or(2200.0);
         let mut drivers = BTreeMap::new();
-        for w in &ways {
+        for (idx, w) in ways.iter().enumerate() {
+            // A3-4: assign positional WayRole so 3-ways with "dome"/"horn" midranges validate cleanly.
+            let role = if ways.len() == 1 {
+                Some(roomfir_core::xover::schema::WayRole::Fullrange)
+            } else if idx == 0 {
+                Some(roomfir_core::xover::schema::WayRole::Woofer)
+            } else if idx + 1 == ways.len() {
+                Some(roomfir_core::xover::schema::WayRole::Tweeter)
+            } else {
+                Some(roomfir_core::xover::schema::WayRole::Midrange)
+            };
             drivers.insert(
                 w.clone(),
                 DriverSpec {
                     model: format!("{w} driver"),
-                    role: None,
+                    role,
                     library: None,
                     nominal_impedance_ohm: Some(8.0),
                     datasheet: None,
@@ -1224,7 +1234,12 @@ fn call_xo_measurement_capture(
             Some(sid) => Some(store.load_state(sid)?),
             None => None,
         };
-        let check = validate_capture_request(&proj, st_obj.as_ref(), &req)?;
+        let check = validate_capture_request_with_store(
+            Some(&store),
+            &proj,
+            st_obj.as_ref(),
+            &req,
+        )?;
         let (prompt, prompt_safety) = build_capture_wiring_prompt(&proj, st_obj.as_ref(), &req);
         let safety = check.safety_note.or(prompt_safety);
         return Ok(json!({

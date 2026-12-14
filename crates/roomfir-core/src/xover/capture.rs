@@ -28,7 +28,7 @@ use crate::measure::session::{
     validate_hardware_capture_duration,
 };
 use crate::measure::sweep::{SweepConfig, generate_exponential_sweep};
-use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way};
+use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way_in_state};
 use crate::xover::bands::derive_band_plan;
 use crate::xover::blocks::expand_way;
 use crate::xover::digest::compute_and_store_digest;
@@ -182,7 +182,7 @@ pub fn build_capture_wiring_prompt(
     state: Option<&XoState>,
     req: &XoCaptureRequest,
 ) -> (String, Option<String>) {
-    let is_tw = is_request_tweeter_clamped(req, project);
+    let is_tw = is_request_tweeter_clamped(req, project, state);
     let safety = if is_tw {
         Some(format!(
             "D11 HARD FLOOR: tweeter sweep automatically starts at >= {TWEETER_MIN_SWEEP_HZ:.0} Hz (no override)."
@@ -413,7 +413,7 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     // E2-5: Pass 2 failure or severe mismatch preserves Pass 1 IR cleanly rather than discarding it.
     // E2-8: Tweeter-only detail pass duration is capped at MAX_TWEETER_DETAIL_DURATION_S (8 s).
     let mut xo_detail_meta: Option<(f64, f64, f64, f64, f64, String, String)> = None;
-    let is_tw_clamped = is_request_tweeter_clamped(req, &project);
+    let is_tw_clamped = is_request_tweeter_clamped(req, &project, state.as_ref());
     let eff_detail_dur = if is_tw_clamped && req.xo_detail_duration_s > MAX_TWEETER_DETAIL_DURATION_S {
         warnings.push(format!(
             "D11 THERMAL DWELL CAP: clamped tweeter-only xo_detail_duration_s from {:.1}s to {:.1}s.",
@@ -718,17 +718,27 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     })
 }
 
-fn is_request_tweeter_clamped(req: &XoCaptureRequest, project: &XoProject) -> bool {
+fn is_request_tweeter_clamped(
+    req: &XoCaptureRequest,
+    project: &XoProject,
+    state: Option<&XoState>,
+) -> bool {
     if req.active_ways.is_empty() {
         return false;
     }
-    let has_tweeter = req.active_ways.iter().any(|w| is_tweeter_way(project, w));
+    let has_tweeter = req
+        .active_ways
+        .iter()
+        .any(|w| is_tweeter_way_in_state(project, state, w));
     if !has_tweeter {
         return false;
     }
-    let has_non_tweeter = req.active_ways.iter().any(|w| !is_tweeter_way(project, w));
+    let has_non_tweeter = req
+        .active_ways
+        .iter()
+        .any(|w| !is_tweeter_way_in_state(project, state, w));
     // Any sweep driving a tweeter without a lower way (or any networkless sweep including a tweeter)
-    // is unconditionally subject to the D11 800 Hz hard floor (B-2, E-1, E-3).
+    // is unconditionally subject to the D11 800 Hz hard floor (B-2, E-1, E-3, E3-3).
     !has_non_tweeter || req.kind.is_networkless()
 }
 
@@ -762,13 +772,22 @@ fn check_tweeter_hp_protection(
             state.id
         )
     })?;
+    // E3-3: look up fitted impedance & datasheet using the state-mapped driver first,
+    // falling back to `tweeter_way` only when identical/missing.
+    let drv_key = way_spec.driver.as_str();
     let drv_model = store
-        .and_then(|s| load_impedance_estimate(s, side, tweeter_way).ok().flatten())
+        .and_then(|s| {
+            load_impedance_estimate(s, side, drv_key)
+                .ok()
+                .flatten()
+                .or_else(|| load_impedance_estimate(s, side, tweeter_way).ok().flatten())
+        })
         .map(|z| z.model)
         .or_else(|| {
             project
                 .drivers
-                .get(tweeter_way)
+                .get(drv_key)
+                .or_else(|| project.drivers.get(tweeter_way))
                 .map(|d| DriverImpedanceModel::from_driver_spec_with_role(d, side, true))
         });
 
@@ -970,10 +989,18 @@ pub fn validate_capture_request_with_store(
             req.xo_detail_duration_s
         ));
     }
-    // Check per-pass hardware capture duration against ap-capture's 120 s limit (E2-10, F2-6).
+    // Check per-pass AND combined two-pass hardware capture duration (E2-10, F2-6).
     validate_hardware_capture_duration(req.duration_s + 2.5, 1.5)?;
     if req.xo_detail_sweep {
         validate_hardware_capture_duration(req.xo_detail_duration_s + 2.5, 1.5)?;
+        if req.duration_s + req.xo_detail_duration_s > 60.0 {
+            return Err(format!(
+                "combined two-pass sweep duration ({:.1} s = {:.1} s + {:.1} s) exceeds 60.0 s safety cap",
+                req.duration_s + req.xo_detail_duration_s,
+                req.duration_s,
+                req.xo_detail_duration_s
+            ));
+        }
     }
     if let Some(ref rep) = req.repeat_of {
         validate_xo_id(rep)?;
@@ -1035,14 +1062,17 @@ pub fn validate_capture_request_with_store(
         }
     }
 
-    // D11 tweeter protection (B-2, E-1, E-2, E-3, E-36)
+    // D11 tweeter protection (B-2, E-1, E-2, E-3, E-36, E3-1, E3-2, E3-3)
     let active_tweeters: Vec<&str> = req
         .active_ways
         .iter()
-        .filter(|w| is_tweeter_way(project, w))
+        .filter(|w| is_tweeter_way_in_state(project, state, w))
         .map(String::as_str)
         .collect();
-    let has_non_tweeter = req.active_ways.iter().any(|w| !is_tweeter_way(project, w));
+    let has_non_tweeter = req
+        .active_ways
+        .iter()
+        .any(|w| !is_tweeter_way_in_state(project, state, w));
 
     let mut effective_start_hz = req.start_hz;
     let mut tweeter_floor_required = false;

@@ -16,7 +16,10 @@ use crate::xover::schema::{
     StateKind, TargetGoalKind, WayRole, WaySpec, XoProject, XoState,
 };
 use crate::xover::units::{QuantityKind, UnitError, UnitField};
-use crate::xover::{XO_PROJECT_SCHEMA, XO_STATE_SCHEMA, is_tweeter_name, is_tweeter_way};
+use crate::xover::{
+    XO_PROJECT_SCHEMA, XO_STATE_SCHEMA, has_explicit_tweeter_token, is_non_tweeter_name,
+    is_tweeter_name, is_tweeter_way, is_way_explicitly_classified, project_has_positive_tweeter,
+};
 
 /// Severity of a validation finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +172,42 @@ pub fn validate_project(project: &XoProject) -> ValidationReport {
                 );
             }
         }
+        // E3-2: reject explicit role/name or role/fs contradictions that would disable D11.
+        let way_lower = drv_id.to_ascii_lowercase();
+        if let Some(role) = drv.role {
+            if role != WayRole::Tweeter && has_explicit_tweeter_token(&way_lower) {
+                r.error(
+                    "role_name_contradiction",
+                    format!("drivers.{drv_id}.role"),
+                    format!(
+                        "driver '{drv_id}' has role '{role:?}' contradicting explicit tweeter name '{drv_id}'; set role: tweeter or rename the way"
+                    ),
+                );
+            } else if role != WayRole::Tweeter
+                && role != WayRole::Midrange
+                && drv
+                    .datasheet
+                    .as_ref()
+                    .and_then(|ds| ds.fs_hz)
+                    .is_some_and(|fs| fs > 400.0)
+            {
+                r.error(
+                    "role_name_contradiction",
+                    format!("drivers.{drv_id}.role"),
+                    format!(
+                        "driver '{drv_id}' has role '{role:?}' with tweeter-range datasheet fs > 400 Hz; set role: tweeter (or midrange)"
+                    ),
+                );
+            } else if role == WayRole::Tweeter && is_non_tweeter_name(&way_lower) {
+                r.error(
+                    "role_name_contradiction",
+                    format!("drivers.{drv_id}.role"),
+                    format!(
+                        "driver '{drv_id}' has role 'tweeter' contradicting non-tweeter name '{drv_id}'"
+                    ),
+                );
+            }
+        }
         for (side, unit) in &drv.units {
             if let Some(re) = unit.re_dmm_ohm
                 && (!re.is_finite() || re <= 0.0)
@@ -179,6 +218,34 @@ pub fn validate_project(project: &XoProject) -> ValidationReport {
                     "re_dmm_ohm must be finite and > 0",
                 );
             }
+        }
+    }
+
+    // E3-1 / E3-2: multi-way projects must positively identify at least one tweeter way (or
+    // explicitly classify ambiguous ways via drivers.<way>.role).
+    if project.speaker.ways.len() >= 2 && !project_has_positive_tweeter(project) {
+        let unclassified: Vec<&str> = project
+            .speaker
+            .ways
+            .iter()
+            .filter(|w| !is_way_explicitly_classified(project, w))
+            .map(String::as_str)
+            .collect();
+        if !unclassified.is_empty() {
+            r.error(
+                "ambiguous_way_role",
+                "drivers",
+                format!(
+                    "multi-way project has unclassified way(s) {:?} and no positively-identified tweeter; set drivers.<way>.role explicitly (D11)",
+                    unclassified
+                ),
+            );
+        } else {
+            r.error(
+                "missing_tweeter_way",
+                "drivers",
+                "multi-way project has no way classified as a tweeter; set drivers.<way>.role: tweeter on the HF way (D11)",
+            );
         }
     }
 
@@ -224,13 +291,10 @@ pub fn validate_project(project: &XoProject) -> ValidationReport {
                 ),
             );
         }
-        if project
-            .drivers
-            .get(&xo.between[0])
-            .and_then(|d| d.role)
-            == Some(WayRole::Tweeter)
-            || (project.drivers.get(&xo.between[0]).and_then(|d| d.role).is_none()
-                && crate::xover::is_tweeter_name(&xo.between[0].to_ascii_lowercase()))
+        let lo_role = project.drivers.get(&xo.between[0]).and_then(|d| d.role);
+        let lo_lower = xo.between[0].to_ascii_lowercase();
+        if lo_role == Some(WayRole::Tweeter)
+            || (lo_role.is_none() && has_explicit_tweeter_token(&lo_lower))
         {
             r.error(
                 "invalid_way_role_order",
@@ -238,6 +302,17 @@ pub fn validate_project(project: &XoProject) -> ValidationReport {
                 format!(
                     "crossover '{}' has tweeter way '{}' on the low-frequency side",
                     xo.id, xo.between[0]
+                ),
+            );
+        } else if lo_role.is_none() && is_tweeter_name(&lo_lower) {
+            // A3-4: generic descriptors like "dome" or "horn" can be midranges in 3-way builds;
+            // warn and ask for explicit `drivers.<way>.role` instead of hard-rejecting.
+            r.warn(
+                "ambiguous_way_role_order",
+                format!("{p}.between[0]"),
+                format!(
+                    "crossover '{}' lists '{}' on the low-frequency side without an explicit role; set drivers.{}.role (e.g. 'midrange' or 'tweeter') explicitly",
+                    xo.id, xo.between[0], xo.between[0]
                 ),
             );
         }
@@ -627,14 +702,36 @@ pub fn validate_state_with_history(
                     ),
                 );
             }
-            if let Some(proj) = project
-                && !proj.drivers.contains_key(&way.driver)
-            {
-                r.error(
-                    "unknown_driver",
-                    format!("{way_path}.driver"),
-                    format!("driver '{}' is not defined in project.yaml", way.driver),
-                );
+            if let Some(proj) = project {
+                if !proj.drivers.contains_key(&way.driver) {
+                    r.error(
+                        "unknown_driver",
+                        format!("{way_path}.driver"),
+                        format!("driver '{}' is not defined in project.yaml", way.driver),
+                    );
+                } else if way.driver != *way_id {
+                    // E3-3: reject mapping a tweeter driver into a non-tweeter way (or vice versa)
+                    // so state driver cross-mapping cannot silently bypass D11.
+                    if is_tweeter_way(proj, &way.driver) != is_tweeter_way(proj, way_id) {
+                        r.error(
+                            "driver_way_role_mismatch",
+                            format!("{way_path}.driver"),
+                            format!(
+                                "way '{way_id}' maps driver '{}' across tweeter/non-tweeter roles (D11 safety)",
+                                way.driver
+                            ),
+                        );
+                    } else if proj.drivers.contains_key(way_id) {
+                        r.warn(
+                            "driver_way_mismatch",
+                            format!("{way_path}.driver"),
+                            format!(
+                                "way '{way_id}' references driver '{}' instead of '{way_id}'",
+                                way.driver
+                            ),
+                        );
+                    }
+                }
             }
         }
 

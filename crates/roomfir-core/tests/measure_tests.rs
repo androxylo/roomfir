@@ -460,6 +460,9 @@ fn ses2_ses3_ses4_ses5_duration_limit_preplayback_clip_guard_and_continuous_alig
         fn capture_rate_hz(&self) -> u32 {
             48_000
         }
+        fn lead_offset_s(&self) -> f64 {
+            0.0
+        }
         fn play_and_capture(
             &mut self,
             _: &[f64],
@@ -504,6 +507,9 @@ fn ses2_ses3_ses4_ses5_duration_limit_preplayback_clip_guard_and_continuous_alig
         }
         fn capture_rate_hz(&self) -> u32 {
             self.inner.capture_rate_hz()
+        }
+        fn lead_offset_s(&self) -> f64 {
+            self.inner.lead_offset_s()
         }
         fn play_and_capture(
             &mut self,
@@ -647,6 +653,7 @@ fn review2_h2_rejects_low_snr_silence_late_transient_and_truncated_captures() {
             ("Mock DAC".to_string(), "Mock Mic".to_string())
         }
         fn capture_rate_hz(&self) -> u32 { self.0.capture_rate_hz() }
+        fn lead_offset_s(&self) -> f64 { self.0.lead_offset_s() }
         fn play_and_capture(
             &mut self,
             left_render: &[f64],

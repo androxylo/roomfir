@@ -347,7 +347,7 @@ pub fn estimate_driver_impedance(
         25.0
     };
 
-    let mut prior_model = DriverImpedanceModel::from_driver_spec(drv_spec, side);
+    let mut prior_model = DriverImpedanceModel::from_driver_spec_with_role(drv_spec, side, is_tweeter);
     // Optional vented-box tuning_hz hint when datasheet fs is absent on a woofer (E-13)
     let has_ds = drv_spec.datasheet.is_some();
     if !is_tweeter
