@@ -1,0 +1,90 @@
+# Getting started
+
+This page takes you from a clean checkout to a first designed and verified room-correction filter, then shows how to hand the result to `audiophile_player`. Crossover work starts in the [crossover user guide](crossover/user-guide.md).
+
+## Prerequisites
+
+- Rust 1.88 or newer (workspace `rust-version`, edition 2024).
+- A checkout of [`audiophile_player`](https://github.com/androxylo/audiophile_player) as a sibling directory, `../audiophile_player`. The workspace `Cargo.toml` depends on its `ap-core`, `ap-dsp`, `ap-output-win`, `ap-capture` and `ap-verify` crates by path. See [Architecture](architecture.md#cross-repo-dependency-on-audiophile_player).
+- For live sweeps: Windows with a WASAPI Exclusive-capable DAC and a calibrated USB measurement microphone (UMIK-1 class). Everything else (inspect, design, verify, simulated verification, crossover import/simulation/reports) needs no audio hardware.
+- A REW `.mdat` file, or a pair of mono impulse-response WAVs (left and right), or REW frequency-response `.txt` exports.
+
+## Build and test
+
+```bash
+cargo build --release
+cargo test --workspace
+```
+
+Prebuilt Windows x64 archives are published on [GitHub Releases](https://github.com/androxylo/roomfir/releases). The examples below use `cargo run --release --`; with a built binary, substitute `roomfir`.
+
+## First run
+
+### 1. Inspect
+
+```bash
+cargo run --release -- inspect path/to/rs225_2.mdat
+```
+
+`inspect` reports per-channel speaker topology (2-way or 3-way), low-frequency resonances, decay ridges, harmonic-distortion peaks, guarded nulls and left/right alignment. Add `--json` for machine-readable output. See [Room correction](room-correction.md#inspect).
+
+### 2. Design
+
+```bash
+cargo run --release -- design path/to/rs225_2.mdat
+```
+
+This writes a stable-named bundle into `./filters` (change with `--out`): `ir_352800.f64.wav`, `ir_384000.f64.wav`, `profile.yaml`, `curve.csv`, `peak_expansion.csv`, `report.md` and `rew/*.txt` overlays. The design is staged and checked against criteria C1-C7 before it replaces the live files. If a criterion fails, the live filters are not overwritten and the exit code is `3` unless you pass `--allow-fail`.
+
+### 3. Verify the filter
+
+```bash
+cargo run --release -- verify ./filters/ir_384000.f64.wav
+```
+
+`verify` loads the stereo FIR through `ap-dsp`'s UPOLS convolution engine and checks gain parity, L1 norm, active taps, worst 1/3-octave transient peak expansion and a content hash.
+
+### 4. Verify acoustically (no hardware)
+
+```bash
+cargo run --release -- verify-acoustic --profile ./filters --simulate-seed --json
+```
+
+`--simulate-seed` replays the sweeps against the seed room impulse responses, so you can exercise the whole closed loop offline. The command exits `0` when aggregate criterion C9 passes and `3` otherwise.
+
+### 5. Verify acoustically (live)
+
+```bash
+cargo run --release -- verify-acoustic --profile ./filters --cal-vertical path/to/umik_90deg.txt --confirm-playback
+```
+
+Live sweeps take over the DAC in WASAPI Exclusive mode, so `--confirm-playback` is mandatory. Read [Safety](room-correction.md#safety) first.
+
+### 6. Create a config file
+
+```bash
+cargo run --release -- config-init --out roomfir.toml
+```
+
+`config-init` writes the built-in defaults (all sections, serialized). The shipped [`roomfir.example.toml`](../roomfir.example.toml) is a tuned example, not the defaults; see [Configuration](configuration.md).
+
+## Pairing with `audiophile_player`
+
+`roomfir design` replaces `ir_352800.f64.wav` and `ir_384000.f64.wav` atomically and only when the design passes. Run it from your `roomfir` directory (output goes to `./filters`) or pass an absolute `--out`. Then point the player's configuration at that folder once, and every passing rebuild is picked up automatically. On Windows the player reads `%APPDATA%\audiophile-player\config.toml`:
+
+```toml
+[convolution]
+enabled = true
+dir = 'C:\path\to\roomfir\filters'
+file_352800 = 'C:\path\to\roomfir\filters\ir_352800.f64.wav'
+file_384000 = 'C:\path\to\roomfir\filters\ir_384000.f64.wav'
+```
+
+The player also supplies the engine used for live acoustic verification (`--through-player` routes sweeps through its full audio pipeline).
+
+## Where next
+
+- Correct a room end to end: [Room correction](room-correction.md).
+- Set microphone calibration and tune targets: [Configuration](configuration.md).
+- Build a crossover: [Crossover user guide](crossover/user-guide.md).
+- Drive roomfir from an AI assistant: [MCP reference](mcp-reference.md).
