@@ -51,6 +51,9 @@ pub struct TimingFitResult {
 pub struct StoredTimingFits {
     #[serde(default)]
     pub entries: BTreeMap<String, StoredTimingFitEntry>,
+    /// Append-only history of accepted and drifted timing fits for traceability (C3-7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<StoredTimingFitEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -160,6 +163,38 @@ pub fn fit_relative_delay_with_fs(
     driver_fs_a_hz: Option<f64>,
     driver_fs_b_hz: Option<f64>,
 ) -> Result<TimingFitResult, String> {
+    fit_relative_delay_with_fs_qts(
+        curves_a,
+        curves_b,
+        sum_curves,
+        null_curves,
+        relative_polarity,
+        target_xo_hz,
+        search_half_span_s,
+        prior_tau_s,
+        driver_fs_a_hz,
+        None,
+        driver_fs_b_hz,
+        None,
+    )
+}
+
+/// Variant of [`fit_relative_delay`] accepting both `fs_hz` and `qts` driver datasheet priors (C3-8).
+#[allow(clippy::too_many_arguments)]
+pub fn fit_relative_delay_with_fs_qts(
+    curves_a: &CurvesTable,
+    curves_b: &CurvesTable,
+    sum_curves: &CurvesTable,
+    null_curves: Option<&CurvesTable>,
+    relative_polarity: Polarity,
+    target_xo_hz: f64,
+    search_half_span_s: f64,
+    prior_tau_s: Option<f64>,
+    driver_fs_a_hz: Option<f64>,
+    driver_qts_a: Option<f64>,
+    driver_fs_b_hz: Option<f64>,
+    driver_qts_b: Option<f64>,
+) -> Result<TimingFitResult, String> {
     let n = curves_a.rows.len();
     if curves_b.rows.len() != n || sum_curves.rows.len() != n {
         return Err("timing_fit requires matching curve grid lengths".to_string());
@@ -185,9 +220,11 @@ pub fn fit_relative_delay_with_fs(
 
     // Reconstruct clean minimum-phase on a 384 kHz Hilbert grid extrapolating beyond the usable
     // SNR / D11 window so 48 kHz ADC/Nyquist cliffs and below-800 Hz driver knees do not inject
-    // spurious group delay into HP drivers (C-3, C-26).
-    let mp_a = reconstruct_band_min_phase_rad_with_fs(curves_a, driver_fs_a_hz);
-    let mp_b = reconstruct_band_min_phase_rad_with_fs(curves_b, driver_fs_b_hz);
+    // spurious group delay into HP drivers (C-3, C-26, C3-2, C3-3, C3-8).
+    let mp_a =
+        reconstruct_band_min_phase_rad_with_driver_params(curves_a, driver_fs_a_hz, driver_qts_a);
+    let mp_b =
+        reconstruct_band_min_phase_rad_with_driver_params(curves_b, driver_fs_b_hz, driver_qts_b);
 
     let p_sign = relative_polarity.sign();
     let mut bins = Vec::new();
@@ -464,32 +501,70 @@ pub fn reconstruct_band_min_phase_rad_from_arrays_with_qts(
         20.0 * mag.max(1e-20).log10()
     };
 
-    // Fit rational HP skirt `s(f) = S_asym / (1 + (f/fc)^p)` from two adjacent local slopes
-    // `s1` (at f1) and `s2` (at f2 > f1), using `p = 4` for steep HP skirts (`s1 > 12`, exact
-    // for LR4 = u^4/(1+u^4) and BW2) and `p = 2` for 1st/2nd-order skirts (`s1 <= 12`, exact for
-    // LR2 = u^2/(1+u^2)), without falsely overshooting ideal HP filters (C2-2).
-    let fit_rational_hp = |curve: &[f64]| -> (f64, Option<(f64, f64, f64)>) {
+    // Fit rational HP skirt `s(f) = S_asym / (1 + (f/fc)^p)` across three contiguous windows
+    // above `f_lo_anchor` (C2-2, C3-3).
+    // - When `driver_fs_hz` is known (driver HP2 already divided out), the remaining electrical HP
+    //   is well-described by `p = 4` (LR4/BW2) or `p = 2` (LR2/1st-order).
+    // - When `driver_fs_hz` is unknown, a real tweeter's cascaded `(filter HP) x (driver HP2)`
+    //   bends more gradually (`p in [2.0..4.0]`) toward a higher asymptote (up to 36 dB/oct);
+    //   selecting `p` via the 3rd slope window matches BOTH ideal LR4 (`p=4, S=24`) AND real
+    //   cascaded tweeters (`p=2..3, S up to 36`) without under-extrapolating!
+    let fit_rational_hp = |curve: &[f64], known_fs: bool| -> (f64, Option<(f64, f64, f64)>) {
         let f1_hi = (f_lo_anchor * 1.25).min(4000.0);
         let f2_hi = (f_lo_anchor * 1.60).min(5000.0);
+        let f3_hi = (f_lo_anchor * 2.05).min(6500.0);
         let s1 = fit_slope_in_range(freqs, curve, f_lo_anchor, f1_hi).clamp(-6.0, 42.0);
         let s2 = fit_slope_in_range(freqs, curve, f1_hi, f2_hi).clamp(-6.0, 42.0);
+        let s3 = fit_slope_in_range(freqs, curve, f2_hi, f3_hi).clamp(-6.0, 42.0);
         if f_lo_anchor >= 200.0 && s1 > 4.0 && s2 > 0.5 && (s1 - s2) > 0.25 {
-            let p = if s1 > 12.0 { 4.0_f64 } else { 2.0_f64 };
             let f1 = (f_lo_anchor * f1_hi).sqrt();
             let f2 = (f1_hi * f2_hi).sqrt();
-            let f1_p = f1.powf(p);
-            let f2_p = f2.powf(p);
-            let denom = f2_p / s1 - f1_p / s2;
-            if denom > 1e-6 {
-                let s_asym = (f2_p - f1_p) / denom;
-                let max_asym = if p >= 4.0 { 36.0 } else { 18.0 };
-                if s_asym > s1 + 0.1 && s_asym <= max_asym {
-                    let fc_p = f1_p / (s_asym / s1 - 1.0);
-                    let fc = fc_p.powf(1.0 / p);
-                    if fc.is_finite() && fc >= f_lo_anchor * 0.4 && fc <= f_lo_anchor * 10.0 {
-                        return (s1, Some((s_asym, fc, p)));
-                    }
+            let f3 = (f2_hi * f3_hi).sqrt();
+
+            let candidates: &[f64] = if known_fs {
+                if s1 > 12.0 { &[4.0] } else { &[2.0] }
+            } else {
+                &[2.0, 2.5, 3.0, 3.5, 4.0]
+            };
+
+            let mut best: Option<(f64, f64, f64, f64)> = None; // (err, s_asym, fc, p)
+            for &p in candidates {
+                let f1_p = f1.powf(p);
+                let f2_p = f2.powf(p);
+                let denom = f2_p / s1 - f1_p / s2;
+                if denom <= 1e-6 {
+                    continue;
                 }
+                let raw_asym = (f2_p - f1_p) / denom;
+                let max_asym = if known_fs {
+                    if p >= 4.0 { 36.0 } else { 18.0 }
+                } else {
+                    36.0
+                };
+                if raw_asym <= s1 + 0.1 {
+                    continue;
+                }
+                let s_asym = if !known_fs && raw_asym > max_asym {
+                    max_asym
+                } else if raw_asym > max_asym {
+                    continue;
+                } else {
+                    raw_asym
+                };
+                let fc_p = f1_p / (s_asym / s1 - 1.0);
+                let fc = fc_p.powf(1.0 / p);
+                if !fc.is_finite() || fc < f_lo_anchor * 0.4 || fc > f_lo_anchor * 10.0 {
+                    continue;
+                }
+                let s2_pred = s_asym / (1.0 + (f2 / fc).powf(p));
+                let s3_pred = s_asym / (1.0 + (f3 / fc).powf(p));
+                let err = (s2_pred - s2).abs() + (s3_pred - s3).abs();
+                if best.is_none_or(|b| err < b.0) {
+                    best = Some((err, s_asym, fc, p));
+                }
+            }
+            if let Some((_, s_asym, fc, p)) = best {
+                return (s1, Some((s_asym, fc, p)));
             }
         }
         (s1, None)
@@ -503,23 +578,40 @@ pub fn reconstruct_band_min_phase_rad_from_arrays_with_qts(
             .zip(spl.iter())
             .map(|(&f, &s)| s - hp2_db(f, fs, q_drv))
             .collect();
-        let (s1, rat) = fit_rational_hp(&de_drv);
+        let (s1, rat) = fit_rational_hp(&de_drv, true);
         (s1, rat, Some(fs))
     } else {
-        let (s1, rat) = fit_rational_hp(spl);
+        let (s1, rat) = fit_rational_hp(spl, false);
         (s1, rat, None)
     };
     let spl_at_lo = interp_log_freq(freqs, spl, &[f_lo_anchor])[0];
 
-    // Upper anchor: highest valid frequency <= 18 kHz still above snr_floor (avoids FDW sidelobe floor on LPs)
+    // C3-2: Compute a breakup-free IRLS Whittaker baseline so narrow woofer cone-breakup peaks
+    // (e.g. 4.7 kHz +8 dB) never land on the anchor flank and saturate `hi_slope` at -48 dB/oct.
+    // Pick `f_hi_anchor` as the highest valid bin >= peak - 52 dB that sits near the baseline
+    // (|spl - spl_base| <= 2.5 dB), preserving the measured breakup peak itself while fitting
+    // `hi_slope` on the clean stopband baseline over >= 1.0 octave!
+    let spl_base = crate::xover::digest::compute_whittaker_smooth_baseline(spl, valid);
+    let hf_snr_floor = peak_spl - 52.0;
     let f_hi_anchor = (0..n)
         .rev()
-        .find(|&i| valid[i] && freqs[i] <= 18_000.0 && spl[i] >= snr_floor)
+        .find(|&i| {
+            valid[i]
+                && freqs[i] <= 18_000.0
+                && spl[i] >= hf_snr_floor
+                && (spl[i] - spl_base[i]).abs() <= 2.5
+        })
+        .or_else(|| {
+            (0..n)
+                .rev()
+                .find(|&i| valid[i] && freqs[i] <= 18_000.0 && spl[i] >= snr_floor)
+        })
         .map(|i| freqs[i])
         .unwrap_or(18_000.0)
         .max(f_lo_anchor * 1.5);
-    let hi_slope = fit_slope_in_range(freqs, spl, (f_hi_anchor / 1.30).max(f_lo_anchor), f_hi_anchor)
-        .clamp(-48.0, 6.0);
+    let hi_slope =
+        fit_slope_in_range(freqs, &spl_base, (f_hi_anchor / 1.60).max(f_lo_anchor), f_hi_anchor)
+            .clamp(-36.0, 6.0);
     let spl_at_hi = interp_log_freq(freqs, spl, &[f_hi_anchor])[0];
 
     let fs_hilb = 384_000.0_f64;
@@ -563,7 +655,9 @@ pub fn reconstruct_band_min_phase_rad_from_arrays_with_qts(
             };
             lin_db[k] = (spl_at_lo + base_delta + drv_delta).max(peak_spl - 600.0);
         } else if f > f_hi_anchor {
-            lin_db[k] = (spl_at_hi + hi_slope * (f / f_hi_anchor).log2()).max(peak_spl - 600.0);
+            // C3-2: Soft HF floor (-160 dB below peak) bounds extreme HF extrapolation while
+            // keeping the LF HP skirt floor at -600 dB for accurate tweeter phase.
+            lin_db[k] = (spl_at_hi + hi_slope * (f / f_hi_anchor).log2()).max(peak_spl - 160.0);
         }
     }
 
@@ -618,31 +712,64 @@ pub fn record_timing_fit(
     state_id: &str,
     fit: &mut TimingFitResult,
 ) -> Result<(), String> {
+    record_timing_fit_with_opts(store, side, crossover, position, state_id, fit, false)
+}
+
+/// Variant of [`record_timing_fit`] supporting explicit `accept_drift` (C3-7) so a legitimate
+/// rig/mic reposition can intentionally replace the pinned timing baseline, while re-evaluating
+/// an older state never silently overwrites a newer baseline.
+pub fn record_timing_fit_with_opts(
+    store: &XoProjectStore,
+    side: Side,
+    crossover: &str,
+    position: &str,
+    state_id: &str,
+    fit: &mut TimingFitResult,
+    accept_drift: bool,
+) -> Result<(), String> {
     let _lock = ProjectLock::acquire(store.root())?;
     let mut table = load_stored_timing_fits(store)?;
     let key = StoredTimingFits::key(side, crossover, position);
     if !fit.ambiguous {
+        let parse_state_num = |sid: &str| -> Option<u32> {
+            sid.strip_prefix('S').and_then(|s| s.parse::<u32>().ok())
+        };
+        let mut older_than_baseline = false;
         if let Some(prev) = table.entries.get(&key) {
             fit.previous_tau_ms = Some(prev.tau_ms);
             if (fit.tau_ms - prev.tau_ms).abs() > POSITION_DRIFT_THRESHOLD_MS {
                 fit.position_drift_detected = true;
             }
+            if let (Some(cur_n), Some(prev_n)) =
+                (parse_state_num(state_id), parse_state_num(&prev.state_id))
+                && cur_n < prev_n
+            {
+                older_than_baseline = true;
+            }
         }
-        // C2-7: keep the pinned baseline intact when drift is detected so a drifted measurement
-        // does not overwrite the reference and trigger a second false alarm when returning to position.
-        if !fit.position_drift_detected {
-            table.entries.insert(
-                key,
-                StoredTimingFitEntry {
-                    side,
-                    crossover: crossover.to_string(),
-                    position: position.to_string(),
-                    tau_ms: fit.tau_ms,
-                    acoustic_offset_mm: fit.acoustic_offset_mm,
-                    residual_rms_db: fit.residual_rms_db,
-                    state_id: state_id.to_string(),
-                },
-            );
+        let entry = StoredTimingFitEntry {
+            side,
+            crossover: crossover.to_string(),
+            position: position.to_string(),
+            tau_ms: fit.tau_ms,
+            acoustic_offset_mm: fit.acoustic_offset_mm,
+            residual_rms_db: fit.residual_rms_db,
+            state_id: state_id.to_string(),
+        };
+        // C2-7 / C3-7: Never overwrite the pinned baseline on unaccepted drift OR when
+        // re-evaluating an older state; explicit `accept_drift = true` intentionally re-pins.
+        let should_update_baseline =
+            accept_drift || (!fit.position_drift_detected && !older_than_baseline);
+        let mut dirty = false;
+        if should_update_baseline {
+            table.entries.insert(key, entry.clone());
+            dirty = true;
+        }
+        if table.history.last() != Some(&entry) {
+            table.history.push(entry);
+            dirty = true;
+        }
+        if dirty {
             let yaml = serde_yaml::to_string(&table)
                 .map_err(|e| format!("serialize timing_fits.yaml: {e}"))?;
             atomic_write_str(&store.root().join("drivers/timing_fits.yaml"), &yaml)?;

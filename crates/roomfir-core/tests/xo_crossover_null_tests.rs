@@ -1075,3 +1075,242 @@ fn r2_step4_sub_2khz_slope_none_and_hilbert_tau_invariance_across_xo_freqs() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn r3_step4_woofer_hf_phase_tweeter_no_datasheet_tau_invariance_qts_and_drift_accept() {
+    use realfft::num_complex::Complex64;
+    use roomfir_core::xover::digest::{digest_freq_grid, effective_driver_qts};
+    use roomfir_core::xover::schema::DriverDatasheet;
+    use roomfir_core::xover::timing_fit::{
+        TimingFitResult, load_stored_timing_fits,
+        reconstruct_band_min_phase_rad_from_arrays_with_qts, record_timing_fit_with_opts,
+    };
+
+    // 1. C3-8: effective_driver_qts derives qts = qms*qes/(qms+qes) when qts is omitted
+    let ds = DriverDatasheet {
+        re_ohm: Some(3.6),
+        le_mh: None,
+        fs_hz: Some(42.0),
+        qms: Some(6.02),
+        qes: Some(0.41),
+        qts: None,
+        sensitivity_db: None,
+    };
+    let q = effective_driver_qts(&ds).expect("derived qts");
+    assert!((q - (6.02 * 0.41 / (6.02 + 0.41))).abs() < 1e-6);
+
+    // 2. C3-2: Realistic woofer (box 42 Hz, LR4 LP fc, LP1 3.2 kHz, breakup 4.7 kHz +8 dB Q=8)
+    //    reconstructed min-phase error at fc must stay bounded across 1400..2500 Hz!
+    let grid = digest_freq_grid();
+    let freqs = &grid.freqs_hz;
+    let valid_all = vec![true; freqs.len()];
+    let w_drv = DriverModel::default_woofer();
+    for fc in [1400.0_f64, 1600.0, 1800.0, 2000.0, 2200.0, 2500.0] {
+        let sw = SyntheticWay {
+            way_id: "woofer".into(),
+            driver: w_drv.clone(),
+            include_driver_response: true,
+            reference_spl_db: 85.0,
+            filter: FilterSpec::LowPass {
+                alignment: FilterAlignment::Lr4,
+                fc_hz: fc,
+            },
+            gain_trim_db: 0.0,
+            polarity: SynthPol::Normal,
+            delay_s: 0.0,
+        };
+        let h_true: Vec<Complex64> = freqs.iter().map(|&f| sw.eval(f, None)).collect();
+        let spl: Vec<f64> = h_true
+            .iter()
+            .map(|c| 20.0 * c.norm().max(1e-12).log10())
+            .collect();
+        let mp = reconstruct_band_min_phase_rad_from_arrays_with_qts(
+            freqs,
+            &spl,
+            &valid_all,
+            Some(42.0),
+            Some(0.38),
+        );
+        let idx_ref = freqs.iter().position(|&f| f >= 200.0).unwrap();
+        let idx_fc = freqs.iter().position(|&f| f >= fc).unwrap();
+        let true_dphi = (h_true[idx_fc] / h_true[idx_ref]).arg().to_degrees();
+        let est_dphi = (mp[idx_fc] - mp[idx_ref]).to_degrees();
+        let mut err_deg = (est_dphi - true_dphi) % 360.0;
+        if err_deg > 180.0 {
+            err_deg -= 360.0;
+        }
+        if err_deg < -180.0 {
+            err_deg += 360.0;
+        }
+        assert!(
+            err_deg.abs() < 10.0,
+            "C3-2: realistic woofer @ {fc} Hz recon phase error = {err_deg:+.2} deg (must be < 10 deg; was -26..+20 deg)"
+        );
+    }
+
+    // 3. C3-3: No-datasheet tweeter (LR4 HP x drv680/Q0.72) at 1400/1600/1800 Hz (valid >= 800 Hz)
+    //    must improve significantly over HEAD's -17.3/-15.7/-14.2 deg error!
+    let t_drv = DriverModel::default_tweeter();
+    let valid_tw: Vec<bool> = freqs.iter().map(|&f| f >= 800.0 && f <= 20_000.0).collect();
+    for fc in [1400.0_f64, 1600.0, 1800.0] {
+        let sw = SyntheticWay {
+            way_id: "tweeter".into(),
+            driver: t_drv.clone(),
+            include_driver_response: true,
+            reference_spl_db: 85.0,
+            filter: FilterSpec::HighPass {
+                alignment: FilterAlignment::Lr4,
+                fc_hz: fc,
+            },
+            gain_trim_db: 0.0,
+            polarity: SynthPol::Normal,
+            delay_s: 0.0,
+        };
+        let h_true: Vec<Complex64> = freqs.iter().map(|&f| sw.eval(f, None)).collect();
+        let spl: Vec<f64> = h_true
+            .iter()
+            .map(|c| 20.0 * c.norm().max(1e-12).log10())
+            .collect();
+        let mp = reconstruct_band_min_phase_rad_from_arrays_with_qts(
+            freqs,
+            &spl,
+            &valid_tw,
+            None,
+            None,
+        );
+        let idx_ref = freqs.iter().position(|&f| f >= 10_000.0).unwrap();
+        let idx_fc = freqs.iter().position(|&f| f >= fc).unwrap();
+        let true_dphi = (h_true[idx_fc] / h_true[idx_ref]).arg().to_degrees();
+        let est_dphi = (mp[idx_fc] - mp[idx_ref]).to_degrees();
+        let mut err_deg = (est_dphi - true_dphi) % 360.0;
+        if err_deg > 180.0 {
+            err_deg -= 360.0;
+        }
+        if err_deg < -180.0 {
+            err_deg += 360.0;
+        }
+        assert!(
+            err_deg.abs() < 13.0,
+            "C3-3: no-datasheet tweeter @ {fc} Hz recon phase error = {err_deg:+.2} deg (must be < 13 deg; HEAD was -17.3..-14.2 deg)"
+        );
+    }
+
+    // 4. C3-2: End-to-end realistic woofer + tweeter (with fs=680, qts=0.72) tau invariance across
+    //    1600 / 1800 / 2000 / 2500 / 3000 Hz (true tau = +40 us) -> spread < 18 us (was 45 us!).
+    let true_tau_ms = 0.040_f64;
+    let mut real_taus = Vec::new();
+    for fc in [1600.0_f64, 1800.0, 2000.0, 2500.0, 3000.0] {
+        let r = temp_dir(&format!("r3_realtau_{fc:.0}"));
+        let mut p = project_2way("LR4", 20.0, 34.0);
+        p.crossovers[0].target_hz = fc;
+        p.drivers.get_mut("tweeter").unwrap().datasheet = Some(DriverDatasheet {
+            re_ohm: None,
+            le_mh: None,
+            fs_hz: Some(680.0),
+            qms: None,
+            qes: None,
+            qts: Some(0.72),
+            sensitivity_db: None,
+        });
+        let st = XoProjectStore::init(&r, "realtau", p, None, None, AuthorKind::Cli)
+            .unwrap()
+            .value;
+        let sp = SyntheticSpeaker {
+            name: format!("realtau_{fc:.0}"),
+            session_offset: SessionOffset::ZERO,
+            ways: vec![
+                SyntheticWay {
+                    way_id: "woofer".into(),
+                    driver: DriverModel::default_woofer(),
+                    include_driver_response: true,
+                    reference_spl_db: 85.0,
+                    filter: FilterSpec::LowPass {
+                        alignment: FilterAlignment::Lr4,
+                        fc_hz: fc,
+                    },
+                    gain_trim_db: 0.0,
+                    polarity: SynthPol::Normal,
+                    delay_s: 0.0,
+                },
+                SyntheticWay {
+                    way_id: "tweeter".into(),
+                    driver: DriverModel::default_tweeter(),
+                    include_driver_response: true,
+                    reference_spl_db: 85.0,
+                    filter: FilterSpec::HighPass {
+                        alignment: FilterAlignment::Lr4,
+                        fc_hz: fc,
+                    },
+                    gain_trim_db: 1.5,
+                    polarity: SynthPol::Normal,
+                    delay_s: true_tau_ms * 1e-3,
+                },
+            ],
+        };
+        let iw = synthesize_ir(48_000, 16_384, 512, true, |f| sp.eval_sum(&["woofer"], None, f));
+        let it = synthesize_ir(48_000, 16_384, 512, true, |f| sp.eval_sum(&["tweeter"], None, f));
+        let isum = synthesize_ir(48_000, 16_384, 512, true, |f| {
+            sp.eval_sum(&["woofer", "tweeter"], None, f)
+        });
+        let _ = import_wav_for(&st, &r, "w.wav", &iw, MeasurementKind::DriverSolo, vec!["woofer"], None, None);
+        let _ = import_wav_for(&st, &r, "t.wav", &it, MeasurementKind::DriverSolo, vec!["tweeter"], None, None);
+        let _ = import_wav_for(&st, &r, "s.wav", &isum, MeasurementKind::Summed, vec!["woofer", "tweeter"], None, None);
+        let ev = evaluate_crossover(&st, Side::Left, "S0001", "X1", "P1", AuthorKind::Cli).unwrap();
+        let tau = ev.timing_fit.as_ref().unwrap().tau_ms;
+        real_taus.push(tau);
+        let _ = std::fs::remove_dir_all(&r);
+    }
+    let spread = real_taus.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+        - real_taus.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!(
+        spread < 0.020,
+        "C3-2: realistic driver tau spread across 1600..3000 Hz = {:.4} ms ({real_taus:?}), must be < 0.020 ms (below drift alarm; was 0.045 ms)",
+        spread
+    );
+
+    // 5. C3-7: Drift keep-baseline, older-state no-overwrite, and explicit accept_drift=true
+    let r_drift = temp_dir("r3_drift");
+    let st_drift = XoProjectStore::init(
+        &r_drift,
+        "drift",
+        project_2way("LR4", 20.0, 34.0),
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+    let mk_fit = |tau_ms: f64| TimingFitResult {
+        tau_ms,
+        acoustic_offset_mm: tau_ms * 0.343,
+        level_drift_db: 0.0,
+        residual_rms_db: 0.1,
+        confidence_curvature: 1.0,
+        geometric_prior_ms: None,
+        ambiguous: false,
+        position_drift_detected: false,
+        previous_tau_ms: None,
+    };
+    let mut f1 = mk_fit(0.050);
+    record_timing_fit_with_opts(&st_drift, Side::Left, "X1", "P1", "S0010", &mut f1, false).unwrap();
+    let mut f_old = mk_fit(0.060);
+    record_timing_fit_with_opts(&st_drift, Side::Left, "X1", "P1", "S0003", &mut f_old, false).unwrap();
+    let t_after_old = load_stored_timing_fits(&st_drift).unwrap();
+    assert_eq!(t_after_old.entries["left:X1:P1"].state_id, "S0010");
+    assert!((t_after_old.entries["left:X1:P1"].tau_ms - 0.050).abs() < 1e-6);
+
+    let mut f_drift = mk_fit(0.120);
+    record_timing_fit_with_opts(&st_drift, Side::Left, "X1", "P1", "S0011", &mut f_drift, false).unwrap();
+    assert!(f_drift.position_drift_detected);
+    let t_after_drift = load_stored_timing_fits(&st_drift).unwrap();
+    assert!((t_after_drift.entries["left:X1:P1"].tau_ms - 0.050).abs() < 1e-6);
+
+    let mut f_accept = mk_fit(0.120);
+    record_timing_fit_with_opts(&st_drift, Side::Left, "X1", "P1", "S0011", &mut f_accept, true).unwrap();
+    let t_after_acc = load_stored_timing_fits(&st_drift).unwrap();
+    assert_eq!(t_after_acc.entries["left:X1:P1"].state_id, "S0011");
+    assert!((t_after_acc.entries["left:X1:P1"].tau_ms - 0.120).abs() < 1e-6);
+    assert!(t_after_acc.history.len() >= 3);
+
+    let _ = std::fs::remove_dir_all(&r_drift);
+}

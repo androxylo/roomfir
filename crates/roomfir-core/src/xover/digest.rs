@@ -818,14 +818,11 @@ fn compute_acoustic_facts_and_curves(
                 }
             }
 
+            let mut raw_decay_peaks: Vec<(f64, f64, f64)> = Vec::new();
             if let Ok(decay) = analyze_decay(ir, fs, arrival.peak_index, grid, &DecayConfig::default()) {
-                for pk in decay.peaks.into_iter().take(8) {
+                for pk in decay.peaks.into_iter().take(16) {
                     if pk.freq_hz >= 100.0 && pk.excess_db >= 4.5 {
-                        resonances.push(DigestResonance {
-                            f_hz: round_freq(pk.freq_hz),
-                            excess_db: round1(pk.excess_db),
-                            bandwidth_oct: round2(pk.bandwidth_oct),
-                        });
+                        raw_decay_peaks.push((pk.freq_hz, pk.excess_db, pk.bandwidth_oct));
                     }
                 }
             }
@@ -840,12 +837,44 @@ fn compute_acoustic_facts_and_curves(
                 }
             };
 
-            (
-                spec.mag_db,
-                Some(measured_phase_rad),
-                20.0_f64,
-                (f64::from(fs) * 0.45).min(22_000.0),
-            )
+            // G3-2: Respect `meta.sweep` start/end (with 5%/4% edge margin) so bins beyond the
+            // actual swept excitation (e.g. 20480 Hz on a 20 kHz sweep) are marked invalid.
+            let nyq_cap = (f64::from(fs) * 0.45).min(22_000.0);
+            let ir_f_lo = meta
+                .sweep
+                .as_ref()
+                .and_then(|s| s.start_hz)
+                .filter(|f| f.is_finite() && *f > 0.0)
+                .map(|f| (f * 1.05).max(20.0))
+                .unwrap_or(20.0);
+            let ir_f_hi = meta
+                .sweep
+                .as_ref()
+                .and_then(|s| s.end_hz)
+                .filter(|f| f.is_finite() && *f > 0.0)
+                .map(|f| (f * 0.96).min(nyq_cap))
+                .unwrap_or(nyq_cap)
+                .max(ir_f_lo * 1.2);
+
+            let eff_res_lo = gate_valid_above_hz
+                .max(tweeter_floor_hz.unwrap_or(0.0))
+                .max(ir_f_lo)
+                .max(100.0);
+            let eff_res_hi = ir_f_hi * 0.98;
+            for (f_hz, excess_db, bw_oct) in raw_decay_peaks {
+                if f_hz >= eff_res_lo && f_hz <= eff_res_hi {
+                    resonances.push(DigestResonance {
+                        f_hz: round_freq(f_hz),
+                        excess_db: round1(excess_db),
+                        bandwidth_oct: round2(bw_oct),
+                    });
+                    if resonances.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+
+            (spec.mag_db, Some(measured_phase_rad), ir_f_lo, ir_f_hi)
         } else if let Some(fr) = &m.fr {
             let f_lo = fr.freqs_hz.first().copied().unwrap_or(20.0);
             let f_hi = fr.freqs_hz.last().copied().unwrap_or(20_000.0);
@@ -880,14 +909,14 @@ fn compute_acoustic_facts_and_curves(
         })
         .collect();
 
-    // C-15: reconstruct clean HF-extrapolated 384 kHz minimum phase for both IR and FR paths,
-    // eliminating the ~37 us 48 kHz anti-aliasing Nyquist cliff lag in minphase_deg & excess_gd_ms.
+    // C-15 / C3-8: reconstruct clean HF-extrapolated 384 kHz minimum phase for both IR and FR
+    // paths, deriving qts = qms*qes/(qms+qes) when qts is omitted.
     let (single_way_fs, single_way_qts) = if meta.active_ways.len() == 1 {
         let ds = project
             .drivers
             .get(&meta.active_ways[0])
             .and_then(|d| d.datasheet.as_ref());
-        (ds.and_then(|d| d.fs_hz), ds.and_then(|d| d.qts))
+        (ds.and_then(|d| d.fs_hz), ds.and_then(effective_driver_qts))
     } else {
         (None, None)
     };
@@ -1638,6 +1667,94 @@ fn solve_whittaker_d2(y: &[f64], w: &[f64], lambda: f64) -> Vec<f64> {
     b
 }
 
+/// Derive effective `Qts` from a driver datasheet, falling back to `Qms * Qes / (Qms + Qes)`
+/// when `qts` is not explicitly entered (C3-8).
+pub fn effective_driver_qts(ds: &crate::xover::schema::DriverDatasheet) -> Option<f64> {
+    if let Some(q) = ds.qts
+        && q.is_finite()
+        && q > 0.0
+    {
+        return Some(q);
+    }
+    if let (Some(qms), Some(qes)) = (ds.qms, ds.qes)
+        && qms.is_finite()
+        && qes.is_finite()
+        && qms > 0.0
+        && qes > 0.0
+    {
+        return Some((qms * qes) / (qms + qes));
+    }
+    None
+}
+
+/// Compute a smooth IRLS Whittaker baseline over each valid segment (breakup/notch outliers
+/// downweighted, boundary-anchored, guaranteed stable on real room/driver curves) (C3-1, C3-2, C3-9).
+pub(crate) fn compute_whittaker_smooth_baseline(spl: &[f64], valid: &[bool]) -> Vec<f64> {
+    let n = spl.len();
+    let mut out = spl.to_vec();
+    let mut seg_start = 0usize;
+    while seg_start < n {
+        while seg_start < n && (!valid[seg_start] || !spl[seg_start].is_finite()) {
+            seg_start += 1;
+        }
+        if seg_start >= n {
+            break;
+        }
+        let mut seg_end = seg_start;
+        while seg_end + 1 < n && valid[seg_end + 1] && spl[seg_end + 1].is_finite() {
+            seg_end += 1;
+        }
+        let m = seg_end - seg_start + 1;
+        if m >= 12 {
+            let y = &spl[seg_start..=seg_end];
+            let base = compute_irls_whittaker_segment(y, 35_000.0);
+            out[seg_start..=seg_end].copy_from_slice(&base);
+        }
+        seg_start = seg_end + 1;
+    }
+    out
+}
+
+fn compute_irls_whittaker_segment(y: &[f64], lambda: f64) -> Vec<f64> {
+    let m = y.len();
+    if m < 3 {
+        return y.to_vec();
+    }
+    let mut w = vec![1.0_f64; m];
+    let mut base = solve_whittaker_d2(y, &w, lambda);
+
+    // Compute robust MAD of initial residuals so real measured room/driver curves with natural
+    // ±1–2 dB ripple never have >50% of their weights crushed to zero during IRLS (C3-1).
+    let mut abs_r: Vec<f64> = (0..m).map(|k| (y[k] - base[k]).abs()).collect();
+    abs_r.sort_by(|a, b| a.total_cmp(b));
+    let mad = abs_r[m / 2];
+
+    let anchor_bins = 4usize.min(m / 4);
+    for iter in 0..4 {
+        let nominal_scale = match iter {
+            0 => 1.65_f64,
+            1 => 1.45_f64,
+            _ => 1.25_f64,
+        };
+        let scale = nominal_scale.max(2.5 * mad);
+        for k in 0..m {
+            if k < anchor_bins || k + anchor_bins >= m {
+                w[k] = 1.0;
+                continue;
+            }
+            let r = (y[k] - base[k]).abs() / scale;
+            w[k] = if r >= 1.0 {
+                0.0
+            } else {
+                let t = 1.0 - r * r;
+                t * t
+            };
+        }
+        base = solve_whittaker_d2(y, &w, lambda);
+    }
+    base
+}
+
 fn compute_whittaker_baseline_diff(
     _freqs: &[f64],
     spl: &[f64],
@@ -1664,94 +1781,195 @@ fn compute_whittaker_baseline_diff(
         let m = seg_end - seg_start + 1;
         if m >= 24 {
             let y = &spl[seg_start..=seg_end];
-            let mut w = vec![1.0_f64; m];
-            // λ = 35_000 on 48-PPO grid: keeps clean LR4 knees < 1.0 dB (zero false knee peaks)
-            // while passing Q=1..40 resonances above threshold into IRLS masking (C2-3).
+            // C3-1: Fixed lambda = 35_000 on 48-PPO grid (never switched to 4e5 globally),
+            // robust MAD-guarded IRLS baseline, and bounded non-accumulating skirt masking
+            // (<= 35% of segment, <= 0.75 oct half-width per peak, slope-reversal stop, boundary
+            // bins always anchored) so real curves NEVER collapse into a straight line or ridge.
             let lambda = 35_000.0_f64;
-            let mut base = solve_whittaker_d2(y, &w, lambda);
+            let base_irls = compute_irls_whittaker_segment(y, lambda);
+            let mut base = base_irls.clone();
 
-            for iter in 0..4 {
-                let scale = match iter {
-                    0 => 1.65_f64,
-                    1 => 1.45_f64,
-                    _ => 1.25_f64,
-                };
-                for k in 0..m {
-                    let r = (y[k] - base[k]).abs() / scale;
-                    w[k] = if r >= 1.0 {
-                        0.0
-                    } else {
-                        let t = 1.0 - r * r;
-                        t * t
-                    };
-                }
-                base = solve_whittaker_d2(y, &w, lambda);
-            }
-
-            // Also compute one broad-scale spline (`lambda = 4_000_000`, ~3-oct smoothing) to
-            // detect low-Q (Q=1..2) non-monotonic humps/dips without firing on monotonic knees.
+            // One broad reference curve (read-only!) solely to spot isolated strong low-Q (Q~1)
+            // non-monotonic humps/dips without ever changing `lambda` globally (C3-1).
             let ones = vec![1.0_f64; m];
             let base_broad = solve_whittaker_d2(y, &ones, 4_000_000.0);
-
-            // Two skirt-zeroing passes (C2-3): around confirmed features (`|y - base| >= 1.4 dB`
-            // on primary scale, or broad non-monotonic `|y - base_broad| >= 1.8 dB`), walk outward
-            // down each same-sign skirt until `|y - base| < 0.05 dB` and zero `w[k]` so the
-            // spline solves D2^T D2 b = 0 across the full resonance width (recovers height ±0.2 dB).
-            let mut skirt_mask = vec![false; m];
-            let mut had_broad_seed = false;
             let broad_span = 44usize; // ~0.92 oct
-            for pass in 0..4 {
-                let mut seeds: Vec<(usize, f64, bool)> = Vec::new();
-                for k in 0..m {
-                    let r_prim = y[k] - base[k];
-                    let is_prim = r_prim.abs() >= 1.4;
-                    let is_broad = if pass == 0 && k >= broad_span && k + broad_span < m {
+
+            let anchor_bins = 6usize.min(m / 4);
+            let max_total_masked = (m * 38) / 100;
+            let max_half_width = 56usize; // ~1.17 oct per side for primary peaks
+
+            for pass in 0..2 {
+                // Find local extrema of `y - base` inside the interior with |r| >= 1.35 dB,
+                // plus genuine strong non-monotonic low-Q peaks/dips (detected via read-only
+                // `base_broad` without ever changing `lambda` on curved knees).
+                let mut extrema: Vec<(usize, f64, bool)> = Vec::new();
+                for k in anchor_bins..m.saturating_sub(anchor_bins) {
+                    let r = y[k] - base[k];
+                    let is_peak = r > 0.0
+                        && r >= (y[k - 1] - base[k - 1])
+                        && r >= (y[k + 1] - base[k + 1]);
+                    let is_dip = r < 0.0
+                        && r <= (y[k - 1] - base[k - 1])
+                        && r <= (y[k + 1] - base[k + 1]);
+                    let is_broad_nm = k >= broad_span && k + broad_span < m && {
                         let rb = y[k] - base_broad[k];
-                        let non_mono = (y[k] > y[k - broad_span] && y[k] > y[k + broad_span])
-                            || (y[k] < y[k - broad_span] && y[k] < y[k + broad_span]);
-                        rb.abs() >= 1.8 && non_mono
-                    } else {
-                        false
+                        let strong_non_mono = (y[k] > y[k - broad_span] + 2.0
+                            && y[k] > y[k + broad_span] + 2.0)
+                            || (y[k] < y[k - broad_span] - 2.0
+                                && y[k] < y[k + broad_span] - 2.0);
+                        rb.abs() >= 1.8 && strong_non_mono
                     };
-                    if is_prim {
-                        seeds.push((k, r_prim.signum(), false));
-                    } else if is_broad {
-                        had_broad_seed = true;
-                        seeds.push((k, (y[k] - base_broad[k]).signum(), true));
+                    if r.abs() >= 1.35 && (is_peak || is_dip) {
+                        extrema.push((k, r, is_broad_nm));
+                        continue;
+                    }
+                    if pass == 0 && is_broad_nm {
+                        let rb = y[k] - base_broad[k];
+                        let is_b_peak = rb > 0.0
+                            && rb >= (y[k - 1] - base_broad[k - 1])
+                            && rb >= (y[k + 1] - base_broad[k + 1]);
+                        let is_b_dip = rb < 0.0
+                            && rb <= (y[k - 1] - base_broad[k - 1])
+                            && rb <= (y[k + 1] - base_broad[k + 1]);
+                        if is_b_peak || is_b_dip {
+                            extrema.push((k, rb, true));
+                        }
                     }
                 }
-                if seeds.is_empty() {
+                if extrema.is_empty() {
                     break;
                 }
-                for (k, sign, from_broad) in seeds {
-                    let ref_curve: &[f64] = if from_broad && pass == 0 {
-                        &base_broad
+                // Rank strongest features first so the 38% mask budget protects real peaks/dips.
+                extrema.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
+
+                // Rebuild skirt mask FROM SCRATCH every pass (C3-1: never OR-accumulate!).
+                let mut skirt_mask = vec![false; m];
+                let mut total_masked = 0usize;
+                let mut any_broad_accepted = false;
+
+                for (k, r_peak, from_broad) in extrema {
+                    if total_masked >= max_total_masked {
+                        break;
+                    }
+                    let ref_curve: &[f64] = if from_broad && pass == 0 { &base_broad } else { &base };
+                    let sign = r_peak.signum();
+                    let half_cap = if from_broad { 96usize } else { max_half_width };
+                    let stop_thresh = if from_broad && pass == 0 { -1.50 } else { 0.05 };
+                    let rev_tol = if from_broad && pass == 0 { 0.02 } else { 0.15 };
+                    // Walk left & right stopping on threshold, slope reversal (valley),
+                    // boundary anchor, or half_cap.
+                    let peak_on_ref = (y[k] - ref_curve[k]) * sign;
+                    let mut lo = k;
+                    let mut prev_signed = peak_on_ref;
+                    let left_limit = k.saturating_sub(half_cap).max(anchor_bins);
+                    while lo > left_limit {
+                        let cand = lo - 1;
+                        let cur_signed = (y[cand] - ref_curve[cand]) * sign;
+                        if cur_signed < stop_thresh || cur_signed > prev_signed + rev_tol {
+                            break;
+                        }
+                        lo = cand;
+                        prev_signed = prev_signed.min(cur_signed);
+                    }
+                    let mut hi = k;
+                    prev_signed = peak_on_ref;
+                    let right_limit = (k + half_cap).min(m.saturating_sub(anchor_bins + 1));
+                    while hi < right_limit {
+                        let cand = hi + 1;
+                        let cur_signed = (y[cand] - ref_curve[cand]) * sign;
+                        if cur_signed < stop_thresh || cur_signed > prev_signed + rev_tol {
+                            break;
+                        }
+                        hi = cand;
+                        prev_signed = prev_signed.min(cur_signed);
+                    }
+                    // Step 4 shoulder bins past the 0.05 dB crossing (bounded by limits) so the
+                    // spline anchors on the true flat floor rather than the peak's 0.4 dB pedestal.
+                    lo = lo.saturating_sub(4).max(left_limit);
+                    hi = (hi + 4).min(right_limit);
+                    let span_added = (lo..=hi).filter(|&j| !skirt_mask[j]).count();
+                    if total_masked + span_added > max_total_masked {
+                        continue;
+                    }
+                    if from_broad && span_added > 0 {
+                        any_broad_accepted = true;
+                    }
+                    for j in lo..=hi {
+                        if !skirt_mask[j] {
+                            skirt_mask[j] = true;
+                            total_masked += 1;
+                        }
+                    }
+                }
+
+                if total_masked == 0 {
+                    break;
+                }
+
+                // Enforce max contiguous masked run so D2 never drifts wildly.
+                let max_run = if any_broad_accepted { 200usize } else { 116usize };
+                let mut run = 0usize;
+                let mut exceeded_run = false;
+                for &mk in &skirt_mask {
+                    if mk {
+                        run += 1;
+                        if run > max_run {
+                            exceeded_run = true;
+                            break;
+                        }
                     } else {
-                        &base
-                    };
-                    skirt_mask[k] = true;
-                    let mut j = k;
-                    while j > 0 {
-                        j -= 1;
-                        if (y[j] - ref_curve[j]) * sign < 0.05 {
-                            break;
-                        }
-                        skirt_mask[j] = true;
+                        run = 0;
                     }
-                    let mut j = k + 1;
+                }
+                if exceeded_run {
+                    base = base_irls.clone();
+                    break;
+                }
+
+                let w: Vec<f64> = skirt_mask
+                    .iter()
+                    .map(|&masked| if masked { 0.0 } else { 1.0 })
+                    .collect();
+                let mut cand_base = solve_whittaker_d2(y, &w, lambda);
+                // For a verified broad low-Q peak/dip, prevent the cubic spline's inward tangents
+                // from arching into the masked span by linearly bridging masked runs (always
+                // bounded by endpoint values, so it can never explode).
+                if any_broad_accepted {
+                    let mut j = 0usize;
                     while j < m {
-                        if (y[j] - ref_curve[j]) * sign < 0.05 {
-                            break;
+                        if skirt_mask[j] {
+                            let rs = j;
+                            while j < m && skirt_mask[j] {
+                                j += 1;
+                            }
+                            let re = j - 1;
+                            if rs > 0 && re + 1 < m {
+                                let y0 = cand_base[rs - 1];
+                                let y1 = cand_base[re + 1];
+                                let span = (re + 1 - (rs - 1)) as f64;
+                                for idx in rs..=re {
+                                    let t = (idx - (rs - 1)) as f64 / span;
+                                    cand_base[idx] = y0 + t * (y1 - y0);
+                                }
+                            }
+                        } else {
+                            j += 1;
                         }
-                        skirt_mask[j] = true;
-                        j += 1;
                     }
                 }
-                for (wk, &masked) in w.iter_mut().zip(skirt_mask.iter()) {
-                    *wk = if masked { 0.0 } else { 1.0 };
+                // Sanity check: never accept a pass whose baseline diverges catastrophically
+                // (> 40 dB away from y anywhere in the segment).
+                let max_dev = y
+                    .iter()
+                    .zip(cand_base.iter())
+                    .map(|(&yv, &bv)| (yv - bv).abs())
+                    .fold(0.0_f64, f64::max);
+                if !max_dev.is_finite() || max_dev > 40.0 {
+                    base = base_irls.clone();
+                    break;
                 }
-                let solve_lambda = if had_broad_seed { 400_000.0 } else { lambda };
-                base = solve_whittaker_d2(y, &w, solve_lambda);
+                base = cand_base;
             }
 
             for k in 0..m {

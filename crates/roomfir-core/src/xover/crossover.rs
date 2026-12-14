@@ -10,20 +10,24 @@ use std::f64::consts::PI;
 use realfft::num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 
-use crate::xover::digest::{compute_and_store_digest, load_curves, load_digest, save_digest};
+use crate::xover::digest::{
+    compute_and_store_digest, compute_whittaker_smooth_baseline, effective_driver_qts, load_curves,
+    load_digest, save_digest,
+};
 use crate::xover::ingest::list_measurements;
+use crate::xover::is_tweeter_way;
 use crate::xover::null_test::{
     driver_center_spacing_m, effective_xo_is_quadrature, meas_id_num,
 };
 use crate::xover::schema::{
-    AuthorKind, CrossoverSummary, CurvesTable, FeatureType, MeasurementKind, Polarity, Side,
-    TimingBasis, XoMeasurementMeta,
+    AuthorKind, CrossoverSummary, FeatureType, MeasurementKind, Polarity, Side, TimingBasis,
+    XoMeasurementMeta,
 };
 use crate::xover::store::{ProjectLock, XoProjectStore};
 use crate::xover::timing_fit::{
-    SPEED_OF_SOUND_M_S, StoredTimingFits, TimingFitResult, fit_relative_delay_with_fs,
-    geometric_prior_delay_s, load_stored_timing_fits, reconstruct_band_min_phase_rad_with_fs,
-    record_timing_fit,
+    SPEED_OF_SOUND_M_S, StoredTimingFits, TimingFitResult, fit_relative_delay_with_fs_qts,
+    geometric_prior_delay_s, load_stored_timing_fits,
+    reconstruct_band_min_phase_rad_with_driver_params, record_timing_fit_with_opts,
 };
 
 /// Full result returned by `xo_crossover_evaluate` (§6.5).
@@ -56,6 +60,20 @@ pub fn evaluate_crossover(
     state_id: &str,
     crossover_id: &str,
     position: &str,
+    actor: AuthorKind,
+) -> Result<CrossoverEvaluation, String> {
+    evaluate_crossover_with_opts(store, side, state_id, crossover_id, position, false, actor)
+}
+
+/// Evaluate a crossover point with optional `accept_drift` to explicitly re-pin the timing
+/// baseline after an intentional mic/rig reposition (C3-7).
+pub fn evaluate_crossover_with_opts(
+    store: &XoProjectStore,
+    side: Side,
+    state_id: &str,
+    crossover_id: &str,
+    position: &str,
+    accept_drift: bool,
     actor: AuthorKind,
 ) -> Result<CrossoverEvaluation, String> {
     let project = store.load_project()?;
@@ -207,34 +225,46 @@ pub fn evaluate_crossover(
     };
     let level_at_xo_db = interp_at_freq(&freqs, &mag_a, acoustic_xo_hz) - ref_level;
 
-    // 3. Acoustic slopes (1 to 2 octaves beyond acoustic_xo_hz in stopband direction, C-4, C2-1:
-    //    no hardcoded 800 Hz clamp; return None instead of 0.0 when valid span < 0.35 oct so
-    //    sub-2 kHz tweeters gated at 800 Hz never trigger false SlopeAsymmetry problems)
-    let slope_a = match measure_slope_db_oct_min_span(
-        &curves_a,
+    // 3. Acoustic slopes (1 to 2 octaves beyond acoustic_xo_hz in stopband direction, C-4, C2-1,
+    //    C3-9: fit on the breakup-free Whittaker baseline and require >= 0.6 oct valid span so
+    //    cone breakup in [2*xo, 4*xo] and short sub-2kHz tweeter windows never trigger false
+    //    SlopeAsymmetry problems).
+    let raw_a_all: Vec<f64> = curves_a.rows.iter().map(|r| r.spl_db).collect();
+    let val_a_all: Vec<bool> = curves_a.rows.iter().map(|r| r.valid).collect();
+    let base_a = compute_whittaker_smooth_baseline(&raw_a_all, &val_a_all);
+    let raw_b_all: Vec<f64> = curves_b.rows.iter().map(|r| r.spl_db).collect();
+    let val_b_all: Vec<bool> = curves_b.rows.iter().map(|r| r.valid).collect();
+    let base_b = compute_whittaker_smooth_baseline(&raw_b_all, &val_b_all);
+
+    let slope_a = match measure_slope_on_array_min_span(
+        &freqs,
+        &base_a,
+        &val_a_all,
         acoustic_xo_hz * 2.0,
         (acoustic_xo_hz * 4.0).min(18_000.0),
-        0.35,
+        0.60,
     ) {
         Some(s) => Some(s),
         None => {
             warnings.push(format!(
-                "insufficient valid stopband bins for way '{way_a}' slope above {:.0} Hz",
+                "insufficient valid stopband span (< 0.6 oct) for way '{way_a}' slope above {:.0} Hz",
                 acoustic_xo_hz * 2.0
             ));
             None
         }
     };
-    let slope_b = match measure_slope_db_oct_min_span(
-        &curves_b,
+    let slope_b = match measure_slope_on_array_min_span(
+        &freqs,
+        &base_b,
+        &val_b_all,
         acoustic_xo_hz * 0.25,
         acoustic_xo_hz * 0.5,
-        0.35,
+        0.60,
     ) {
         Some(s) => Some(s),
         None => {
             warnings.push(format!(
-                "insufficient valid stopband bins for way '{way_b}' slope below {:.0} Hz (check D11 floor or gate)",
+                "insufficient valid stopband span (< 0.6 oct) for way '{way_b}' slope below {:.0} Hz (check D11 floor or gate)",
                 acoustic_xo_hz * 0.5
             ));
             None
@@ -277,16 +307,23 @@ pub fn evaluate_crossover(
         .unwrap_or(Polarity::Normal);
     let rel_pol = pol_a.xor(pol_b);
 
-    let driver_fs_a = project
-        .drivers
-        .get(way_a)
-        .and_then(|d| d.datasheet.as_ref())
-        .and_then(|ds| ds.fs_hz);
-    let driver_fs_b = project
-        .drivers
-        .get(way_b)
-        .and_then(|d| d.datasheet.as_ref())
-        .and_then(|ds| ds.fs_hz);
+    let ds_a = project.drivers.get(way_a).and_then(|d| d.datasheet.as_ref());
+    let ds_b = project.drivers.get(way_b).and_then(|d| d.datasheet.as_ref());
+    let driver_fs_a = ds_a.and_then(|ds| ds.fs_hz);
+    let driver_qts_a = ds_a.and_then(effective_driver_qts);
+    let driver_fs_b = ds_b.and_then(|ds| ds.fs_hz);
+    let driver_qts_b = ds_b.and_then(effective_driver_qts);
+
+    // C3-4: Warn when measured acoustic crossover is outside target tolerance.
+    if (acoustic_xo_hz / xo.target_hz).log2().abs() > xo.tolerance_oct {
+        warnings.push(format!(
+            "acoustic crossover {:.0} Hz differs from target {:.0} Hz by {:+.2} oct (> ±{:.2} oct tolerance)",
+            acoustic_xo_hz,
+            xo.target_hz,
+            (acoustic_xo_hz / xo.target_hz).log2(),
+            xo.tolerance_oct
+        ));
+    }
 
     let mut timing_fit_res: Option<TimingFitResult> = None;
 
@@ -296,20 +333,28 @@ pub fn evaluate_crossover(
         {
             (TimingBasis::Acoustic, Some(0.0), 0.0)
         } else if let Some(ref sc) = sum_curves {
+            if is_tweeter_way(&project, way_b) && driver_fs_b.is_none() {
+                warnings.push(format!(
+                    "tweeter '{way_b}' phase below 800 Hz is extrapolated; add drivers.{way_b}.datasheet.fs_hz for best timing-fit accuracy (C3-3)"
+                ));
+            }
             let spacing_m = driver_center_spacing_m(&project, way_a, way_b).unwrap_or(0.2);
             let search_half = spacing_m / SPEED_OF_SOUND_M_S + 0.0005;
             let prior = geometric_prior_delay_s(&project, way_a, way_b, position);
-            match fit_relative_delay_with_fs(
+            // C3-4: Anchor timing fit band on measured `acoustic_xo_hz` rather than nominal `target_hz`.
+            match fit_relative_delay_with_fs_qts(
                 &curves_a,
                 &curves_b,
                 sc,
                 null_curves.as_ref(),
                 rel_pol,
-                xo.target_hz,
+                acoustic_xo_hz,
                 search_half,
                 prior,
                 driver_fs_a,
+                driver_qts_a,
                 driver_fs_b,
+                driver_qts_b,
             ) {
                 Ok(mut fit) => {
                     if fit.ambiguous {
@@ -320,18 +365,25 @@ pub fn evaluate_crossover(
                         timing_fit_res = Some(fit);
                         (TimingBasis::None, None, 0.0)
                     } else {
-                        let _ = record_timing_fit(
+                        let _ = record_timing_fit_with_opts(
                             store,
                             side,
                             crossover_id,
                             position,
                             state_id,
                             &mut fit,
+                            accept_drift,
                         );
                         if fit.position_drift_detected {
                             warnings.push(format!(
-                                "position_drift: fitted tau jumped from {:?} ms to {:.4} ms (> 0.02 ms)",
-                                fit.previous_tau_ms, fit.tau_ms
+                                "position_drift: fitted tau jumped from {:?} ms to {:.4} ms (> 0.02 ms){}",
+                                fit.previous_tau_ms,
+                                fit.tau_ms,
+                                if accept_drift {
+                                    " — accepted as new baseline"
+                                } else {
+                                    " — baseline kept; pass accept_drift=true if mic/rig was intentionally moved"
+                                }
                             ));
                         }
                         let tau_s = fit.tau_ms * 1e-3;
@@ -385,12 +437,12 @@ pub fn evaluate_crossover(
             let mp_a = if use_measured_phase {
                 Vec::new()
             } else {
-                reconstruct_band_min_phase_rad_with_fs(&curves_a, driver_fs_a)
+                reconstruct_band_min_phase_rad_with_driver_params(&curves_a, driver_fs_a, driver_qts_a)
             };
             let mp_b = if use_measured_phase {
                 Vec::new()
             } else {
-                reconstruct_band_min_phase_rad_with_fs(&curves_b, driver_fs_b)
+                reconstruct_band_min_phase_rad_with_driver_params(&curves_b, driver_fs_b, driver_qts_b)
             };
             let mut dphi_deg = vec![0.0; freqs.len()];
             let mut sum_err_sq = Vec::new();
@@ -417,8 +469,8 @@ pub fn evaluate_crossover(
                 if let Some(ref sc) = sum_curves
                     && valid_both[i]
                     && sc.rows[i].valid
-                    && freqs[i] >= xo.target_hz * 0.5
-                    && freqs[i] <= xo.target_hz * 2.0
+                    && freqs[i] >= acoustic_xo_hz * 0.5
+                    && freqs[i] <= acoustic_xo_hz * 2.0
                 {
                     let pred_db = 20.0 * (ha + hb).norm().max(1e-12).log10();
                     let err = pred_db - sc.rows[i].spl_db;
@@ -584,17 +636,20 @@ fn find_crossover_intersection(
     }
 }
 
-fn measure_slope_db_oct_min_span(
-    curves: &CurvesTable,
+fn measure_slope_on_array_min_span(
+    freqs: &[f64],
+    vals: &[f64],
+    valid: &[bool],
     f_lo: f64,
     f_hi: f64,
     min_oct_span: f64,
 ) -> Option<f64> {
-    let pts: Vec<(f64, f64)> = curves
-        .rows
+    let pts: Vec<(f64, f64)> = freqs
         .iter()
-        .filter(|r| r.valid && r.freq_hz >= f_lo && r.freq_hz <= f_hi && r.spl_db_s6.is_finite())
-        .map(|r| (r.freq_hz.log2(), r.spl_db_s6))
+        .zip(vals.iter())
+        .zip(valid.iter())
+        .filter(|&((&f, &v), &ok)| ok && f >= f_lo && f <= f_hi && v.is_finite())
+        .map(|((&f, &v), _)| (f.log2(), v))
         .collect();
     if pts.len() < 8 {
         return None;

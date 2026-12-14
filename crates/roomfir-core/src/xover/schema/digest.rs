@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::xover::schema::{MeasurementKind, Polarity, Side, TimingBasis};
 
 pub const XO_DIGEST_SCHEMA: &str = "roomfir.xo_digest/1";
-pub const DIGEST_VERSION: u32 = 1;
+pub const DIGEST_VERSION: u32 = 2;
 
 /// Response compactness control for MCP/CLI views (Goal G9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

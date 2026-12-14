@@ -18,7 +18,7 @@ use roomfir_core::xover::capture::{
     capture_xo_measurement_live, validate_capture_request_with_store,
 };
 use roomfir_core::xover::compare::{compare_measurements, evaluate_iteration_verdict};
-use roomfir_core::xover::crossover::evaluate_crossover;
+use roomfir_core::xover::crossover::{evaluate_crossover, evaluate_crossover_with_opts};
 use roomfir_core::xover::describe::describe_state;
 use roomfir_core::xover::digest::{
     RefreshScope, compute_and_store_digest, format_digest_detail, load_curves, load_digest,
@@ -1834,7 +1834,16 @@ fn call_xo_timing_fit(args: &Value, default_xo_root: Option<&Path>) -> Result<Va
         let st = store.load_state(&state_id)?;
         let eff_side = resolve_checked_side(args, &st)?;
         let xo = crossover.ok_or_else(|| "project has no crossovers defined".to_string())?;
-        let eval = evaluate_crossover(&store, eff_side, &state_id, &xo, &position, AuthorKind::Mcp)?;
+        let accept_drift = opt_bool(args, "accept_drift")?.unwrap_or(false);
+        let eval = evaluate_crossover_with_opts(
+            &store,
+            eff_side,
+            &state_id,
+            &xo,
+            &position,
+            accept_drift,
+            AuthorKind::Mcp,
+        )?;
         let summary = match &eval.timing_fit {
             Some(tf) => format!(
                 "Timing fit {} ({} {}, pos={}): tau={:+.3} ms, residual={:.2} dB, drift_detected={}.",
@@ -2912,7 +2921,8 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                     "state": { "type": "string" },
                     "crossover": { "type": "string" },
                     "position": { "type": "string" },
-                    "run": { "type": "boolean", "default": true }
+                    "run": { "type": "boolean", "default": true },
+                    "accept_drift": { "type": "boolean", "default": false, "description": "If true, accepts a drifted tau as the new pinned baseline after an intentional mic/rig reposition (C3-7)." }
                 },
                 "required": ["project"]
             }

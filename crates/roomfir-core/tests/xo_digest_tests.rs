@@ -888,3 +888,193 @@ fn r2_step4_lowess_feature_finder_repeat_of_validation_cache_sha_and_solo_stopba
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn r3_step4_whittaker_no_snowball_real_neon_curves_sweep_gate_and_digest_v2() {
+    use roomfir_core::xover::schema::{DIGEST_VERSION, GatingMeta, SweepMeta};
+
+    assert_eq!(DIGEST_VERSION, 2, "C3-10: DIGEST_VERSION must be bumped to 2");
+
+    let grid = digest_freq_grid();
+    let freqs = &grid.freqs_hz;
+    let valid_all = vec![true; freqs.len()];
+    let valid_gated: Vec<bool> = freqs.iter().map(|&f| f >= 333.0 && f <= 19_200.0).collect();
+    let valid_tw: Vec<bool> = freqs.iter().map(|&f| f >= 800.0 && f <= 19_200.0).collect();
+
+    let peaking_db = |f: f64, f0: f64, gain_db: f64, q: f64| -> f64 {
+        let g = 10.0_f64.powf(gain_db.abs() / 20.0);
+        let s = Complex64::new(0.0, f / f0);
+        let s2 = s * s;
+        let (num, den) = if gain_db >= 0.0 {
+            (
+                s2 + s * (g / q) + Complex64::new(1.0, 0.0),
+                s2 + s * (1.0 / q) + Complex64::new(1.0, 0.0),
+            )
+        } else {
+            (
+                s2 + s * (1.0 / q) + Complex64::new(1.0, 0.0),
+                s2 + s * (g / q) + Complex64::new(1.0, 0.0),
+            )
+        };
+        20.0 * (num / den).norm().log10()
+    };
+
+    // 1. C3-1: Woofer LR4 + low-Q baffle hump (ungated & gated >= 333 Hz) must NOT explode to +20/-70 dB!
+    for fc in [1600.0_f64, 2000.0, 2500.0] {
+        let curve: Vec<f64> = freqs
+            .iter()
+            .map(|&f| {
+                let u = f / fc;
+                let lp = 20.0 * (1.0 / (1.0 + u.powi(4))).max(1e-6).log10();
+                85.0 + lp + peaking_db(f, 900.0, 2.5, 0.9)
+            })
+            .collect();
+        for (label, mask) in [("ungated", &valid_all), ("gated>=333", &valid_gated)] {
+            let feats = find_spectral_features(freqs, &curve, mask);
+            for ft in &feats {
+                assert!(
+                    ft.magnitude_db.abs() <= 5.0,
+                    "C3-1: LR4@{fc} + 2.5 dB Q0.9 hump ({label}) exploded to {ft:?}"
+                );
+            }
+        }
+    }
+
+    // 2. C3-1: Clean tweeter LR4 HP x drv(680 Hz, Q=0.72) at 1400/1600/1800 Hz (valid >= 800 Hz)
+    //    must produce ZERO fake features (no -16 dB dip at 994 Hz)!
+    for fc in [1400.0_f64, 1600.0, 1800.0] {
+        let curve: Vec<f64> = freqs
+            .iter()
+            .map(|&f| {
+                let u_f = f / fc;
+                let hp_lr4 = 20.0 * (u_f.powi(4) / (1.0 + u_f.powi(4))).max(1e-6).log10();
+                let u2 = (f / 680.0).powi(2);
+                let drv = 20.0
+                    * (u2 / ((1.0 - u2).powi(2) + u2 / (0.72 * 0.72)).sqrt())
+                        .max(1e-6)
+                        .log10();
+                85.0 + hp_lr4 + drv
+            })
+            .collect();
+        let feats = find_spectral_features(freqs, &curve, &valid_tw);
+        assert!(
+            feats.is_empty(),
+            "C3-1: clean tweeter LR4@{fc} x drv680 (valid>=800) must produce 0 fake features, got: {feats:?}"
+        );
+    }
+
+    // 3. C3-1: Real neon curves (when sibling crossover repo is present) must NEVER explode!
+    let neon_meas = std::path::Path::new(r"c:\Users\andro\work\crossover\neon.xoproj\measurements");
+    if neon_meas.is_dir() {
+        for mid in ["M0001", "M0004", "M0005", "M0011", "M0012"] {
+            let csv_path = neon_meas.join(mid).join("curves.csv");
+            if let Ok(txt) = std::fs::read_to_string(&csv_path) {
+                let mut f_vec = Vec::new();
+                let mut s_vec = Vec::new();
+                let mut v_vec = Vec::new();
+                for line in txt.lines() {
+                    if line.starts_with('#') || line.starts_with("freq_hz") || line.trim().is_empty() {
+                        continue;
+                    }
+                    let cols: Vec<&str> = line.split(',').collect();
+                    if cols.len() >= 8 {
+                        if let (Ok(f), Ok(s24), Ok(v)) = (
+                            cols[0].parse::<f64>(),
+                            cols[3].parse::<f64>(),
+                            cols[7].parse::<u8>(),
+                        ) {
+                            f_vec.push(f);
+                            s_vec.push(s24);
+                            v_vec.push(v != 0);
+                        }
+                    }
+                }
+                let feats = find_spectral_features(&f_vec, &s_vec, &v_vec);
+                for ft in &feats {
+                    assert!(
+                        ft.magnitude_db.abs() <= 24.0,
+                        "C3-1: real neon {mid} produced runaway feature {ft:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // 4. G3-2: IR-path valid range respects meta.sweep.end_hz and filters decay peaks below gate!
+    let root = temp_dir("r3_step4_g3_2");
+    let store = XoProjectStore::init(&root, "r3s4", sample_project_2way(), None, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+    let spk = GoldenScenarios::lr4_aligned();
+    // Inject a 160 Hz ringing resonance (below 333 Hz gate) + 20.2 kHz ringing (above 20 kHz sweep)
+    let mut ir = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk.eval_sum(&["woofer", "tweeter"], None, f)
+    });
+    for (i, s) in ir.iter_mut().enumerate().skip(512) {
+        let t = (i - 512) as f64 / 48_000.0;
+        *s += 0.08 * (-t * 20.0).exp() * (2.0 * std::f64::consts::PI * 160.0 * t).sin();
+        *s += 0.05 * (-t * 40.0).exp() * (2.0 * std::f64::consts::PI * 20_200.0 * t).sin();
+    }
+    let wav = root.join("gated_sweep.wav");
+    write_mono_f32_wav(&wav, 48_000, &ir).unwrap();
+    let mid = import_measurements(
+        &store,
+        &wav,
+        &[ImportMappingItem {
+            rew_index: 0,
+            side: Side::Left,
+            state: Some("S0001".into()),
+            session: Some("SE0001".into()),
+            kind: MeasurementKind::Summed,
+            active_ways: vec!["woofer".into(), "tweeter".into()],
+            inactive_handling: InactiveHandling::Disconnected,
+            polarity_override: BTreeMap::new(),
+            crossover: None,
+            position: "P1".into(),
+            angle: None,
+            drive: None,
+            timing: None,
+            gating: Some(GatingMeta { window_ms: 4.5 }),
+            mounting: None,
+            probe: None,
+            fir: None,
+            conditions: None,
+            repeat_of: None,
+        }],
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value[0]
+        .id
+        .clone();
+    // Stamp meta.sweep (20..20000 Hz) as live capture does
+    let mut meta = roomfir_core::xover::ingest::load_measurement_meta(&store, &mid).unwrap();
+    meta.sweep = Some(SweepMeta {
+        start_hz: Some(20.0),
+        end_hz: Some(20_000.0),
+        length_s: Some(2.0),
+    });
+    std::fs::write(
+        store.root().join("measurements").join(&mid).join("meta.yaml"),
+        serde_yaml::to_string(&meta).unwrap(),
+    )
+    .unwrap();
+    let dig = compute_and_store_digest(&store, &mid, true, AuthorKind::Cli)
+        .unwrap()
+        .digest;
+    let curves = load_curves(&store, &mid).unwrap();
+    assert!(
+        curves.rows.iter().filter(|r| r.freq_hz >= 20_000.0).all(|r| !r.valid),
+        "G3-2: bins >= 20 kHz on a 20 kHz sweep must be marked valid=false"
+    );
+    assert!(
+        dig.facts
+            .resonances
+            .iter()
+            .all(|r| r.f_hz >= dig.quality.gate_valid_above_hz && r.f_hz <= 19_200.0),
+        "G3-2: resonances must be restricted to [gate_valid_above_hz, sweep_end*0.96], got: {:?}",
+        dig.facts.resonances
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
