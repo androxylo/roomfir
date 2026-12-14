@@ -90,6 +90,9 @@ pub struct PairFirRequest {
     /// Explicitly bypass the suspected-network-fault refusal guard (default `false`).
     #[serde(default)]
     pub force_ignore_network_fault: bool,
+    /// Explicitly bypass the in-band FIR-friendliness refusal guard (default `false`, D3-6).
+    #[serde(default)]
+    pub force_ignore_fir_friendliness: bool,
 }
 
 fn default_band_hz() -> [f64; 2] {
@@ -118,6 +121,7 @@ impl Default for PairFirRequest {
             linear_phase: false,
             taps: default_taps(),
             force_ignore_network_fault: false,
+            force_ignore_fir_friendliness: false,
         }
     }
 }
@@ -279,12 +283,6 @@ pub fn design_pair_matching_fir(
                 pair_check.summary
             ));
         }
-        if !pair_check.fir_friendly && !req.force_ignore_network_fault {
-            return Err(format!(
-                "Refusing to design L/R matching FIR: pair mismatch at '{pos}' between {left_state} and {right_state} is NOT FIR-friendly ({}). Fix the underlying discrepancy first, or pass force_ignore_network_fault=true to override.",
-                pair_check.summary
-            ));
-        }
         let has_decomp = pair_check
             .bands
             .iter()
@@ -394,6 +392,31 @@ pub fn design_pair_matching_fir(
     if eff_hi <= eff_lo * 1.1 {
         return Err(format!(
             "effective correction band [{eff_lo:.0}, {eff_hi:.0}] Hz is empty after gate-validity floor ({max_gate_valid_hz:.0} Hz)"
+        ));
+    }
+
+    // Guard 2b (D3-6): Evaluate FIR-friendliness strictly INSIDE the effective correction band
+    // `[eff_lo, eff_hi]` (not on out-of-band 19 kHz dispersion or sub-gate LF differences).
+    let per_channel_scale = match req.target_mode {
+        PairFirTargetMode::Average => 0.5,
+        PairFirTargetMode::Left | PairFirTargetMode::Right => 1.0,
+    };
+    let inband_peak_needed_db = (0..n)
+        .filter(|&i| valid_mask[i] && freqs[i] >= eff_lo && freqs[i] <= eff_hi)
+        .map(|i| smoothed_diff[i].abs() * per_channel_scale)
+        .fold(0.0_f64, f64::max);
+    let max_needed_delta_db = (0..n)
+        .filter(|&i| valid_mask[i] && freqs[i] >= eff_lo && freqs[i] <= eff_hi)
+        .map(|i| smoothed_diff[i].abs())
+        .fold(0.0_f64, f64::max);
+    if max_needed_delta_db > req.max_correction_db.max(3.0)
+        && inband_peak_needed_db > req.max_correction_db * 0.99
+        && !req.force_ignore_fir_friendliness
+        && !req.force_ignore_network_fault
+    {
+        return Err(format!(
+            "Refusing to design L/R matching FIR: in-band [{eff_lo:.0}-{eff_hi:.0} Hz] L/R mismatch is NOT FIR-friendly (peak |L-R|={max_needed_delta_db:.2} dB requires {:.2} dB/ch > {:.2} dB FIR cap). Fix the underlying discrepancy first, or pass force_ignore_fir_friendliness=true to override.",
+            inband_peak_needed_db, req.max_correction_db
         ));
     }
 

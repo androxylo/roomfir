@@ -369,6 +369,13 @@ pub fn reconcile_problems_for_digest(
         .as_ref()
         .map(|n| n.crossover.as_str())
         .or_else(|| digest.crossover_eval.as_ref().map(|c| c.crossover.as_str()));
+    let curves = crate::xover::digest::load_curves(store, &digest.measurement).ok();
+    let rep_sigma = project
+        .measurement
+        .repeatability
+        .get(&digest.side)
+        .and_then(|m| m.values().next())
+        .and_then(|r| r.repositioned_sigma_db.or(r.static_sigma_db));
     reconcile_detected_problems_scoped(
         store,
         ProblemSide::from(digest.side),
@@ -377,8 +384,41 @@ pub fn reconcile_problems_for_digest(
         &detected,
         &scope_kinds,
         observed_crossover,
+        Some((digest, curves.as_ref())),
+        rep_sigma,
         actor,
     )
+}
+
+/// Rebuild `problems.yaml` from scratch by replaying all measurement digests in numeric ID order
+/// to repair legacy ledgers corrupted by pre-fix collision/duplicate bugs (G3-17).
+pub fn rebuild_problems_ledger(
+    store: &XoProjectStore,
+    actor: AuthorKind,
+) -> Result<ProblemsLedger, String> {
+    let project = store.load_project()?;
+    let bands = crate::xover::bands::derive_band_plan(&project);
+    let mut all = crate::xover::ingest::list_measurements(store)?;
+    all.sort_by(|a, b| {
+        crate::xover::null_test::meas_id_num(&a.id)
+            .cmp(&crate::xover::null_test::meas_id_num(&b.id))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    // Reset problems.yaml to an empty ledger inside ProjectLock before replaying
+    {
+        let _lock = ProjectLock::acquire(store.root())?;
+        let empty = ProblemsLedger::default();
+        save_problems_ledger(store, &empty)?;
+    }
+    for m in &all {
+        if m.fir.is_some() {
+            continue;
+        }
+        if let Ok(dig) = crate::xover::digest::load_digest(store, &m.id) {
+            let _ = reconcile_problems_for_digest(store, &dig, &project, &bands, actor);
+        }
+    }
+    load_problems_ledger(store)
 }
 
 /// Reconcile ONLY null-test problems (`ShallowNull`, `XoOffset`) from a `null_reverse` digest
@@ -406,6 +446,8 @@ pub fn reconcile_null_problems(
         &detected,
         &scope_kinds,
         Some(nt.crossover.as_str()),
+        Some((digest, None)),
+        None,
         actor,
     )
 }
@@ -439,6 +481,8 @@ pub fn reconcile_crossover_problems(
         &detected,
         &scope_kinds,
         Some(ce.crossover.as_str()),
+        Some((digest, None)),
+        None,
         actor,
     )
 }
@@ -461,6 +505,8 @@ pub fn reconcile_detected_problems(
         detected,
         observable_kinds,
         None,
+        None,
+        None,
         actor,
     )
 }
@@ -474,6 +520,8 @@ fn reconcile_detected_problems_scoped(
     detected: &[DetectedProblem],
     observable_kinds: &[ProblemKind],
     observed_crossover: Option<&str>,
+    observing_digest: Option<(&XoDigest, Option<&crate::xover::schema::CurvesTable>)>,
+    rep_sigma_db: Option<f64>,
     actor: AuthorKind,
 ) -> Result<ProblemsDelta, String> {
     let _lock = ProjectLock::acquire(store.root())?;
@@ -537,24 +585,21 @@ fn reconcile_detected_problems_scoped(
             if entry.status.is_sticky() {
                 continue;
             }
-            // Idempotence guard (D-10): if this exact measurement already recorded this observation, skip.
-            let already_recorded = match entry.history.last() {
-                Some(h) => {
-                    h.measurement == measurement_id
-                        && h.trend != ProblemStatus::Resolved
-                        && (h.value - det.value).abs() < 1e-6
-                }
-                None => {
-                    entry.opened.measurement == measurement_id
-                        && (entry.opened.value - det.value).abs() < 1e-6
-                }
-            };
+            // Idempotence guard (D-10, D3-11): if this exact measurement already appears in the
+            // entry's opened record or ANY history entry (not just `.last()`), skip so legacy
+            // collapsed ledgers do not emit spurious duplicates/regressions on replay.
+            let already_recorded = entry.opened.measurement == measurement_id
+                || entry
+                    .history
+                    .iter()
+                    .any(|h| h.measurement == measurement_id && h.trend != ProblemStatus::Resolved);
             if already_recorded {
                 continue;
             }
 
             // D-6 / D2-11: A previously Resolved problem that recurs is ALWAYS Regressed (including
             // PairMismatch recurrence so delta is never silently empty).
+            let eps = rep_sigma_db.map(|s| (2.0 * s).max(0.25)).unwrap_or(0.25);
             let trend = if entry.kind == ProblemKind::PairMismatch {
                 if entry.status == ProblemStatus::Resolved {
                     delta.regressed.push(entry.id.clone());
@@ -567,7 +612,7 @@ fn reconcile_detected_problems_scoped(
                         .map(|h| h.value)
                         .unwrap_or(entry.opened.value);
                     let (is_better, is_worse) =
-                        compare_problem_values(entry.kind, prev_val, det.value);
+                        compare_problem_values_eps(entry.kind, prev_val, det.value, eps);
                     if is_better {
                         delta.improved.push(entry.id.clone());
                     } else if is_worse {
@@ -586,7 +631,8 @@ fn reconcile_detected_problems_scoped(
                     .find(|h| h.trend != ProblemStatus::Resolved)
                     .map(|h| h.value)
                     .unwrap_or(entry.opened.value);
-                let (is_better, is_worse) = compare_problem_values(entry.kind, prev_val, det.value);
+                let (is_better, is_worse) =
+                    compare_problem_values_eps(entry.kind, prev_val, det.value, eps);
                 if is_better {
                     delta.improved.push(entry.id.clone());
                     ProblemStatus::Improving
@@ -657,6 +703,14 @@ fn reconcile_detected_problems_scoped(
             continue;
         }
         if entry.status == ProblemStatus::DeferredToFir && entry.kind != ProblemKind::PairMismatch {
+            continue;
+        }
+        // G3-1 / D3-7: NEVER resolve a problem whose frequency range or band is NOT observable
+        // in the new digest (e.g. a 4.5 ms gated capture valid >= 333 Hz must NEVER mark
+        // 40-300 Hz peaks, B1 tilt, or B2 shelf as "Resolved"!).
+        if let Some((obs_dig, obs_curves)) = observing_digest
+            && !is_problem_observable_in_digest(entry, obs_dig, obs_curves)
+        {
             continue;
         }
         entry.status = ProblemStatus::Resolved;
@@ -755,8 +809,51 @@ fn kinds_observable_by_digest(digest: &XoDigest) -> Vec<ProblemKind> {
     kinds
 }
 
-fn compare_problem_values(kind: ProblemKind, prev: f64, curr: f64) -> (bool, bool) {
-    let eps = 0.25;
+fn is_problem_observable_in_digest(
+    entry: &ProblemEntry,
+    digest: &XoDigest,
+    curves: Option<&crate::xover::schema::CurvesTable>,
+) -> bool {
+    // Non-frequency-range kinds (e.g. DataQuality) are always observable by any digest.
+    if entry.kind == ProblemKind::DataQuality {
+        return true;
+    }
+    // Band-level problems: if the band itself has InvalidData / NotApplicable verdict, unobservable!
+    if let Some(ref b_name) = entry.band
+        && let Some(be) = digest
+            .evaluation
+            .bands
+            .iter()
+            .find(|b| &b.name == b_name || &b.id == b_name)
+        && matches!(be.verdict, BandVerdict::InvalidData | BandVerdict::NotApplicable)
+    {
+        return false;
+    }
+    let [lo, hi] = entry.range_hz;
+    if let Some(ct) = curves {
+        let mut total = 0usize;
+        let mut valid_cnt = 0usize;
+        for r in &ct.rows {
+            if r.freq_hz >= lo && r.freq_hz <= hi {
+                total += 1;
+                if r.valid {
+                    valid_cnt += 1;
+                }
+            }
+        }
+        if total > 0 && (valid_cnt as f64) < 0.70 * (total as f64) {
+            return false;
+        }
+    } else if digest.quality.gate_valid_above_hz > 0.0
+        && lo < digest.quality.gate_valid_above_hz
+        && hi <= digest.quality.gate_valid_above_hz * 1.35
+    {
+        return false;
+    }
+    true
+}
+
+fn compare_problem_values_eps(kind: ProblemKind, prev: f64, curr: f64, eps: f64) -> (bool, bool) {
     match kind {
         // For shallow_null, values are negative dB (e.g. -12 -> -17 is DEEPER = BETTER!)
         ProblemKind::ShallowNull => (curr < prev - eps, curr > prev + eps),

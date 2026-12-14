@@ -35,7 +35,8 @@ use roomfir_core::xover::pair_fir::{
 };
 use roomfir_core::xover::plan::{build_measurement_plan, project_status, suggest_next_steps};
 use roomfir_core::xover::problems::{
-    load_problems_ledger, reconcile_problems_for_digest, update_problem_status,
+    load_problems_ledger, rebuild_problems_ledger, reconcile_problems_for_digest,
+    update_problem_status,
 };
 use roomfir_core::xover::provenance::now_utc_iso8601;
 use roomfir_core::xover::repo::{
@@ -1641,6 +1642,13 @@ fn call_xo_iteration_verdict(
 
 fn call_xo_problems(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
     let (store, _) = open_from_args(args, default_xo_root)?;
+    if opt_bool(args, "rebuild")?.unwrap_or(false) {
+        let rebuilt = rebuild_problems_ledger(&store, AuthorKind::Mcp)?;
+        return Ok(json!({
+            "summary": format!("Rebuilt problems ledger from measurement digests ({} problem(s)).", rebuilt.problems.len()),
+            "problems": rebuilt.problems,
+        }));
+    }
     if let Some(pid) = opt_str(args, "problem_id")? {
         let status_str = require_str(args, "set_status")?;
         let status: ProblemStatus = serde_json::from_value(Value::String(status_str.to_string()))
@@ -2077,6 +2085,9 @@ fn call_xo_pair_fir(args: &Value, default_xo_root: Option<&Path>) -> Result<Valu
     }
     if let Some(force) = opt_bool(args, "force_ignore_network_fault")? {
         req.force_ignore_network_fault = force;
+    }
+    if let Some(force_fir) = opt_bool(args, "force_ignore_fir_friendliness")? {
+        req.force_ignore_fir_friendliness = force_fir;
     }
 
     let res = design_pair_matching_fir(&store, &req, AuthorKind::Mcp)?;

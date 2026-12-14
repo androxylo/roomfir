@@ -103,7 +103,8 @@ pub fn compare_measurements(
             meta_b.side.as_str()
         ));
     }
-    let comparability_issues = check_comparability(&meta_a, &meta_b, state_diff.as_ref());
+    let comparability_issues =
+        check_comparability(&meta_a, &meta_b, &dig_a, &dig_b, state_diff.as_ref());
     let mut reasons = comparability_issues.clone();
     if !reasons.is_empty() && !force {
         let comp = build_not_comparable(
@@ -120,7 +121,16 @@ pub fn compare_measurements(
         return Ok(comp);
     }
 
-    // Determine repeatability threshold per band (§7.3)
+    // D3-9: Restrict band scoring to frequencies valid in BOTH measurements (above max gate floor)
+    // so forced gated-vs-ungated comparisons never manufacture fake LF/mid improvements.
+    let min_common_valid_hz = dig_a
+        .quality
+        .gate_valid_above_hz
+        .max(dig_b.quality.gate_valid_above_hz);
+
+    // Determine repeatability threshold per band (§7.3, D3-8: always keep the frequency-dependent
+    // HF floor even when a static repeatability sigma is present so 0.19 dB woofer sigma cannot
+    // turn minor 10-20 kHz air-band drift into a significant verdict!).
     let has_rep_baseline = project
         .measurement
         .repeatability
@@ -137,20 +147,18 @@ pub fn compare_measurements(
 
     let threshold_for_band = |b: &BandSpec| -> f64 {
         let f_center = (b.range_hz[0] * b.range_hz[1]).sqrt();
+        let tier_floor = if f_center >= 5000.0 { 0.8 } else { 0.3 };
         if let Some(sig) = rep_sigma {
-            (2.0 * sig).max(0.25)
-        } else if f_center >= 5000.0 {
-            0.8
+            (2.0 * sig).max(tier_floor)
         } else {
-            0.3
+            tier_floor
         }
     };
 
-    // 2. Choose normalization band unaffected by the changed way (§7.4 step 2)
-    //    For single-driver measurements (driver_solo, driver_naked, naked_probe) and null_reverse,
-    //    there is NO unaffected way to anchor level against — normalizing on 300-3000 Hz would
-    //    erase L-pad/attenuation edits (D-1). Keep level_mean_db un-normalized and score shape-only
-    //    dev_rms_db inside the active way's passband (D2-1).
+    // 2. Choose normalization band unaffected by the changed way (§7.4 step 2, G3-6)
+    //    For single-driver measurements, null_reverse, or multi-way edits where BOTH/ALL ways
+    //    changed (so no unaffected passband exists), skip normalization rather than normalizing
+    //    on 300-3000 Hz across the changed crossover and labeling it "unaffected".
     let changed_ways = changed_ways_from_diff(state_diff.as_ref());
     let is_single_driver = matches!(
         meta_a.kind,
@@ -159,14 +167,13 @@ pub fn compare_measurements(
     let skip_norm = is_single_driver || meta_a.kind == MeasurementKind::NullReverse;
     let (norm_report, offset_db) = if skip_norm {
         (None, 0.0)
-    } else {
-        let norm_band = choose_normalization_band(
-            &project,
-            &bands,
-            &changed_ways,
-            meta_a.kind,
-            &meta_a.active_ways,
-        );
+    } else if let Some(norm_band) = choose_normalization_band(
+        &project,
+        &bands,
+        &changed_ways,
+        meta_a.kind,
+        &meta_a.active_ways,
+    ) {
         let norm_thresh = threshold_for_band(&norm_band);
         let (off, resid) = compute_normalization(&curves_a, &curves_b, &norm_band);
         let ok = resid <= norm_thresh;
@@ -189,6 +196,11 @@ pub fn compare_measurements(
             }),
             off,
         )
+    } else {
+        reasons.push(
+            "multiple ways changed: no unaffected passband available for level normalization (comparing un-normalized curves)".to_string(),
+        );
+        (None, 0.0)
     };
 
     // 3b. Session naked-control drift check (§7.4 step 3b)
@@ -266,28 +278,96 @@ pub fn compare_measurements(
         }
     } else {
         // Acoustic response deltas (with normalization offset applied to B).
-        // D2-1: for single-driver kinds (driver_solo / driver_naked / naked_probe), score shape-only
-        // dev_rms_db (each measurement relative to its own passband ref_level_db) and ONLY inside
-        // the active way's passband so pure L-pad level edits never produce false Mixed/Regressed
-        // flatness verdicts, while level_mean_db still reports the un-normalized level change.
-        let solo_passband_name = if is_single_driver && meta_a.active_ways.len() == 1 {
-            Some(format!("{}_passband", meta_a.active_ways[0]))
+        // D2-1 / D3-3: for single-driver kinds, score shape-only dev_rms_db (each measurement
+        // relative to its own passband ref_level_db) in `<way>_passband` AND any adjacent `xo:*`
+        // band touching that way (falling back to non-LF bands on custom band plans) so pure
+        // L-pad shifts stay NoSignificantChange while Zobel/breakup fixes in the crossover region
+        // are scored accurately!
+        let solo_way = if is_single_driver && meta_a.active_ways.len() == 1 {
+            Some(meta_a.active_ways[0].as_str())
         } else {
             None
         };
+        let solo_passband_name = solo_way.map(|w| format!("{w}_passband"));
+        let solo_touching_xos: BTreeSet<String> = solo_way
+            .map(|w| {
+                project
+                    .crossovers
+                    .iter()
+                    .filter(|x| x.between[0] == w || x.between[1] == w)
+                    .map(|x| format!("xo:{}", x.id))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let has_named_solo_band = solo_passband_name
+            .as_deref()
+            .is_some_and(|pb| bands.iter().any(|b| b.name == pb))
+            || bands.iter().any(|b| solo_touching_xos.contains(&b.name));
+
+        // D3-8: When a single way changed on a summed measurement, identify bands far into that
+        // way's stopband (where a circuit change on that way cannot physically reach) so minor
+        // drift there is flagged rather than driving the verdict.
+        let single_changed_way = if !is_single_driver && changed_ways.len() == 1 {
+            changed_ways.iter().next().map(String::as_str)
+        } else {
+            None
+        };
+        let is_far_stopband_of_changed = |band: &BandSpec| -> bool {
+            let Some(cw) = single_changed_way else {
+                return false;
+            };
+            let max_upper_xo = project
+                .crossovers
+                .iter()
+                .filter(|x| x.between[0] == cw)
+                .map(|x| x.target_hz)
+                .fold(None, |acc: Option<f64>, f| Some(acc.map_or(f, |a| a.max(f))));
+            let min_lower_xo = project
+                .crossovers
+                .iter()
+                .filter(|x| x.between[1] == cw)
+                .map(|x| x.target_hz)
+                .fold(None, |acc: Option<f64>, f| Some(acc.map_or(f, |a| a.min(f))));
+            if let Some(hi_xo) = max_upper_xo
+                && band.range_hz[0] >= hi_xo * 2.5
+            {
+                return true;
+            }
+            if let Some(lo_xo) = min_lower_xo
+                && band.range_hz[1] <= lo_xo * 0.4
+            {
+                return true;
+            }
+            false
+        };
+
+        let mut scored_band_count = 0usize;
         for band in &bands {
-            let thresh = threshold_for_band(band);
-            let Some(stats_a) = band_target_stats(&curves_a, band, &project, dig_a.facts.ref_level_db, 0.0)
+            // D3-9: Skip bands whose range lies entirely below the common gate validity floor
+            if band.range_hz[1] <= min_common_valid_hz {
+                continue;
+            }
+            let eff_band = BandSpec {
+                range_hz: [band.range_hz[0].max(min_common_valid_hz), band.range_hz[1]],
+                ..band.clone()
+            };
+            let thresh = threshold_for_band(&eff_band);
+            let Some(stats_a) =
+                band_target_stats(&curves_a, &eff_band, &project, dig_a.facts.ref_level_db, 0.0)
             else {
                 continue;
             };
-            let Some(stats_b_raw) =
-                band_target_stats(&curves_b, band, &project, dig_a.facts.ref_level_db, offset_db)
-            else {
+            let Some(stats_b_raw) = band_target_stats(
+                &curves_b,
+                &eff_band,
+                &project,
+                dig_a.facts.ref_level_db,
+                offset_db,
+            ) else {
                 continue;
             };
             let stats_b_shape = if is_single_driver {
-                band_target_stats(&curves_b, band, &project, dig_b.facts.ref_level_db, 0.0)
+                band_target_stats(&curves_b, &eff_band, &project, dig_b.facts.ref_level_db, 0.0)
                     .unwrap_or_else(|| stats_b_raw.clone())
             } else {
                 stats_b_raw.clone()
@@ -296,11 +376,17 @@ pub fn compare_measurements(
             let d_rms = stats_b_shape.dev_rms_db - stats_a.dev_rms_db;
             let sig_rms = d_rms.abs() >= thresh;
             let better_rms = d_rms < 0.0;
-            let in_solo_passband = solo_passband_name
-                .as_deref()
-                .map(|pb| band.name == pb)
-                .unwrap_or(true);
-            if !is_single_driver || in_solo_passband {
+            let in_solo_scope = if !is_single_driver {
+                true
+            } else if has_named_solo_band {
+                solo_passband_name.as_deref() == Some(band.name.as_str())
+                    || solo_touching_xos.contains(&band.name)
+            } else {
+                band.range_hz[1] > 200.0
+            };
+            let far_stopband = is_far_stopband_of_changed(band);
+            if in_solo_scope {
+                scored_band_count += 1;
                 band_deltas.push(BandDelta {
                     id: band.id.clone(),
                     metric: "dev_rms_db".to_string(),
@@ -312,12 +398,22 @@ pub fn compare_measurements(
                     better: better_rms,
                 });
                 if sig_rms {
-                    let w = priority_weight(VerdictPriority::OnAxisFlatness);
-                    let mag = (d_rms.abs() / thresh).min(5.0) * w;
-                    if better_rms {
-                        better_score += mag;
+                    if far_stopband {
+                        reasons.push(format!(
+                            "drift in far stopband {} ({}) ({:+.2} dB) excluded from verdict for single-way '{}' edit (D3-8)",
+                            band.id,
+                            band.name,
+                            d_rms,
+                            single_changed_way.unwrap_or("?")
+                        ));
                     } else {
-                        worse_score += mag;
+                        let w = priority_weight(VerdictPriority::OnAxisFlatness);
+                        let mag = (d_rms.abs() / thresh).min(5.0) * w;
+                        if better_rms {
+                            better_score += mag;
+                        } else {
+                            worse_score += mag;
+                        }
                     }
                 }
             }
@@ -364,6 +460,11 @@ pub fn compare_measurements(
                     }
                 }
             }
+        }
+        if is_single_driver && scored_band_count == 0 {
+            reasons.push(
+                "informational: no band scored for single-driver comparison (D3-3)".to_string(),
+            );
         }
     }
 
@@ -591,8 +692,9 @@ pub fn evaluate_iteration_verdict(
     let project = store.load_project()?;
     let all = list_measurements(store)?;
 
-    // D2-4: group measurements by `(kind_rank, crossover, canonical active_ways set)` so 3-way X1/X2
-    // null_reverse and pair_sum measurements are each matched to their corresponding counterpart.
+    // D2-4 / D3-1: group measurements by `(kind_rank, crossover_for_kind, canonical active_ways)`.
+    // For `Summed`, `crossover` is optional metadata so normalize it to `None` (never drop summed
+    // pairs when one measurement carries `crossover: X1` and the other has `None`!).
     type GroupKey = (u8, Option<String>, Vec<String>);
     let group_key_of = |x: &XoMeasurementMeta| -> GroupKey {
         let kind_rank = match x.kind {
@@ -601,10 +703,14 @@ pub fn evaluate_iteration_verdict(
             MeasurementKind::PairSum => 2,
             _ => 9,
         };
+        let xo_key = match x.kind {
+            MeasurementKind::NullReverse | MeasurementKind::PairSum => x.crossover.clone(),
+            _ => None,
+        };
         let mut ways = x.active_ways.clone();
         ways.sort();
         ways.dedup();
-        (kind_rank, x.crossover.clone(), ways)
+        (kind_rank, xo_key, ways)
     };
     let latest_by_group = |st: &str| -> BTreeMap<GroupKey, XoMeasurementMeta> {
         let mut groups: BTreeMap<GroupKey, XoMeasurementMeta> = BTreeMap::new();
@@ -635,10 +741,28 @@ pub fn evaluate_iteration_verdict(
     let groups_a = latest_by_group(state_a);
     let groups_b = latest_by_group(state_b);
     let mut comps = Vec::new();
+    let mut unmatched_anomalies: Vec<String> = Vec::new();
     for (key, ma) in &groups_a {
         if let Some(mb) = groups_b.get(key) {
             let c = compare_measurements(store, &ma.id, &mb.id, false, None, actor)?.value;
             comps.push(c);
+        } else {
+            unmatched_anomalies.push(format!(
+                "no counterpart in {state_b} for {:?} ({}, ways={:?}) from {state_a}",
+                ma.kind,
+                ma.crossover.as_deref().unwrap_or("none"),
+                ma.active_ways
+            ));
+        }
+    }
+    for (key, mb) in &groups_b {
+        if !groups_a.contains_key(key) {
+            unmatched_anomalies.push(format!(
+                "no counterpart in {state_a} for {:?} ({}, ways={:?}) from {state_b}",
+                mb.kind,
+                mb.crossover.as_deref().unwrap_or("none"),
+                mb.active_ways
+            ));
         }
     }
 
@@ -660,7 +784,7 @@ pub fn evaluate_iteration_verdict(
     let mut any_regressed = false;
     let mut top_priority_regressed = false;
     let mut min_conf = ConfidenceLevel::High;
-    let mut anomalies = Vec::new();
+    let mut anomalies = unmatched_anomalies;
 
     let mut not_comparable_count = 0usize;
     for c in &comps {
@@ -766,6 +890,8 @@ pub fn evaluate_iteration_verdict(
 fn check_comparability(
     a: &XoMeasurementMeta,
     b: &XoMeasurementMeta,
+    dig_a: &XoDigest,
+    dig_b: &XoDigest,
     state_diff: Option<&ComparisonStateDiff>,
 ) -> Vec<String> {
     let mut reasons = Vec::new();
@@ -791,8 +917,12 @@ fn check_comparability(
             a.active_ways, b.active_ways
         ));
     }
-    // D2-4: reject crossover mismatch (e.g. X1 vs X2 null_reverse/pair_sum)
-    if a.crossover != b.crossover && (a.crossover.is_some() || b.crossover.is_some()) {
+    // D2-4 / D3-1: reject crossover mismatch ONLY for crossover-specific kinds (NullReverse, PairSum).
+    // For Summed/single-driver kinds, `crossover` is optional metadata and must not block comparison.
+    if matches!(a.kind, MeasurementKind::NullReverse | MeasurementKind::PairSum)
+        && a.crossover != b.crossover
+        && (a.crossover.is_some() || b.crossover.is_some())
+    {
         reasons.push(format!(
             "different crossovers ({:?} vs {:?})",
             a.crossover, b.crossover
@@ -803,6 +933,73 @@ fn check_comparability(
         reasons.push(format!(
             "different FIR tags ({:?} vs {:?}); passive vs post-FIR comparisons require force=true",
             a.fir, b.fir
+        ));
+    }
+    // G3-4 / D3-9: Reject cross-rig / cross-gate / cross-timing / cross-config comparisons unless forced.
+    match (&a.gating, &b.gating) {
+        (Some(ga), Some(gb)) => {
+            let ratio = (ga.window_ms - gb.window_ms).abs() / ga.window_ms.max(gb.window_ms).max(0.1);
+            if ratio > 0.15 {
+                reasons.push(format!(
+                    "different gating windows ({:.2} ms vs {:.2} ms)",
+                    ga.window_ms, gb.window_ms
+                ));
+            }
+        }
+        (Some(ga), None) => {
+            reasons.push(format!(
+                "gating mismatch (gated {:.2} ms vs ungated)",
+                ga.window_ms
+            ));
+        }
+        (None, Some(gb)) => {
+            reasons.push(format!(
+                "gating mismatch (ungated vs gated {:.2} ms)",
+                gb.window_ms
+            ));
+        }
+        (None, None) => {}
+    }
+    let ga_hz = dig_a.quality.gate_valid_above_hz;
+    let gb_hz = dig_b.quality.gate_valid_above_hz;
+    if ga_hz > 0.0
+        && gb_hz > 0.0
+        && (ga_hz - gb_hz).abs() / ga_hz.max(gb_hz) > 0.25
+        && !reasons.iter().any(|r| r.contains("gating"))
+    {
+        reasons.push(format!(
+            "different gate validity floors ({ga_hz:.0} Hz vs {gb_hz:.0} Hz)"
+        ));
+    }
+    if a.timing.reference != b.timing.reference {
+        reasons.push(format!(
+            "different timing bases ({:?} vs {:?})",
+            a.timing.reference, b.timing.reference
+        ));
+    }
+    if !a.source.format.is_empty()
+        && !b.source.format.is_empty()
+        && !a.source.format.eq_ignore_ascii_case(&b.source.format)
+    {
+        reasons.push(format!(
+            "different source formats ('{}' vs '{}')",
+            a.source.format, b.source.format
+        ));
+    }
+    if let (Some(ma), Some(mb)) = (&a.mic, &b.mic)
+        && !ma.cal.is_empty()
+        && !mb.cal.is_empty()
+        && ma.cal != mb.cal
+    {
+        reasons.push(format!(
+            "different mic calibrations ('{}' vs '{}')",
+            ma.cal, mb.cal
+        ));
+    }
+    if dig_a.analyzer.config_sha != dig_b.analyzer.config_sha {
+        reasons.push(format!(
+            "different analyzer config_sha ({} vs {}); refresh digests before comparing",
+            dig_a.analyzer.config_sha, dig_b.analyzer.config_sha
         ));
     }
     if let (Some(aa), Some(ab)) = (a.angle, b.angle)
@@ -937,15 +1134,23 @@ fn choose_normalization_band(
     changed_ways: &BTreeSet<String>,
     kind: MeasurementKind,
     active_ways: &[String],
-) -> BandSpec {
+) -> Option<BandSpec> {
     let ref_fallback = BandSpec {
         id: "ref".to_string(),
         name: "ref_band".to_string(),
         range_hz: project.goals.target.ref_band_hz,
         rationale: None,
     };
-    if kind == MeasurementKind::DriverSolo || changed_ways.len() != 1 {
-        return ref_fallback;
+    if kind == MeasurementKind::DriverSolo {
+        return None;
+    }
+    if changed_ways.is_empty() {
+        return Some(ref_fallback);
+    }
+    if changed_ways.len() != 1 {
+        // G3-6: When multiple ways changed, NO passband is unaffected; do not normalize on
+        // 300-3000 Hz (which straddles the changed crossover) and mislabel it "unaffected".
+        return None;
     }
     let changed = changed_ways.iter().next().unwrap();
     let active_set: BTreeSet<&str> = active_ways.iter().map(String::as_str).collect();
@@ -973,9 +1178,9 @@ fn choose_normalization_band(
         }
     }
     if let Some((_, b)) = best_band {
-        return b.clone();
+        return Some(b.clone());
     }
-    ref_fallback
+    Some(ref_fallback)
 }
 
 fn compute_normalization(a: &CurvesTable, b: &CurvesTable, band: &BandSpec) -> (f64, f64) {
@@ -1128,7 +1333,13 @@ fn evaluate_expectation(
         });
     }
 
-    // Level mean delta & target deviation in specified band_hz
+    // Level mean delta & target deviation in specified band_hz (D3-4: for single-driver kinds,
+    // compute shape-only dev_b relative to dig_b.facts.ref_level_db so L-pad level edits do not
+    // falsify a `dev_rms_db Unchanged` hypothesis!).
+    let is_single_driver_hyp = matches!(
+        meta.kind,
+        MeasurementKind::DriverSolo | MeasurementKind::DriverNaked | MeasurementKind::NakedProbe
+    );
     let range = exp.band_hz.unwrap_or([300.0, 3000.0]);
     let mut diffs = Vec::new();
     let mut dev_a = Vec::new();
@@ -1137,7 +1348,11 @@ fn evaluate_expectation(
         if ra.valid && rb.valid && ra.freq_hz >= range[0] && ra.freq_hz <= range[1] {
             diffs.push((rb.spl_db_s6 + offset_db) - ra.spl_db_s6);
             dev_a.push(ra.spl_db_s6 - dig_a.facts.ref_level_db);
-            dev_b.push((rb.spl_db_s6 + offset_db) - dig_a.facts.ref_level_db);
+            if is_single_driver_hyp {
+                dev_b.push(rb.spl_db_s6 - dig_b.facts.ref_level_db);
+            } else {
+                dev_b.push((rb.spl_db_s6 + offset_db) - dig_a.facts.ref_level_db);
+            }
         }
     }
     if diffs.is_empty() {

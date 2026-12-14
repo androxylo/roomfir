@@ -604,7 +604,15 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
             cal: mic_cal
                 .map(|c| c.source_name.clone())
                 .unwrap_or_else(|| if cal_applied { "applied".to_string() } else { "uncalibrated".to_string() }),
-            cal_sha256: None,
+            cal_sha256: mic_cal.map(|c| {
+                let mut buf = Vec::with_capacity(c.freqs_hz.len() * 16 + c.source_name.len());
+                buf.extend_from_slice(c.source_name.as_bytes());
+                for (&f, &db) in c.freqs_hz.iter().zip(c.gain_db.iter()) {
+                    buf.extend_from_slice(&f.to_le_bytes());
+                    buf.extend_from_slice(&db.to_le_bytes());
+                }
+                crate::xover::provenance::sha256_bytes(&buf)
+            }),
             angle_deg: req.mic_angle_deg,
         }),
         conditions: req.conditions.clone(),

@@ -1322,3 +1322,203 @@ fn r2_step5_solo_lpad_verdict_dev_rms_hypothesis_problem_collision_stale_guard_a
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn r3_step6_summed_crossover_tag_gating_unobservable_ledger_stopband_and_rebuild() {
+    use roomfir_core::xover::bands::derive_band_plan;
+    use roomfir_core::xover::digest::compute_and_store_digest;
+    use roomfir_core::xover::problems::{
+        DetectedProblem, rebuild_problems_ledger, reconcile_detected_problems,
+        reconcile_problems_for_digest,
+    };
+    use roomfir_core::xover::schema::{GatingMeta, MicMeta, ProblemSeverity};
+
+    let root = temp_dir("r3_step6");
+    let store = make_x7_store(&root);
+    let proj = store.load_project().unwrap();
+
+    let spk = GoldenScenarios::lr4_aligned();
+    let ir_sum = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk.eval_sum(&["woofer", "tweeter"], None, f)
+    });
+
+    // 1. D3-1: Summed measurement with crossover=None vs summed with crossover=Some("X1") MUST be
+    //    comparable (NOT NotComparable!) AND matched by evaluate_iteration_verdict!
+    let s3 = store
+        .create_state_from_ops(
+            "S0001",
+            vec![ChangeOp::AddBlock {
+                way: "tweeter".into(),
+                after: "start".into(),
+                block: NetworkItem::Block(BlockSpec {
+                    block: BlockKind::SeriesResistor,
+                    id: "T_TRIM".into(),
+                    order: None,
+                    topology: None,
+                    role: None,
+                    kind: None,
+                    target: None,
+                    target_hz: None,
+                    target_db: None,
+                    mode: None,
+                    alignment_intent: None,
+                    intent: None,
+                    bypassed: None,
+                    parts: BTreeMap::from([(
+                        "R".into(),
+                        ImpedanceExpr::Part(PartSpec {
+                            r: Some(UnitField::text("2.2R")),
+                            ..PartSpec::default()
+                        }),
+                    )]),
+                }),
+            }],
+            "tweeter trim".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            true,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+    let m_none = import_ir(
+        &store,
+        &root,
+        "s1_sum_none.wav",
+        &ir_sum,
+        Side::Left,
+        Some("S0001"),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+        "P1",
+    );
+    let m_x1 = import_ir(
+        &store,
+        &root,
+        "s3_sum_x1.wav",
+        &ir_sum,
+        Side::Left,
+        Some(&s3.id),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        Some("X1"),
+        None,
+        "P1",
+    );
+    let cmp_xo = compare_measurements(&store, &m_none, &m_x1, false, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+    assert_ne!(
+        cmp_xo.verdict,
+        VerdictKind::NotComparable,
+        "D3-1: summed None vs Some(X1) must be comparable: {:?}",
+        cmp_xo.reasons
+    );
+    let iter_rep =
+        evaluate_iteration_verdict(&store, Side::Left, "S0001", &s3.id, "P1", AuthorKind::Cli)
+            .unwrap();
+    assert_eq!(iter_rep.comparisons.len(), 1, "D3-1: iteration verdict must match summed None vs Some(X1)");
+
+    // 2. G3-4 / D3-9: Ungated vs 4.5 ms gated comparison MUST be NotComparable (unless forced)!
+    let m_gated = import_ir(
+        &store,
+        &root,
+        "s3_sum_gated.wav",
+        &ir_sum,
+        Side::Left,
+        Some(&s3.id),
+        "SE0001",
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        Some("X1"),
+        None,
+        "P1",
+    );
+    let mut meta_g = roomfir_core::xover::ingest::load_measurement_meta(&store, &m_gated).unwrap();
+    meta_g.gating = Some(GatingMeta { window_ms: 4.5 });
+    // Also set mic.cal to test G3-10 (applied mic cal must NOT say "mic calibration state is Unknown")
+    meta_g.mic = Some(MicMeta {
+        cal: "7211809.txt".into(),
+        cal_sha256: Some("abc123".into()),
+        angle_deg: Some(0.0),
+    });
+    std::fs::write(
+        store.root().join("measurements").join(&m_gated).join("meta.yaml"),
+        serde_yaml::to_string(&meta_g).unwrap(),
+    )
+    .unwrap();
+    let dig_g = compute_and_store_digest(&store, &m_gated, true, AuthorKind::Cli)
+        .unwrap()
+        .digest;
+    assert!(
+        !dig_g.quality.reasons.iter().any(|r| r.contains("mic calibration state is")),
+        "G3-10: applied mic.cal='7211809.txt' must not report Unknown mic cal: {:?}",
+        dig_g.quality.reasons
+    );
+
+    let cmp_gate = compare_measurements(&store, &m_none, &m_gated, false, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
+    assert_eq!(
+        cmp_gate.verdict,
+        VerdictKind::NotComparable,
+        "G3-4/D3-9: ungated vs 4.5 ms gated must be NotComparable"
+    );
+    assert!(
+        cmp_gate.reasons.iter().any(|r| r.contains("gating")),
+        "D3-9: expected gating mismatch reason, got: {:?}",
+        cmp_gate.reasons
+    );
+
+    // 3. G3-1 / D3-7: 4.5 ms gated capture (valid >= 333 Hz) MUST NOT resolve an open 80-150 Hz LF peak!
+    let lf_prob = DetectedProblem {
+        side: ProblemSide::Left,
+        kind: ProblemKind::Peak,
+        crossover: None,
+        band: Some("lf".into()),
+        range_hz: [70.0, 140.0],
+        title: "LF room peak at 100 Hz (+6.0 dB)".into(),
+        severity: ProblemSeverity::High,
+        value: 6.0,
+        initial_status: ProblemStatus::Open,
+    };
+    let _ = reconcile_detected_problems(
+        &store,
+        ProblemSide::Left,
+        Some("S0001"),
+        &m_none,
+        &[lf_prob],
+        &[ProblemKind::Peak],
+        AuthorKind::Cli,
+    )
+    .unwrap();
+    let bands = derive_band_plan(&proj);
+    let delta_g = reconcile_problems_for_digest(&store, &dig_g, &proj, &bands, AuthorKind::Cli).unwrap();
+    assert!(
+        delta_g.resolved.is_empty(),
+        "G3-1/D3-7: 4.5 ms gated capture (>=333 Hz) must NOT resolve 70-140 Hz LF problem! delta={delta_g:?}"
+    );
+    let ledger_after = load_problems_ledger(&store).unwrap();
+    let lf_entry = ledger_after
+        .problems
+        .iter()
+        .find(|p| p.range_hz == [70.0, 140.0])
+        .expect("LF problem still present");
+    assert_ne!(
+        lf_entry.status,
+        ProblemStatus::Resolved,
+        "G3-1/D3-7: LF problem must remain Open (unobservable under 4.5 ms gate)"
+    );
+
+    // 4. G3-17: rebuild_problems_ledger cleanly rebuilds ledger from measurement digests
+    let rebuilt = rebuild_problems_ledger(&store, AuthorKind::Cli).unwrap();
+    assert!(rebuilt.problems.iter().all(|p| p.history.len() <= 5));
+
+    let _ = std::fs::remove_dir_all(&root);
+}

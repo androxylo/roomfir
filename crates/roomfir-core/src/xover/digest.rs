@@ -1058,7 +1058,19 @@ fn compute_acoustic_facts_and_curves(
     {
         reasons.push(format!("low SNR ({s:.1} dB)"));
     }
-    if m.cal_state == CalibrationState::Unknown || m.cal_state == CalibrationState::Uncalibrated {
+    // G3-10: Treat a concrete `meta.mic.cal` filename/label (not "uncalibrated"/"unknown") as
+    // applied external calibration so live-captured WAVs with applied UMIK-1 cal do not get
+    // downgraded to Medium with "mic calibration state is Unknown".
+    let meta_cal_applied = meta.mic.as_ref().is_some_and(|mc| {
+        let c = mc.cal.trim();
+        !c.is_empty()
+            && !c.eq_ignore_ascii_case("uncalibrated")
+            && !c.eq_ignore_ascii_case("unknown")
+    });
+    if !meta_cal_applied
+        && (m.cal_state == CalibrationState::Unknown
+            || m.cal_state == CalibrationState::Uncalibrated)
+    {
         reasons.push(format!("mic calibration state is {:?}", m.cal_state));
     }
     if tweeter_floor_hz.is_some() && meta.warnings.iter().any(|w| w.contains("swept below")) {
