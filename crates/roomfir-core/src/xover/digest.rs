@@ -486,11 +486,26 @@ pub fn refresh_digests(
     };
     let force_facts = matches!(scope, RefreshScope::All);
     let mut results = Vec::new();
+    let mut touched_paths: Vec<String> = Vec::new();
     for id in targets {
         let r = compute_and_store_digest(store, &id, force_facts, actor)?;
         if r.recomputed_facts || r.recomputed_evaluation || matches!(scope, RefreshScope::One(_)) {
+            touched_paths.push(format!("measurements/{id}/digest.yaml"));
+            touched_paths.push(format!("measurements/{id}/curves.csv"));
             results.push(r);
         }
+    }
+    if !touched_paths.is_empty() {
+        touched_paths.push("project.yaml".to_string());
+        touched_paths.push("journal.yaml".to_string());
+        let refs: Vec<&str> = touched_paths.iter().map(String::as_str).collect();
+        let _ = crate::xover::repo::auto_commit_project_paths(
+            store.root(),
+            store.slug(),
+            &format!("refresh {} digest(s)", results.len()),
+            actor,
+            &refs,
+        );
     }
     Ok(results)
 }

@@ -886,14 +886,25 @@ pub fn generate_xo_report(
                         details.push(format!("cal={}", md_code_span(&mic.cal)));
                     }
                     if let Ok(cap) = load_capture_meta(store, &m.id) {
-                        if let (Some(lo), Some(hi), Some(snr2)) = (
-                            cap.xo_detail_start_hz,
-                            cap.xo_detail_end_hz,
-                            cap.xo_detail_snr_db,
-                        ) {
+                        let spliced = cap
+                            .xo_detail_status
+                            .as_deref()
+                            .map(|s| s == "spliced")
+                            .unwrap_or(true);
+                        if spliced
+                            && let (Some(lo), Some(hi), Some(snr2)) = (
+                                cap.xo_detail_start_hz,
+                                cap.xo_detail_end_hz,
+                                cap.xo_detail_snr_db,
+                            )
+                        {
                             details.push(format!(
                                 "2-pass XO {lo:.0}–{hi:.0} Hz (SNR {snr2:.1} dB)"
                             ));
+                        } else if let Some(ref st_s) = cap.xo_detail_status
+                            && st_s != "spliced"
+                        {
+                            details.push(format!("2-pass XO {} (kept Pass 1)", escape_md(st_s)));
                         }
                     }
                     let is_stale = digest_staleness(store, &m.id)
@@ -1037,20 +1048,31 @@ pub fn generate_xo_report(
                 if let Some(ref mic) = m.mic {
                     details.push(format!("cal={}", md_code_span(&mic.cal)));
                 }
-                if let Ok(cap) = load_capture_meta(store, &m.id)
-                    && let (Some(lo), Some(hi), Some(snr2)) = (
-                        cap.xo_detail_start_hz,
-                        cap.xo_detail_end_hz,
-                        cap.xo_detail_snr_db,
-                    )
-                {
-                    let rms_s = cap
-                        .xo_detail_agreement_rms_db
-                        .map(|r| format!(", pass1/2 RMS {r:.2} dB"))
-                        .unwrap_or_default();
-                    details.push(format!(
-                        "2-pass XO {lo:.0}–{hi:.0} Hz (SNR {snr2:.1} dB{rms_s})"
-                    ));
+                if let Ok(cap) = load_capture_meta(store, &m.id) {
+                    let spliced = cap
+                        .xo_detail_status
+                        .as_deref()
+                        .map(|s| s == "spliced")
+                        .unwrap_or(true);
+                    if spliced
+                        && let (Some(lo), Some(hi), Some(snr2)) = (
+                            cap.xo_detail_start_hz,
+                            cap.xo_detail_end_hz,
+                            cap.xo_detail_snr_db,
+                        )
+                    {
+                        let rms_s = cap
+                            .xo_detail_agreement_rms_db
+                            .map(|r| format!(", pass1/2 RMS {r:.2} dB"))
+                            .unwrap_or_default();
+                        details.push(format!(
+                            "2-pass XO {lo:.0}–{hi:.0} Hz (SNR {snr2:.1} dB{rms_s})"
+                        ));
+                    } else if let Some(ref st_s) = cap.xo_detail_status
+                        && st_s != "spliced"
+                    {
+                        details.push(format!("2-pass XO {} (kept Pass 1)", escape_md(st_s)));
+                    }
                 }
                 if let Ok(dig) = load_digest(store, &m.id) {
                     if let Some(snr) = dig.quality.snr_db {
@@ -1204,6 +1226,31 @@ pub fn generate_xo_report(
 
     let md_path = out_dir.join(format!("{}_{}_report.md", store.slug(), side.as_str()));
     atomic_write_str(&md_path, &md)?;
+
+    // G3-7: Journal + path-scoped auto-commit when writing into the project's reports/ folder.
+    if out_dir_override.is_none() {
+        if let Ok(_lock) = crate::xover::store::ProjectLock::acquire(store.root()) {
+            let _ = store.append_journal_unlocked(&crate::xover::provenance::JournalEvent::new(
+                "report_generated",
+                crate::xover::schema::AuthorKind::Cli,
+                Some(side),
+                Some(state_id.clone()),
+                format!(
+                    "generated report {}_{}_report.md ({} chart(s))",
+                    store.slug(),
+                    side.as_str(),
+                    chart_paths.len()
+                ),
+            ));
+        }
+        let _ = crate::xover::repo::auto_commit_project_paths(
+            store.root(),
+            store.slug(),
+            &format!("report {} ({})", side.as_str(), state_id),
+            crate::xover::schema::AuthorKind::Cli,
+            &["reports", "journal.yaml"],
+        );
+    }
 
     let summary = format!(
         "Generated crossover report '{}' with {} SVG chart(s) ({} states, {} problems, {} comparisons).",

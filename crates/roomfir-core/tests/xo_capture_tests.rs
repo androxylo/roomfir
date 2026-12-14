@@ -1193,3 +1193,186 @@ fn r3_step1_d11_driver_keyed_roles_and_capture_guards() {
     }
     let _ = fs::remove_dir_all(&root0);
 }
+
+#[test]
+fn r3_step8_pass2_offset_reject_status_and_nonlocked_drift_phase() {
+    let (root, store) = make_temp_project("r3_step8_splice");
+    let sr = 48_000u32;
+    let stop = AtomicBool::new(false);
+    let sc = GoldenScenarios::lr4_aligned();
+    let mut ir_w = synthesize_ir(sr, 8_192, 512, false, |f| sc.eval_solo("woofer", f));
+    let peak = ir_w.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs())).max(1e-9);
+    for v in &mut ir_w {
+        *v *= 0.25 / peak;
+    }
+
+    // Helper transceiver that scales Pass 2 by `pass2_gain` and optionally applies `drift_ppm`
+    // clock-rate mismatch between DAC and mic via linear interpolation resampling.
+    struct PerturbedTwoPassTx {
+        inner: SimulatedRoomTransceiver,
+        calls: usize,
+        pass2_gain: f64,
+        drift_ppm: f64,
+    }
+    impl AcousticTransceiver for PerturbedTwoPassTx {
+        fn device_names(&self) -> (String, String) {
+            self.inner.device_names()
+        }
+        fn capture_rate_hz(&self) -> u32 {
+            self.inner.capture_rate_hz()
+        }
+        fn lead_offset_s(&self) -> f64 {
+            self.inner.lead_offset_s()
+        }
+        fn play_and_capture(
+            &mut self,
+            l: &[f64],
+            r: &[f64],
+            rate: u32,
+            dur: f64,
+            stop: &AtomicBool,
+        ) -> Result<CapturedAudio, String> {
+            self.calls += 1;
+            let mut cap = self.inner.play_and_capture(l, r, rate, dur, stop)?;
+            if self.calls == 2 && (self.pass2_gain - 1.0).abs() > 1e-12 {
+                for s in &mut cap.samples {
+                    *s *= self.pass2_gain;
+                }
+            }
+            if self.drift_ppm.abs() > 1e-9 {
+                let ratio = 1.0 + self.drift_ppm * 1e-6;
+                let src = cap.samples.clone();
+                let n = src.len();
+                let mut resampled = vec![0.0_f64; n];
+                for (i, dst) in resampled.iter_mut().enumerate() {
+                    let pos = (i as f64) * ratio;
+                    let idx = pos.floor() as usize;
+                    let frac = pos - idx as f64;
+                    if idx + 1 < n {
+                        *dst = src[idx] * (1.0 - frac) + src[idx + 1] * frac;
+                    } else if idx < n {
+                        *dst = src[idx];
+                    }
+                }
+                cap.samples = resampled;
+            }
+            Ok(cap)
+        }
+    }
+
+    // 1. E3-4 & E3-5: Pass 2 with -2.0 dB gain shift MUST be rejected (not spliced with a -2 dB step!),
+    //    `xo_detail_status` MUST explicitly say "rejected:", and composite IR must match clean Pass 1!
+    let mut tx_ref = SimulatedRoomTransceiver::new(sr, ir_w.clone(), ir_w.clone());
+    let mut req_1p = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+    req_1p.xo_detail_sweep = false;
+    req_1p.duration_s = 0.8;
+    let res_1p = capture_xo_measurement(&store, &req_1p, &mut tx_ref, sr, None, &stop, AuthorKind::Cli)
+        .unwrap()
+        .value;
+
+    let mut tx_shift = PerturbedTwoPassTx {
+        inner: SimulatedRoomTransceiver::new(sr, ir_w.clone(), ir_w.clone()),
+        calls: 0,
+        pass2_gain: 10.0_f64.powf(-2.0 / 20.0), // -2.0 dB shift on Pass 2
+        drift_ppm: 0.0,
+    };
+    let mut req_2p = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+    req_2p.xo_detail_sweep = true;
+    req_2p.duration_s = 0.8;
+    req_2p.xo_detail_duration_s = 1.5;
+    let res_shift = capture_xo_measurement(&store, &req_2p, &mut tx_shift, sr, None, &stop, AuthorKind::Cli)
+        .unwrap();
+    let st_str = res_shift
+        .value
+        .capture
+        .xo_detail_status
+        .as_deref()
+        .expect("E3-5: xo_detail_status must be set");
+    assert!(
+        st_str.starts_with("rejected:"),
+        "E3-4/E3-5: -2.0 dB pass2 offset must be rejected with explicit status, got '{st_str}'"
+    );
+    let med = res_shift
+        .value
+        .capture
+        .xo_detail_median_offset_db
+        .expect("E3-4: xo_detail_median_offset_db must be recorded");
+    assert!(
+        (med + 2.0).abs() < 0.25,
+        "E3-4: expected median_offset_db near -2.0 dB, got {med:+.2} dB"
+    );
+    assert!(
+        (res_shift.value.ref_level_db - res_1p.ref_level_db).abs() < 0.1,
+        "E3-4: rejected pass2 must keep clean Pass 1 level ({:.2} vs {:.2} dB)",
+        res_shift.value.ref_level_db,
+        res_1p.ref_level_db
+    );
+
+    // 2. E3-5: Clean two-pass capture sets `xo_detail_status = Some("spliced")` and records align shift.
+    let mut tx_ok = SimulatedRoomTransceiver::new(sr, ir_w.clone(), ir_w.clone());
+    let res_ok = capture_xo_measurement(&store, &req_2p, &mut tx_ok, sr, None, &stop, AuthorKind::Cli)
+        .unwrap()
+        .value;
+    assert_eq!(res_ok.capture.xo_detail_status.as_deref(), Some("spliced"));
+    assert!(res_ok.capture.xo_detail_align_shift_samples.is_some());
+
+    // 3. E3-6: Non-locked two-pass under 60 ppm clock drift must NOT create a phase step at the
+    //    splice edges (composite IR phase vs single-pass IR phase with the same 60 ppm drift < 2 deg)!
+    let mut tx_1p_drift = PerturbedTwoPassTx {
+        inner: SimulatedRoomTransceiver::new(sr, ir_w.clone(), ir_w.clone()),
+        calls: 0,
+        pass2_gain: 1.0,
+        drift_ppm: 60.0,
+    };
+    let res_1p_drift =
+        capture_xo_measurement(&store, &req_1p, &mut tx_1p_drift, sr, None, &stop, AuthorKind::Cli)
+            .unwrap()
+            .value;
+
+    let mut tx_2p_drift = PerturbedTwoPassTx {
+        inner: SimulatedRoomTransceiver::new(sr, ir_w.clone(), ir_w),
+        calls: 0,
+        pass2_gain: 1.0,
+        drift_ppm: 60.0,
+    };
+    let res_2p_drift =
+        capture_xo_measurement(&store, &req_2p, &mut tx_2p_drift, sr, None, &stop, AuthorKind::Cli)
+            .unwrap()
+            .value;
+    assert_eq!(
+        res_2p_drift.capture.xo_detail_status.as_deref(),
+        Some("spliced"),
+        "E3-6: 60 ppm drifted two-pass with identical magnitude should splice cleanly"
+    );
+
+    let c1 = roomfir_core::xover::digest::load_curves(&store, &res_1p_drift.measurement.id).unwrap();
+    let c2 = roomfir_core::xover::digest::load_curves(&store, &res_2p_drift.measurement.id).unwrap();
+    for &f_chk in &[1000.0_f64, 2200.0, 4000.0, 6500.0, 8500.0] {
+        let r1 = c1
+            .rows
+            .iter()
+            .min_by(|a, b| (a.freq_hz - f_chk).abs().total_cmp(&(b.freq_hz - f_chk).abs()))
+            .unwrap();
+        let r2 = c2
+            .rows
+            .iter()
+            .min_by(|a, b| (a.freq_hz - f_chk).abs().total_cmp(&(b.freq_hz - f_chk).abs()))
+            .unwrap();
+        let (p1, p2) = (r1.phase_deg, r2.phase_deg);
+        if p1.is_finite() && p2.is_finite() {
+            let mut dp = (p2 - p1) % 360.0;
+            if dp > 180.0 {
+                dp -= 360.0;
+            }
+            if dp < -180.0 {
+                dp += 360.0;
+            }
+            assert!(
+                dp.abs() < 2.0,
+                "E3-6: non-locked 60 ppm drift splice created phase step {dp:+.1} deg at {f_chk:.0} Hz"
+            );
+        }
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

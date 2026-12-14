@@ -37,7 +37,7 @@ use crate::xover::problems::reconcile_problems_for_digest;
 use crate::xover::provenance::{
     JournalEvent, now_utc_iso8601, sanitize_device_name, validate_xo_id,
 };
-use crate::xover::repo::auto_commit_project;
+use crate::xover::repo::auto_commit_project_paths;
 use crate::xover::schema::{
     AngleSpec, AuthorKind, ConditionsMeta, DriveSpec, DriverMounting, GatingMeta, InactiveHandling,
     MeasurementKind, MicMeta, Polarity, ProbeSpec, Side, SourceMeta, SweepMeta, TimingBasis,
@@ -412,7 +412,22 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     // Pass 2 (optional, default on): detailed crossover-region sweep for maximum accuracy & SNR.
     // E2-5: Pass 2 failure or severe mismatch preserves Pass 1 IR cleanly rather than discarding it.
     // E2-8: Tweeter-only detail pass duration is capped at MAX_TWEETER_DETAIL_DURATION_S (8 s).
-    let mut xo_detail_meta: Option<(f64, f64, f64, f64, f64, String, String)> = None;
+    // E3-4 / E3-5: Tight gated 1/6-oct median-offset gate (<= 0.5 dB or 3*rep_sigma) + explicit
+    // `xo_detail_status` (`spliced` | `rejected: ...` | `failed: ...`) and `align_shift_samples`.
+    #[derive(Default)]
+    struct XoDetailCaptureRecord {
+        status: Option<String>,
+        start_hz: Option<f64>,
+        end_hz: Option<f64>,
+        duration_s: Option<f64>,
+        snr_db: Option<f64>,
+        agreement_rms_db: Option<f64>,
+        median_offset_db: Option<f64>,
+        align_shift_samples: Option<f64>,
+        recording_file: Option<String>,
+        recording_sha256: Option<String>,
+    }
+    let mut xo_detail_rec = XoDetailCaptureRecord::default();
     let is_tw_clamped = is_request_tweeter_clamped(req, &project, state.as_ref());
     let eff_detail_dur = if is_tw_clamped && req.xo_detail_duration_s > MAX_TWEETER_DETAIL_DURATION_S {
         warnings.push(format!(
@@ -423,6 +438,15 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     } else {
         req.xo_detail_duration_s
     };
+    let rep_sigma_db = project
+        .measurement
+        .repeatability
+        .get(&req.side)
+        .and_then(|m| m.get(&req.position))
+        .and_then(|r| r.static_sigma_db)
+        .filter(|s| s.is_finite() && *s > 0.0);
+    let max_offset_db = rep_sigma_db.map(|s| (3.0 * s).clamp(0.5, 1.0)).unwrap_or(0.5);
+    let max_rms_db = rep_sigma_db.map(|s| (5.0 * s).clamp(1.2, 2.0)).unwrap_or(1.5);
     if req.xo_detail_sweep
         && let Some((xo_lo, xo_hi)) = compute_xo_detail_band_for_ways(
             &project,
@@ -433,6 +457,9 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
             eff_detail_dur,
         )
     {
+        xo_detail_rec.start_hz = Some(xo_lo);
+        xo_detail_rec.end_hz = Some(xo_hi);
+        xo_detail_rec.duration_s = Some(eff_detail_dur);
         let xo_cfg = SweepConfig {
             sample_rate_hz: capture_rate_hz,
             start_hz: xo_lo,
@@ -458,6 +485,9 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
                 let (xo_rec_sha, xo_rec_rel, mut lfs_wxo) =
                     store.store_raw_bytes(&xo_rec_wav, "wav")?;
                 warnings.append(&mut lfs_wxo);
+                xo_detail_rec.snr_db = Some(pass2.snr_db);
+                xo_detail_rec.recording_file = Some(xo_rec_rel);
+                xo_detail_rec.recording_sha256 = Some(xo_rec_sha);
 
                 let locked_timing = timing_basis == TimingBasis::Acoustic;
                 match splice_xo_detail_ir(
@@ -468,13 +498,28 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
                     xo_hi,
                     locked_timing,
                 ) {
-                    Ok((spliced_ir, agreement_rms_db, align_shift_samples)) => {
+                    Ok(splice) => {
+                        let agreement_rms_db = splice.agreement_rms_db;
+                        let median_offset_db = splice.median_offset_db;
+                        let align_shift_samples = splice.align_shift_samples;
+                        xo_detail_rec.agreement_rms_db =
+                            Some((agreement_rms_db * 100.0).round() / 100.0);
+                        xo_detail_rec.median_offset_db =
+                            Some((median_offset_db * 100.0).round() / 100.0);
+                        xo_detail_rec.align_shift_samples =
+                            Some((align_shift_samples * 1000.0).round() / 1000.0);
+
                         let snr_too_low = pass2.snr_db + 3.0 < deconv_snr_db;
-                        let mismatch_too_high = agreement_rms_db > 3.0;
-                        if snr_too_low || mismatch_too_high {
-                            let reason = if mismatch_too_high {
+                        let offset_too_high = median_offset_db.abs() > max_offset_db;
+                        let mismatch_too_high = agreement_rms_db > max_rms_db;
+                        if snr_too_low || offset_too_high || mismatch_too_high {
+                            let reason = if offset_too_high {
                                 format!(
-                                    "pass1-vs-pass2 mismatch {agreement_rms_db:.2} dB > 3.0 dB"
+                                    "pass1-vs-pass2 median offset {median_offset_db:+.2} dB exceeds +/-{max_offset_db:.2} dB"
+                                )
+                            } else if mismatch_too_high {
+                                format!(
+                                    "pass1-vs-pass2 smoothed mismatch {agreement_rms_db:.2} dB > {max_rms_db:.2} dB"
                                 )
                             } else {
                                 format!(
@@ -482,6 +527,7 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
                                     pass2.snr_db, deconv_snr_db
                                 )
                             };
+                            xo_detail_rec.status = Some(format!("rejected: {reason}"));
                             capture_log.push(format!(
                                 "xo-detail rejected ({reason}); keeping clean pass1 broadband IR"
                             ));
@@ -489,28 +535,26 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
                                 "Pass 2 (xo-detail {xo_lo:.0}-{xo_hi:.0} Hz) rejected ({reason}); kept clean Pass 1 broadband IR."
                             ));
                         } else {
-                            ir = spliced_ir;
+                            ir = splice.composite;
+                            xo_detail_rec.status = Some("spliced".to_string());
                             capture_log.push(format!(
-                                "xo-detail splice [{xo_lo:.0}-{xo_hi:.0} Hz, {:.1}s]: pass2 snr={:.1} dB, pass1-vs-pass2 rms={:.2} dB, align_shift={:+.3} samples",
-                                eff_detail_dur, pass2.snr_db, agreement_rms_db, align_shift_samples
+                                "xo-detail splice [{xo_lo:.0}-{xo_hi:.0} Hz, {:.1}s, {}]: pass2 snr={:.1} dB, offset={:+.2} dB, smoothed_rms={:.2} dB, align_shift={:+.3} samples",
+                                eff_detail_dur,
+                                if locked_timing { "coherent" } else { "mag-only-nonlocked" },
+                                pass2.snr_db,
+                                median_offset_db,
+                                agreement_rms_db,
+                                align_shift_samples
                             ));
-                            if agreement_rms_db > 1.5 {
+                            if agreement_rms_db > 0.75 || median_offset_db.abs() > 0.3 {
                                 warnings.push(format!(
-                                    "Pass 1 (broadband) and Pass 2 (xo-detail {xo_lo:.0}-{xo_hi:.0} Hz) differed by {agreement_rms_db:.2} dB RMS; check bench stability or background noise"
+                                    "Pass 1 (broadband) and Pass 2 (xo-detail {xo_lo:.0}-{xo_hi:.0} Hz) differed by {agreement_rms_db:.2} dB RMS (median {median_offset_db:+.2} dB); check bench stability or background noise"
                                 ));
                             }
                         }
-                        xo_detail_meta = Some((
-                            xo_lo,
-                            xo_hi,
-                            eff_detail_dur,
-                            pass2.snr_db,
-                            (agreement_rms_db * 100.0).round() / 100.0,
-                            xo_rec_rel,
-                            xo_rec_sha,
-                        ));
                     }
                     Err(e) => {
+                        xo_detail_rec.status = Some(format!("failed: {e}"));
                         capture_log.push(format!(
                             "xo-detail splice failed ({e}); keeping clean pass1 broadband IR"
                         ));
@@ -521,6 +565,7 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
                 }
             }
             Err(e) => {
+                xo_detail_rec.status = Some(format!("failed: {e}"));
                 capture_log.push(format!(
                     "pass2(xo-detail) failed ({e}); keeping clean pass1 broadband IR"
                 ));
@@ -620,27 +665,6 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
         warnings: warnings.clone(),
     };
 
-    let (
-        xo_detail_start_hz,
-        xo_detail_end_hz,
-        xo_detail_duration_s,
-        xo_detail_snr_db,
-        xo_detail_agreement_rms_db,
-        xo_detail_recording_file,
-        xo_detail_recording_sha256,
-    ) = match xo_detail_meta {
-        Some((lo, hi, dur, snr, rms, f, sha)) => (
-            Some(lo),
-            Some(hi),
-            Some(dur),
-            Some(snr),
-            Some(rms),
-            Some(f),
-            Some(sha),
-        ),
-        None => (None, None, None, None, None, None, None),
-    };
-
     let capture_meta = XoCaptureMeta {
         schema: XO_CAPTURE_SCHEMA.to_string(),
         measurement_id: meas_id.clone(),
@@ -659,15 +683,18 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
         clipped_samples: total_clipped,
         snr_db: deconv_snr_db,
         estimated_clock_drift_ppm,
-        full_recording_file: Some(raw_rec_rel),
+        full_recording_file: Some(raw_rec_rel.clone()),
         full_recording_sha256: Some(raw_rec_sha),
-        xo_detail_start_hz,
-        xo_detail_end_hz,
-        xo_detail_duration_s,
-        xo_detail_snr_db,
-        xo_detail_agreement_rms_db,
-        xo_detail_recording_file,
-        xo_detail_recording_sha256,
+        xo_detail_status: xo_detail_rec.status,
+        xo_detail_start_hz: xo_detail_rec.start_hz,
+        xo_detail_end_hz: xo_detail_rec.end_hz,
+        xo_detail_duration_s: xo_detail_rec.duration_s,
+        xo_detail_snr_db: xo_detail_rec.snr_db,
+        xo_detail_agreement_rms_db: xo_detail_rec.agreement_rms_db,
+        xo_detail_median_offset_db: xo_detail_rec.median_offset_db,
+        xo_detail_align_shift_samples: xo_detail_rec.align_shift_samples,
+        xo_detail_recording_file: xo_detail_rec.recording_file.clone(),
+        xo_detail_recording_sha256: xo_detail_rec.recording_sha256,
         acoustic_ref_channel,
         log: capture_log,
     };
@@ -709,11 +736,27 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     let latest_dig = crate::xover::digest::load_digest(store, &meas_id).unwrap_or(dig_run.digest.clone());
     let _ = reconcile_problems_for_digest(store, &latest_dig, &project, &bands, actor);
 
-    let commit = auto_commit_project(
+    let meas_rel = format!("measurements/{meas_id}");
+    let mut commit_paths: Vec<String> = vec![
+        meas_rel,
+        meta.source.file.clone(),
+        raw_rec_rel,
+        "problems.yaml".to_string(),
+        "journal.yaml".to_string(),
+    ];
+    if let Some(ref p2f) = capture_meta.xo_detail_recording_file {
+        commit_paths.push(p2f.clone());
+    }
+    if req.repeat_of.is_some() {
+        commit_paths.push("project.yaml".to_string());
+    }
+    let commit_refs: Vec<&str> = commit_paths.iter().map(String::as_str).collect();
+    let commit = auto_commit_project_paths(
         store.root(),
         store.slug(),
         &format!("capture {meas_id} ({}, {:?})", req.side.as_str(), req.kind),
         actor,
+        &commit_refs,
     );
     if let Some(w) = &commit.warning {
         warnings.push(w.clone());
@@ -1758,9 +1801,57 @@ fn run_single_capture_pass<T: AcousticTransceiver>(
     })
 }
 
+struct SpliceXoDetailResult {
+    composite: Vec<f64>,
+    agreement_rms_db: f64,
+    median_offset_db: f64,
+    align_shift_samples: f64,
+}
+
+/// Apply a smooth acoustic gate around `center_idx` (`[-2.0 ms, +5.0 ms]`) so
+/// pass1-vs-pass2 agreement & median-offset estimates ignore late room reflections while
+/// preserving identical onset windows across both passes (E3-4).
+fn gate_ir_for_splice_agreement(
+    ir: &[f64],
+    center_idx: usize,
+    sample_rate_hz: u32,
+    out_len: usize,
+) -> Vec<f64> {
+    let mut buf = vec![0.0_f64; out_len];
+    if ir.is_empty() {
+        return buf;
+    }
+    let pk = center_idx.min(ir.len().saturating_sub(1));
+    let fs = f64::from(sample_rate_hz);
+    let pre = (0.0020 * fs).round() as usize;
+    let post = (0.0050 * fs).round() as usize;
+    let lead_taper = ((0.0004 * fs).round() as usize).max(4);
+    let tail_taper = ((0.0010 * fs).round() as usize).max(8);
+
+    let lo = pk.saturating_sub(pre);
+    let hi = (pk + post).min(ir.len().saturating_sub(1));
+    let limit = hi.min(out_len.saturating_sub(1));
+    for i in lo..=limit {
+        let mut w = 1.0_f64;
+        if i < lo + lead_taper && lo > 0 {
+            let u = (i - lo) as f64 / lead_taper as f64;
+            w *= 0.5 * (1.0 - (PI * u).cos());
+        }
+        if i + tail_taper > hi {
+            let u = (hi.saturating_sub(i)) as f64 / tail_taper as f64;
+            w *= 0.5 * (1.0 - (PI * u).cos());
+        }
+        buf[i] = ir[i] * w;
+    }
+    buf
+}
+
 /// Phase- and time-align Pass 2 (`ir_xo`, detailed crossover-region sweep) onto Pass 1 (`ir_wide`,
 /// broadband sweep) and smoothly splice `ir_xo` across `[xo_lo .. xo_hi]` with raised-cosine
-/// spectral crossfades. Returns `(composite_ir, pass1_vs_pass2_rms_db, align_shift_samples)`.
+/// spectral crossfades.
+/// - E3-4: Computes 1/6-oct smoothed gated Pass 1 vs Pass 2 `median_offset_db` and `agreement_rms_db`.
+/// - E3-6: In non-locked mode, blends magnitudes only while preserving Pass 1's continuous phase
+///   so DAC/mic clock drift produces zero phase step at the splice edges.
 fn splice_xo_detail_ir(
     ir_wide: &[f64],
     ir_xo: &[f64],
@@ -1768,7 +1859,7 @@ fn splice_xo_detail_ir(
     xo_lo: f64,
     xo_hi: f64,
     locked_timing: bool,
-) -> Result<(Vec<f64>, f64, f64), String> {
+) -> Result<SpliceXoDetailResult, String> {
     let out_len = ir_wide.len().max(ir_xo.len());
     if out_len == 0 {
         return Err("cannot splice empty impulse responses".to_string());
@@ -1868,9 +1959,39 @@ fn splice_xo_detail_ir(
         }
     }
 
-    // Measure Pass 1 vs Pass 2 complex/magnitude agreement on gated interior band (E2-1, E2-9):
-    // both magnitude difference AND complex vector difference catch phase/timing misalignments!
-    let peak_in = spec_w
+    // E3-4: Measure Pass 1 vs Pass 2 agreement & median level offset on 1/6-octave-smoothed,
+    // acoustically gated (~5 ms) responses across the interior band [f_in_lo, f_in_hi].
+    // Center both gates at the same physical direct-arrival time (`pk_w` vs `pk_w - align_shift`).
+    let pk_w_idx = ir_wide
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let pk_x_aligned = ((pk_w_idx as f64) - align_shift_samples)
+        .round()
+        .clamp(0.0, ir_xo.len().saturating_sub(1) as f64) as usize;
+    let mut buf_w_g = gate_ir_for_splice_agreement(ir_wide, pk_w_idx, sample_rate_hz, fft_len);
+    let mut buf_x_g = gate_ir_for_splice_agreement(ir_xo, pk_x_aligned, sample_rate_hz, fft_len);
+    let mut spec_w_g = r2c.make_output_vec();
+    let mut spec_x_g = r2c.make_output_vec();
+    r2c.process(&mut buf_w_g, &mut spec_w_g)
+        .map_err(|e| format!("splice gated wide FFT failed: {e}"))?;
+    r2c.process(&mut buf_x_g, &mut spec_x_g)
+        .map_err(|e| format!("splice gated xo FFT failed: {e}"))?;
+    if align_shift_samples.abs() > 1e-9 {
+        let n_f = fft_len as f64;
+        for (k, bin) in spec_x_g.iter_mut().enumerate() {
+            let angle = -2.0 * PI * (k as f64) * align_shift_samples / n_f;
+            *bin *= Complex64::new(angle.cos(), angle.sin());
+        }
+        spec_x_g[0].im = 0.0;
+        if let Some(last) = spec_x_g.last_mut() {
+            last.im = 0.0;
+        }
+    }
+
+    let peak_in = spec_w_g
         .iter()
         .enumerate()
         .filter(|(k, _)| {
@@ -1879,45 +2000,85 @@ fn splice_xo_detail_ir(
         })
         .map(|(_, c)| c.norm())
         .fold(0.0_f64, f64::max);
-    let floor_mag = peak_in * db_to_mag(-35.0);
-    let mut sq_sum = 0.0_f64;
-    let mut cplx_num = 0.0_f64;
-    let mut cplx_den = 0.0_f64;
-    let mut cnt = 0usize;
-    for k in 1..spec_w.len() - 1 {
-        let f = k as f64 * bin_hz;
-        if f >= f_in_lo && f <= f_in_hi {
-            let mw = spec_w[k].norm();
-            let mx = spec_x[k].norm();
-            if mw >= floor_mag && mx >= floor_mag * 0.1 {
-                let d_db = 20.0 * (mx / mw).log10();
-                if d_db.is_finite() {
-                    sq_sum += d_db * d_db;
-                    cnt += 1;
+    let floor_pow = (peak_in * db_to_mag(-35.0)).powi(2);
+
+    // 1/6-octave power smoothing across 24 pts/oct log grid in [f_in_lo, f_in_hi]
+    let half_band_factor = 2.0_f64.powf(1.0 / 12.0);
+    let oct_span = (f_in_hi / f_in_lo).log2().max(0.1);
+    let n_grid = ((oct_span * 24.0).ceil() as usize).max(8);
+    let mut diffs_db: Vec<f64> = Vec::with_capacity(n_grid + 1);
+    for gi in 0..=n_grid {
+        let fc = f_in_lo * (f_in_hi / f_in_lo).powf(gi as f64 / n_grid as f64);
+        let k_lo = (((fc / half_band_factor) / bin_hz).floor() as usize).clamp(1, spec_w_g.len() - 2);
+        let k_hi = (((fc * half_band_factor) / bin_hz).ceil() as usize).clamp(k_lo, spec_w_g.len() - 2);
+        let mut pw = 0.0_f64;
+        let mut px = 0.0_f64;
+        let mut nb = 0usize;
+        for k in k_lo..=k_hi {
+            pw += spec_w_g[k].norm_sqr();
+            px += spec_x_g[k].norm_sqr();
+            nb += 1;
+        }
+        if nb > 0 {
+            pw /= nb as f64;
+            px /= nb as f64;
+            if pw >= floor_pow && px >= floor_pow * 0.01 {
+                let d = 10.0 * (px / pw).log10();
+                if d.is_finite() {
+                    diffs_db.push(d);
                 }
-                cplx_num += (spec_w[k] - spec_x[k]).norm_sqr();
-                cplx_den += spec_w[k].norm_sqr();
             }
         }
     }
-    let mag_rms_db = if cnt > 0 {
-        (sq_sum / cnt as f64).sqrt()
+    let smoothed_rms_db = if !diffs_db.is_empty() {
+        (diffs_db.iter().map(|d| d * d).sum::<f64>() / diffs_db.len() as f64).sqrt()
     } else {
         0.0
     };
-    let cplx_err_ratio = if cplx_den > 1e-24 {
-        (cplx_num / cplx_den).sqrt()
+    let median_offset_db = if !diffs_db.is_empty() {
+        let mut sorted = diffs_db;
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let m = sorted.len();
+        if m % 2 == 1 {
+            sorted[m / 2]
+        } else {
+            0.5 * (sorted[m / 2 - 1] + sorted[m / 2])
+        }
     } else {
         0.0
     };
-    // If complex phase/timing error is large (> 0.5, i.e. > ~30 deg avg mismatch), surface it
-    // through agreement_rms_db so the E2-5 rejection gate catches time-domain misalignment too.
-    let cplx_equiv_db = if cplx_err_ratio > 0.5 {
-        20.0 * (1.0 + cplx_err_ratio).log10()
+
+    // In locked_timing mode, also check gated complex vector error to catch timing/phase
+    // misalignment. (In non-locked mode, E3-6 preserves Pass 1's continuous phase.)
+    let cplx_equiv_db = if locked_timing {
+        let floor_mag = peak_in * db_to_mag(-35.0);
+        let mut cplx_num = 0.0_f64;
+        let mut cplx_den = 0.0_f64;
+        for k in 1..spec_w_g.len() - 1 {
+            let f = k as f64 * bin_hz;
+            if f >= f_in_lo && f <= f_in_hi {
+                let mw = spec_w_g[k].norm();
+                let mx = spec_x_g[k].norm();
+                if mw >= floor_mag && mx >= floor_mag * 0.1 {
+                    cplx_num += (spec_w_g[k] - spec_x_g[k]).norm_sqr();
+                    cplx_den += spec_w_g[k].norm_sqr();
+                }
+            }
+        }
+        let cplx_err_ratio = if cplx_den > 1e-24 {
+            (cplx_num / cplx_den).sqrt()
+        } else {
+            0.0
+        };
+        if cplx_err_ratio > 0.5 {
+            20.0 * (1.0 + cplx_err_ratio).log10()
+        } else {
+            0.0
+        }
     } else {
         0.0
     };
-    let agreement_rms_db = mag_rms_db.max(cplx_equiv_db);
+    let agreement_rms_db = smoothed_rms_db.max(cplx_equiv_db);
 
     // Smooth raised-cosine spectral splice:
     //   f <= lo_a: 100% wide
@@ -1944,7 +2105,21 @@ fn splice_xo_detail_ir(
             let u = ((f - hi_a) / (hi_b - hi_a).max(1e-6)).clamp(0.0, 1.0);
             0.5 * (1.0 + (PI * u).cos())
         };
-        blended[k] = spec_w[k] * (1.0 - w_xo) + spec_x[k] * w_xo;
+        if locked_timing {
+            blended[k] = spec_w[k] * (1.0 - w_xo) + spec_x[k] * w_xo;
+        } else {
+            // E3-6: In non-locked mode (independent DAC & USB mic clocks), Pass 2's narrower
+            // sweep has a different drift group-delay slope than Pass 1. Blending magnitudes only
+            // while keeping Pass 1's continuous phase prevents 100-200 deg splice-edge steps.
+            let mag_w = spec_w[k].norm();
+            let mag_x = spec_x[k].norm();
+            let mag_b = mag_w * (1.0 - w_xo) + mag_x * w_xo;
+            if mag_w > 1e-30 {
+                blended[k] = spec_w[k] * (mag_b / mag_w);
+            } else {
+                blended[k] = spec_x[k] * w_xo;
+            }
+        }
     }
     blended[0].im = 0.0;
     if let Some(last) = blended.last_mut() {
@@ -1956,5 +2131,10 @@ fn splice_xo_detail_ir(
         .map_err(|e| format!("splice composite IFFT failed: {e}"))?;
     let inv_n = 1.0 / (fft_len as f64);
     let composite: Vec<f64> = out_buf[..out_len].iter().map(|&v| v * inv_n).collect();
-    Ok((composite, agreement_rms_db, align_shift_samples))
+    Ok(SpliceXoDetailResult {
+        composite,
+        agreement_rms_db,
+        median_offset_db,
+        align_shift_samples,
+    })
 }

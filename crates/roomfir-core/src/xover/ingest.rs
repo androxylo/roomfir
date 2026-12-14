@@ -18,7 +18,7 @@ use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way};
 use crate::xover::provenance::{
     JournalEvent, now_utc_iso8601, sanitize_basename, validate_rel_project_path, validate_xo_id,
 };
-use crate::xover::repo::auto_commit_project;
+use crate::xover::repo::{GitCommitOutcome, auto_commit_project_paths};
 use crate::xover::schema::{
     AngleSpec, AuthorKind, ConditionsMeta, DriveSpec, DriverMounting, GatingMeta, InactiveHandling,
     MeasurementKind, MicMeta, Polarity, ProbeSpec, Side, SourceMeta, SweepMeta, TimingBasis,
@@ -344,6 +344,19 @@ pub fn import_measurements(
     mappings: &[ImportMappingItem],
     actor: AuthorKind,
 ) -> Result<StoreMutation<Vec<XoMeasurementMeta>>, String> {
+    import_measurements_with_commit(store, src_path, mappings, actor, true)
+}
+
+/// Variant of [`import_measurements`] allowing callers that immediately compute digests and
+/// reconcile problems (e.g. MCP `xo_measurement_import`) to commit imported files + digests
+/// together in one atomic path-scoped commit (G3-7).
+pub fn import_measurements_with_commit(
+    store: &XoProjectStore,
+    src_path: &Path,
+    mappings: &[ImportMappingItem],
+    actor: AuthorKind,
+    do_commit: bool,
+) -> Result<StoreMutation<Vec<XoMeasurementMeta>>, String> {
     if mappings.is_empty() {
         return Err("import_measurements requires at least one mapping item".to_string());
     }
@@ -564,13 +577,25 @@ pub fn import_measurements(
         imported_metas.push(meta);
     }
 
-    let id_summary: Vec<String> = imported_metas.iter().map(|m| m.id.clone()).collect();
-    let commit = auto_commit_project(
-        store.root(),
-        store.slug(),
-        &format!("import {} ({})", id_summary.join(","), sanitize_basename(src_path)),
-        actor,
-    );
+    let commit = if do_commit {
+        let id_summary: Vec<String> = imported_metas.iter().map(|m| m.id.clone()).collect();
+        let mut commit_paths: Vec<String> = Vec::with_capacity(imported_metas.len() * 2 + 1);
+        for m in &imported_metas {
+            commit_paths.push(format!("measurements/{}", m.id));
+            commit_paths.push(m.source.file.clone());
+        }
+        commit_paths.push("journal.yaml".to_string());
+        let refs: Vec<&str> = commit_paths.iter().map(String::as_str).collect();
+        auto_commit_project_paths(
+            store.root(),
+            store.slug(),
+            &format!("import {} ({})", id_summary.join(","), sanitize_basename(src_path)),
+            actor,
+            &refs,
+        )
+    } else {
+        GitCommitOutcome::default()
+    };
     drop(_lock);
     if let Some(w) = &commit.warning {
         all_warnings.push(w.clone());

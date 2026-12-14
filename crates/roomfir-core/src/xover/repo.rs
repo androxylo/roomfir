@@ -797,6 +797,19 @@ pub fn auto_commit_project(
     subject_detail: &str,
     actor: AuthorKind,
 ) -> GitCommitOutcome {
+    auto_commit_project_paths(project_dir, project_slug, subject_detail, actor, &[])
+}
+
+/// Auto-commit ONLY the specified project-relative paths (G3-7), preventing unrelated dirty
+/// files in the project folder from being swept into another operation's commit.
+/// Passing an empty `rel_paths` slice falls back to committing the entire project folder.
+pub fn auto_commit_project_paths(
+    project_dir: &Path,
+    project_slug: &str,
+    subject_detail: &str,
+    actor: AuthorKind,
+    rel_paths: &[&str],
+) -> GitCommitOutcome {
     let Some(repo_root) = find_projects_repo_root(project_dir) else {
         return GitCommitOutcome::default();
     };
@@ -825,9 +838,52 @@ pub fn auto_commit_project(
         };
     }
 
-    // Stage only this project's folder (and top-level repo marker files if newly created)
-    if let Err(e) = run_git_with_timeout(&repo_root, &["add", "--", &rel_project], GIT_TIMEOUT_SECS)
-    {
+    let target_paths: Vec<String> = if rel_paths.is_empty() {
+        vec![rel_project.clone()]
+    } else {
+        let mut out = Vec::new();
+        for raw in rel_paths {
+            let norm = raw.replace('\\', "/");
+            let trimmed = norm.trim().trim_start_matches("./").trim_matches('/');
+            if trimmed.is_empty() || trimmed.split('/').any(|seg| seg == "..") {
+                continue;
+            }
+            let repo_rel = if rel_project.is_empty() {
+                trimmed.to_string()
+            } else {
+                format!("{rel_project}/{trimmed}")
+            };
+            if out.contains(&repo_rel) {
+                continue;
+            }
+            let on_disk = project_dir.join(trimmed).exists();
+            let tracked = !on_disk
+                && matches!(
+                    run_git_with_timeout(
+                        &repo_root,
+                        &["ls-files", "--error-unmatch", "--", &repo_rel],
+                        GIT_TIMEOUT_SECS,
+                    ),
+                    Ok((true, _, _))
+                );
+            if on_disk || tracked {
+                out.push(repo_rel);
+            }
+        }
+        if out.is_empty() {
+            return GitCommitOutcome::default();
+        }
+        out
+    };
+
+    // Stage only the target path(s)
+    let mut add_args: Vec<&str> = Vec::with_capacity(2 + target_paths.len());
+    add_args.push("add");
+    add_args.push("--");
+    for p in &target_paths {
+        add_args.push(p.as_str());
+    }
+    if let Err(e) = run_git_with_timeout(&repo_root, &add_args, GIT_TIMEOUT_SECS) {
         return GitCommitOutcome {
             committed: false,
             commit_sha: None,
@@ -835,9 +891,14 @@ pub fn auto_commit_project(
         };
     }
 
-    // Check if there are staged changes
-    match run_git_with_timeout(&repo_root, &["diff", "--cached", "--quiet"], GIT_TIMEOUT_SECS) {
-        Ok((true, _, _)) => return GitCommitOutcome::default(), // nothing staged
+    // Check if there are staged changes among target_paths
+    let mut diff_args: Vec<&str> = Vec::with_capacity(4 + target_paths.len());
+    diff_args.extend_from_slice(&["diff", "--cached", "--quiet", "--"]);
+    for p in &target_paths {
+        diff_args.push(p.as_str());
+    }
+    match run_git_with_timeout(&repo_root, &diff_args, GIT_TIMEOUT_SECS) {
+        Ok((true, _, _)) => return GitCommitOutcome::default(), // nothing staged for these paths
         Ok((false, _, _)) => {}                                // has staged diff
         Err(e) => {
             return GitCommitOutcome {
@@ -857,20 +918,13 @@ pub fn auto_commit_project(
         "xo({project_slug}): {subject_detail}\n\nRoomfir-Version: {ROOMFIR_VERSION}\nRoomfir-Commit: {ROOMFIR_GIT_SHA}\nActor: {actor_str}"
     );
 
-    // Use fallback git identity only if repo/global user.name is unset so temp test repos work
-    let commit_res = run_git_with_timeout(
-        &repo_root,
-        &[
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-m",
-            &message,
-            "--",
-            &rel_project,
-        ],
-        GIT_TIMEOUT_SECS,
-    );
+    // Commit ONLY target_paths so unrelated dirty files are never swept in (G3-7).
+    let mut commit_args: Vec<&str> = Vec::with_capacity(6 + target_paths.len());
+    commit_args.extend_from_slice(&["-c", "commit.gpgsign=false", "commit", "-m", &message, "--"]);
+    for p in &target_paths {
+        commit_args.push(p.as_str());
+    }
+    let commit_res = run_git_with_timeout(&repo_root, &commit_args, GIT_TIMEOUT_SECS);
 
     match commit_res {
         Ok((true, _, _)) => {

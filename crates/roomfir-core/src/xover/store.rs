@@ -23,8 +23,8 @@ use crate::xover::provenance::{
     validate_xo_id,
 };
 use crate::xover::repo::{
-    GitCommitOutcome, auto_commit_project, check_binary_lfs_policy, find_projects_repo_root,
-    guard_not_inside_roomfir_code_repo,
+    GitCommitOutcome, auto_commit_project, auto_commit_project_paths, check_binary_lfs_policy,
+    find_projects_repo_root, guard_not_inside_roomfir_code_repo,
 };
 use crate::xover::schema::{
     AuthorKind, ChangeOp, ExpectedOutcome, ImpedanceExpr, NetworkItem, PartSpec, Polarity, Side,
@@ -792,11 +792,12 @@ impl XoProjectStore {
             None,
             summary.to_string(),
         ))?;
-        let commit = auto_commit_project(
+        let commit = auto_commit_project_paths(
             &self.root,
             &self.slug,
             &format!("update project — {summary}"),
             actor,
+            &["project.yaml", "journal.yaml"],
         );
         // A3-5: Surface validate_project warnings alongside any commit warning.
         let mut warnings: Vec<String> = rep
@@ -1007,11 +1008,13 @@ impl XoProjectStore {
             format!("{new_id} ({}) from {parent_id}: {summary}", side.as_str()),
         ))?;
 
-        let commit = auto_commit_project(
+        let st_rel = format!("states/{new_id}.yaml");
+        let commit = auto_commit_project_paths(
             &self.root,
             &self.slug,
             &format!("{new_id} {} — {summary}", side.as_str()),
             actor,
+            &[st_rel.as_str(), "project.yaml", "journal.yaml"],
         );
         let mut warnings: Vec<String> = report.warnings.into_iter().map(|w| w.message).collect();
         if let Some(w) = &commit.warning {
@@ -1094,11 +1097,13 @@ impl XoProjectStore {
             format!("{new_id} ({}) from {parent_id} (YAML): {}", side.as_str(), diff.summary),
         ))?;
 
-        let commit = auto_commit_project(
+        let st_rel = format!("states/{new_id}.yaml");
+        let commit = auto_commit_project_paths(
             &self.root,
             &self.slug,
             &format!("{new_id} {} — {}", side.as_str(), diff.summary),
             actor,
+            &[st_rel.as_str(), "project.yaml", "journal.yaml"],
         );
         let mut warnings: Vec<String> = report.warnings.into_iter().map(|w| w.message).collect();
         if let Some(w) = &commit.warning {
@@ -1201,11 +1206,13 @@ impl XoProjectStore {
             format!("mirrored {from_state_id} -> {new_id} ({})", to_side.as_str()),
         ))?;
 
-        let commit = auto_commit_project(
+        let st_rel = format!("states/{new_id}.yaml");
+        let commit = auto_commit_project_paths(
             &self.root,
             &self.slug,
             &format!("{new_id} {} — mirror {from_state_id}", to_side.as_str()),
             actor,
+            &[st_rel.as_str(), "project.yaml", "journal.yaml"],
         );
         let mut warnings: Vec<String> = report.warnings.into_iter().map(|w| w.message).collect();
         if let Some(w) = &commit.warning {
@@ -1242,11 +1249,12 @@ impl XoProjectStore {
             format!("active_state[{}] = {state_id}", side.as_str()),
         ))?;
 
-        let commit = auto_commit_project(
+        let commit = auto_commit_project_paths(
             &self.root,
             &self.slug,
             &format!("activate {state_id} ({})", side.as_str()),
             actor,
+            &["project.yaml", "journal.yaml"],
         );
         let warnings = commit.warning.clone().into_iter().collect();
         Ok(StoreMutation {
@@ -1285,11 +1293,12 @@ impl XoProjectStore {
             format!("champion_state[{}] = {state_id}", side.as_str()),
         ))?;
 
-        let commit = auto_commit_project(
+        let commit = auto_commit_project_paths(
             &self.root,
             &self.slug,
             &format!("promote {state_id} ({}) as champion", side.as_str()),
             actor,
+            &["project.yaml", "journal.yaml"],
         );
         let warnings = commit.warning.clone().into_iter().collect();
         Ok(StoreMutation {
@@ -1352,11 +1361,13 @@ impl XoProjectStore {
             format!("marked {state_id} abandoned"),
         ))?;
 
-        let commit = auto_commit_project(
+        let st_rel = format!("states/{state_id}.yaml");
+        let commit = auto_commit_project_paths(
             &self.root,
             &self.slug,
             &format!("abandon {state_id}"),
             actor,
+            &[st_rel.as_str(), "project.yaml", "journal.yaml"],
         );
         if let Some(w) = &commit.warning {
             warnings.push(w.clone());
@@ -1532,7 +1543,14 @@ impl XoProjectStore {
             format!("added note {id}"),
         ))?;
 
-        let commit = auto_commit_project(&self.root, &self.slug, &format!("note {id}"), actor);
+        let note_rel = format!("notes/{id}.yaml");
+        let commit = auto_commit_project_paths(
+            &self.root,
+            &self.slug,
+            &format!("note {id}"),
+            actor,
+            &[note_rel.as_str(), "journal.yaml"],
+        );
         let warnings = commit.warning.clone().into_iter().collect();
         Ok(StoreMutation {
             value: entry,
@@ -1676,11 +1694,16 @@ impl XoProjectStore {
             format!("attached {id} ({})", rec.original_filename),
         ))?;
 
-        let commit = auto_commit_project(
+        let commit = auto_commit_project_paths(
             &self.root,
             &self.slug,
             &format!("attach {id} ({})", rec.original_filename),
             actor,
+            &[
+                "attachments/attachments.yaml",
+                rec.rel_path.as_str(),
+                "journal.yaml",
+            ],
         );
         if let Some(w) = &commit.warning {
             warnings.push(w.clone());

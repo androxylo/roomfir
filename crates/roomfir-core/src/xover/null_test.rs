@@ -8,6 +8,8 @@ use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::xover::bands::derive_band_plan;
 use crate::xover::digest::{compute_and_store_digest, load_curves, load_digest, save_digest};
 use crate::xover::ingest::{list_measurements, load_measurement_meta};
+use crate::xover::provenance::JournalEvent;
+use crate::xover::repo::auto_commit_project_paths;
 use crate::xover::schema::{
     AuthorKind, BandVerdict, CrossoverPoint, CurvesTable, MeasurementKind, NullTestSummary,
     ReverseSumShape, Side, XoMeasurementMeta, XoProject, XoState,
@@ -123,6 +125,16 @@ pub fn evaluate_null_test(
         )
     };
     save_digest(store, &updated)?;
+    store.append_journal_unlocked(&JournalEvent::new(
+        "null_evaluated",
+        actor,
+        Some(null_meta.side),
+        Some(null_meta.id.clone()),
+        format!(
+            "evaluated null {} ({}): {:.1} dB @ {:.0} Hz (shape {:?})",
+            null_meta.id, xo_id, summary.null_depth_db, summary.null_freq_hz, summary.shape
+        ),
+    ))?;
     drop(_lock);
 
     // D3-2: Always reconcile null-derived problems (ShallowNull, XoOffset) into problems.yaml
@@ -134,6 +146,19 @@ pub fn evaluate_null_test(
         &project,
         &bands,
         actor,
+    );
+
+    // G3-7: Give null evaluation its own path-scoped auto-commit so later commits never sweep it in.
+    let dig_rel = format!("measurements/{null_measurement_id}/digest.yaml");
+    let _ = auto_commit_project_paths(
+        store.root(),
+        store.slug(),
+        &format!(
+            "null eval {} ({:.1} dB @ {:.0} Hz)",
+            null_meta.id, summary.null_depth_db, summary.null_freq_hz
+        ),
+        actor,
+        &[dig_rel.as_str(), "problems.yaml", "journal.yaml"],
     );
 
     Ok(summary)

@@ -1313,3 +1313,124 @@ fn r3_step3_project_update_warnings_ref_guards_and_side_conflicts() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn r3_step8_path_scoped_commits_and_dedicated_eval_report_commits() {
+    use roomfir_core::xover::report::generate_xo_report;
+    use roomfir_core::xover::timing_fit::{TimingFitResult, record_timing_fit};
+
+    let tmp = temp_test_dir("r3_step8_git_scope");
+    let repo_dir = tmp.join("projects_repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let cfg = XoRepoConfig {
+        git: RepoGitConfig {
+            auto_commit: true,
+            auto_push: false,
+            lfs: LfsPolicy::Off,
+        },
+        ..Default::default()
+    };
+    init_projects_repo(&repo_dir, Some(cfg)).unwrap();
+    if !repo_dir.join(".git").exists() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return;
+    }
+    run_git_with_timeout(&repo_dir, &["config", "user.name", "Test Bot"], 10).unwrap();
+    run_git_with_timeout(&repo_dir, &["config", "user.email", "test@local.invalid"], 10).unwrap();
+
+    let store = XoProjectStore::init(
+        &repo_dir.join("projects"),
+        "scope-demo",
+        sample_project(),
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+
+    // 1. G3-7: Create an unrelated dirty file inside the project folder, then add a note ->
+    //    the note commit MUST contain ONLY `notes/N0001.yaml` and `journal.yaml`, NOT the dirty file!
+    let stray_file = store.root().join("uncommitted_scratch.txt");
+    std::fs::write(&stray_file, "do not sweep me into a note commit\n").unwrap();
+
+    let note_mut = store
+        .add_note(
+            "bench observation".into(),
+            Some(Side::Left),
+            Some("S0001".into()),
+            None,
+            None,
+            None,
+            None,
+            AuthorKind::Cli,
+        )
+        .unwrap();
+    assert!(note_mut.commit.committed, "expected note auto-commit");
+    let (_, note_files, _) = run_git_with_timeout(
+        &repo_dir,
+        &["show", "--pretty=format:", "--name-only", "HEAD"],
+        10,
+    )
+    .unwrap();
+    assert!(
+        note_files.contains("notes/N0001.yaml") && note_files.contains("journal.yaml"),
+        "expected note + journal in note commit, got:\n{note_files}"
+    );
+    assert!(
+        !note_files.contains("uncommitted_scratch.txt"),
+        "G3-7: note commit must NOT sweep unrelated dirty files! got:\n{note_files}"
+    );
+
+    // 2. G3-7: record_timing_fit creates its own dedicated commit + journal entry (without sweeping scratch).
+    let mut fit = TimingFitResult {
+        tau_ms: 0.042,
+        acoustic_offset_mm: 14.4,
+        level_drift_db: 0.0,
+        residual_rms_db: 0.25,
+        confidence_curvature: 10.0,
+        geometric_prior_ms: None,
+        ambiguous: false,
+        previous_tau_ms: None,
+        position_drift_detected: false,
+    };
+    record_timing_fit(&store, Side::Left, "X1", "P1", "S0001", &mut fit).unwrap();
+    let (_, tf_files, _) = run_git_with_timeout(
+        &repo_dir,
+        &["show", "--pretty=format:", "--name-only", "HEAD"],
+        10,
+    )
+    .unwrap();
+    assert!(
+        tf_files.contains("drivers/timing_fits.yaml")
+            && tf_files.contains("journal.yaml")
+            && !tf_files.contains("uncommitted_scratch.txt"),
+        "G3-7: timing fit must have its own path-scoped commit, got:\n{tf_files}"
+    );
+
+    // 3. G3-7: generate_xo_report creates its own dedicated commit + journal entry (without sweeping scratch).
+    let _rep = generate_xo_report(&store, Some(Side::Left), Some("S0001"), None).unwrap();
+    let (_, rep_files, _) = run_git_with_timeout(
+        &repo_dir,
+        &["show", "--pretty=format:", "--name-only", "HEAD"],
+        10,
+    )
+    .unwrap();
+    assert!(
+        rep_files.contains("reports/scope-demo_left_report.md")
+            && rep_files.contains("journal.yaml")
+            && !rep_files.contains("uncommitted_scratch.txt"),
+        "G3-7: report must have its own path-scoped commit, got:\n{rep_files}"
+    );
+    let journal = store.read_journal().unwrap();
+    assert!(
+        journal.iter().any(|e| e.action == "timing_fit_recorded"),
+        "G3-7: expected timing_fit_recorded journal entry"
+    );
+    assert!(
+        journal.iter().any(|e| e.action == "report_generated"),
+        "G3-7: expected report_generated journal entry"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

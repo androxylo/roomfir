@@ -773,6 +773,35 @@ pub fn record_timing_fit_with_opts(
             let yaml = serde_yaml::to_string(&table)
                 .map_err(|e| format!("serialize timing_fits.yaml: {e}"))?;
             atomic_write_str(&store.root().join("drivers/timing_fits.yaml"), &yaml)?;
+            store.append_journal_unlocked(&crate::xover::provenance::JournalEvent::new(
+                "timing_fit_recorded",
+                crate::xover::schema::AuthorKind::Cli,
+                Some(side),
+                Some(state_id.to_string()),
+                format!(
+                    "timing fit {} {}@{}: tau={:.4} ms (offset={:.1} mm, rms={:.2} dB{})",
+                    side.as_str(),
+                    crossover,
+                    position,
+                    fit.tau_ms,
+                    fit.acoustic_offset_mm,
+                    fit.residual_rms_db,
+                    if fit.position_drift_detected { ", drift" } else { "" }
+                ),
+            ))?;
+            let _ = crate::xover::repo::auto_commit_project_paths(
+                store.root(),
+                store.slug(),
+                &format!(
+                    "timing fit {} {}@{} ({:.4} ms)",
+                    side.as_str(),
+                    crossover,
+                    position,
+                    fit.tau_ms
+                ),
+                crate::xover::schema::AuthorKind::Cli,
+                &["drivers/timing_fits.yaml", "journal.yaml"],
+            );
         }
     }
     Ok(())

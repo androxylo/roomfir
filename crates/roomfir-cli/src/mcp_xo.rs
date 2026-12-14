@@ -26,7 +26,7 @@ use roomfir_core::xover::digest::{
 };
 use roomfir_core::xover::impedance_fit::{estimate_driver_impedance, load_impedance_estimate};
 use roomfir_core::xover::ingest::{
-    ImportMappingItem, import_measurements, list_measurements, list_source_entries,
+    ImportMappingItem, list_measurements, list_source_entries,
 };
 use roomfir_core::xover::null_test::evaluate_null_test;
 use roomfir_core::xover::pair::evaluate_pair_match;
@@ -1090,7 +1090,13 @@ fn call_xo_measurement_import(
     let mappings: Vec<ImportMappingItem> = serde_json::from_value(mappings_val.clone())
         .map_err(|e| format!("invalid 'mappings': {e}"))?;
 
-    let imported = import_measurements(&store, &path, &mappings, AuthorKind::Mcp)?;
+    let imported = roomfir_core::xover::ingest::import_measurements_with_commit(
+        &store,
+        &path,
+        &mappings,
+        AuthorKind::Mcp,
+        false,
+    )?;
     let proj = store.load_project()?;
     let bands = derive_band_plan(&proj);
 
@@ -1123,7 +1129,32 @@ fn call_xo_measurement_import(
             }
         }
     }
+    // G3-7: Commit imported measurement files + computed digests + problems together in one
+    // path-scoped commit so digests are never left dangling for later commits to sweep up.
     let ids: Vec<&str> = imported.value.iter().map(|m| m.id.as_str()).collect();
+    let mut commit_paths: Vec<String> = Vec::with_capacity(imported.value.len() * 2 + 3);
+    for meta in &imported.value {
+        commit_paths.push(format!("measurements/{}", meta.id));
+        commit_paths.push(meta.source.file.clone());
+    }
+    commit_paths.push("problems.yaml".to_string());
+    commit_paths.push("project.yaml".to_string());
+    commit_paths.push("journal.yaml".to_string());
+    let commit_refs: Vec<&str> = commit_paths.iter().map(String::as_str).collect();
+    let src_name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "source".to_string());
+    let commit = roomfir_core::xover::repo::auto_commit_project_paths(
+        store.root(),
+        store.slug(),
+        &format!("import {} ({src_name})", ids.join(",")),
+        AuthorKind::Mcp,
+        &commit_refs,
+    );
+    if let Some(ref w) = commit.warning {
+        all_warnings.push(w.clone());
+    }
     let summary = format!(
         "Imported {} measurement(s) [{}]; computed {}/{} digest(s).",
         ids.len(),
@@ -1134,7 +1165,7 @@ fn call_xo_measurement_import(
     Ok(json!({
         "summary": summary,
         "imported": digest_summaries,
-        "commit": imported.commit,
+        "commit": commit,
         "warnings": all_warnings,
     }))
 }

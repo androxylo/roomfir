@@ -14,7 +14,7 @@ use crate::xover::problems::{
     DetectedProblem, reconcile_detected_problems, reconcile_problems_for_digest,
 };
 use crate::xover::provenance::JournalEvent;
-use crate::xover::repo::auto_commit_project;
+use crate::xover::repo::auto_commit_project_paths;
 use crate::xover::schema::{
     AttributionKind, AuthorKind, BandDelta, BandSpec, ChangeOp, ComparisonEndpoint,
     ComparisonStateDiff, ComparisonType, ConfidenceLevel, CurvesTable, ExpectedDirection,
@@ -660,11 +660,13 @@ pub fn compare_measurements(
         format!("{cid}: {} vs {} -> {:?}", meta_a.id, meta_b.id, comp.verdict),
     ))?;
 
-    let commit = auto_commit_project(
+    let cmp_rel = format!("comparisons/{cid}.yaml");
+    let commit = auto_commit_project_paths(
         store.root(),
         store.slug(),
         &format!("{cid} {} ({:?})", meta_a.side.as_str(), comp.verdict),
         actor,
+        &[cmp_rel.as_str(), "problems.yaml", "journal.yaml"],
     );
     drop(_lock);
     let warnings = commit.warning.clone().into_iter().collect();
@@ -1085,11 +1087,13 @@ fn build_not_comparable(
     let yaml = serde_yaml::to_string(&comp)
         .map_err(|e| format!("serialize comparison {cid}: {e}"))?;
     atomic_write_str(&store.root().join("comparisons").join(format!("{cid}.yaml")), &yaml)?;
-    let commit = auto_commit_project(
+    let cmp_rel = format!("comparisons/{cid}.yaml");
+    let commit = auto_commit_project_paths(
         store.root(),
         store.slug(),
         &format!("{cid} not_comparable"),
         actor,
+        &[cmp_rel.as_str(), "journal.yaml"],
     );
     drop(_lock);
     Ok(StoreMutation {

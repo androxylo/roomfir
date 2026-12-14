@@ -553,6 +553,7 @@ pub fn evaluate_crossover_with_opts(
     // Write CrossoverSummary onto the involved measurements' digests under ProjectLock (§11 X6, C-25)
     let _lock = ProjectLock::acquire(store.root())?;
     let mut reconciled_digest = None;
+    let mut touched_digests: Vec<String> = Vec::new();
     for mid in [Some(solo_a.id.as_str()), Some(solo_b.id.as_str()), sum_meta.as_ref().map(|m| m.id.as_str())]
         .into_iter()
         .flatten()
@@ -560,11 +561,27 @@ pub fn evaluate_crossover_with_opts(
         if let Ok(mut d) = load_digest(store, mid) {
             d.crossover_eval = Some(summary.clone());
             save_digest(store, &d)?;
+            touched_digests.push(format!("measurements/{mid}/digest.yaml"));
             if sum_meta.as_ref().map(|m| m.id.as_str()) == Some(mid) || reconciled_digest.is_none() {
                 reconciled_digest = Some(d);
             }
         }
     }
+    store.append_journal_unlocked(&crate::xover::provenance::JournalEvent::new(
+        "crossover_evaluated",
+        actor,
+        Some(side),
+        Some(state_id.to_string()),
+        format!(
+            "evaluated crossover {} on {} {}@{}: {:.0} Hz (timing={:?})",
+            crossover_id,
+            side.as_str(),
+            state_id,
+            position,
+            summary.acoustic_xo_hz,
+            summary.timing_basis
+        ),
+    ))?;
     drop(_lock);
 
     // D3-2: Reconcile crossover-eval problems (SlopeAsymmetry, PhaseTrackingNarrow,
@@ -575,6 +592,26 @@ pub fn evaluate_crossover_with_opts(
             store, rd, &project, &bands, actor,
         );
     }
+
+    // G3-7: Give crossover evaluation its own path-scoped auto-commit.
+    touched_digests.push("drivers/timing_fits.yaml".to_string());
+    touched_digests.push("problems.yaml".to_string());
+    touched_digests.push("journal.yaml".to_string());
+    let commit_refs: Vec<&str> = touched_digests.iter().map(String::as_str).collect();
+    let _ = crate::xover::repo::auto_commit_project_paths(
+        store.root(),
+        store.slug(),
+        &format!(
+            "xo eval {} {} {}@{} ({:.0} Hz)",
+            side.as_str(),
+            state_id,
+            crossover_id,
+            position,
+            summary.acoustic_xo_hz
+        ),
+        actor,
+        &commit_refs,
+    );
 
     Ok(CrossoverEvaluation {
         slope_a_label: slope_a
