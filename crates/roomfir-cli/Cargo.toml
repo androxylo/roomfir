@@ -3,7 +3,7 @@
 
 [package]
 name = "roomfir-cli"
-description = "CLI and MCP stdio helper for roomfir room-correction FIR filter generation"
+description = "CLI and MCP stdio server for roomfir room-correction FIR generation and passive loudspeaker crossover design"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

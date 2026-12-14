@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 androxylo
 #
-# roomfir — Measurement-Driven Rust Room-Correction FIR Filter Generator
+# roomfir — Measurement-Driven Rust Room-Correction FIR Generator & Passive Crossover Design Suite
 
 [workspace]
 resolver = "2"

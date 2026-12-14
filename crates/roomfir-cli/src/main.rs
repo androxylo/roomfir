@@ -100,16 +100,17 @@ impl From<CliPlanGoal> for MeasurementPlanGoal {
 #[command(
     name = "roomfir",
     version,
-    about = "AI-ready measurement-driven room-correction FIR generator, closed-loop acoustic verifier & room report engine",
+    about = "AI-ready measurement-driven room-correction FIR generator, closed-loop acoustic verifier & passive crossover design suite",
     long_about = "Measurement-driven room-correction FIR filter generator, closed-loop acoustic verifier, \
-recursive self-improving optimizer, and AI-driven speakers & room report generator backed by \
-audiophile_player's WASAPI Exclusive (ap-output-win), UMIK capture (ap-capture), and 8fS UPOLS/AudioPipeline (ap-dsp) libraries.",
+recursive self-improving optimizer, room report engine, and passive loudspeaker crossover design suite (`roomfir xo`) \
+backed by audiophile_player's WASAPI Exclusive (ap-output-win), UMIK capture (ap-capture), and 8fS UPOLS/AudioPipeline (ap-dsp) libraries.",
     after_help = "AI AGENT QUICKSTART:\n  \
-  1. Run `roomfir agent-guide` for the complete workflow & customization playbook.\n  \
+  1. Run `roomfir agent-guide` for the complete room-correction & passive crossover workflow playbook.\n  \
   2. Run `roomfir devices --json` to enumerate WASAPI DACs, UMIK mics & player config.\n  \
   3. Run `roomfir room-report --profile filters --mic-angle 90 --through-player --confirm-playback` \
 to generate a complete Markdown report with 5 SVG plots (response, dampened modes, H2/H3 distortion, CSD waterfall, crossover GD).\n  \
-  4. Run `roomfir mcp` to expose all 13 tools + MCP prompts & resources to any AI assistant."
+  4. Run `roomfir xo --help` for passive loudspeaker crossover design (state tree, D11-safe capture, null test, MNA simulation, what-if, reports & pair-fir).\n  \
+  5. Run `roomfir mcp` (with optional `--xo-root`) to expose all 52 tools (13 room-correction + 39 `xo_*` crossover tools), prompts & resources to any AI assistant."
 )]
 struct Cli {
     #[command(subcommand)]

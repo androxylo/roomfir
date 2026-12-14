@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`samples/xo/` holds crossover measurement fixtures (future real REW `.mdat` sessions captured on Windows: naked, solo, sum, and reverse-null at 1 m, no timing reference, both L/R sides) and documents the deterministic synthetic fixture generator in `crates/roomfir-core/tests/support/xo_synth.rs`.
+`samples/xo/` holds the runnable 2-way LR4 reference project ([`example_2way.xoproj`](example_2way.xoproj)), crossover measurement fixtures (REW `.mdat` sessions captured on Windows: naked, solo, sum, and reverse-null at 1 m, no timing reference, both L/R sides), and documents the deterministic synthetic fixture generator in `crates/roomfir-core/tests/support/xo_synth.rs`.
 
 ## Synthetic Generator Capabilities
 

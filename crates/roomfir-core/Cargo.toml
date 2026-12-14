@@ -3,7 +3,7 @@
 
 [package]
 name = "roomfir-core"
-description = "Measurement-driven room-correction FIR filter generator for REW .mdat/WAV inputs and 352.8/384 kHz convolution"
+description = "Measurement-driven room-correction FIR filter generator (352.8/384 kHz) and passive loudspeaker crossover design engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
