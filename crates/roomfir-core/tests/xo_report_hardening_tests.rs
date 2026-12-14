@@ -21,9 +21,9 @@ use roomfir_core::xover::provenance::{now_utc_iso8601, validate_ntfs_safe_name};
 use roomfir_core::xover::report::generate_xo_report;
 use roomfir_core::xover::simulate::simulate_state;
 use roomfir_core::xover::schema::{
-    AuthorKind, BandPlanSpec, CrossoverPoint, DriverSpec, MeasurementDefaults, MeasurementKind,
-    MicPosition, Polarity, ProjectGoals, Side, SpeakerSpec, TargetGoal, TargetGoalKind,
-    TimingBasis, VerdictPriority, XoProject,
+    AuthorKind, BandPlanSpec, CrossoverPoint, DriverDatasheet, DriverSpec, MeasurementDefaults,
+    MeasurementKind, MicMeta, MicPosition, Polarity, ProjectGoals, Side, SpeakerSpec, TargetGoal,
+    TargetGoalKind, TimingBasis, VerdictPriority, XoMeasurementMeta, XoProject,
 };
 use roomfir_core::xover::store::XoProjectStore;
 use roomfir_core::xover::units::parse_any_quantity;
@@ -171,9 +171,9 @@ fn x11_example_project_validates_and_xo_report_emits_clean_markdown_and_svg() {
         pos_sched < pos_overview && pos_overview < pos_charts && pos_charts < pos_log,
         "expected schematic at top before overview/charts/log (got {pos_sched}, {pos_overview}, {pos_charts}, {pos_log})"
     );
-    assert!(md.contains("charts/report-demo_summed_and_null.svg"));
-    assert!(md.contains("charts/report-demo_electrical_transfer.svg"));
-    assert!(md.contains("charts/report-demo_impedance.svg"));
+    assert!(md.contains("charts/report-demo_left_summed_and_null.svg"));
+    assert!(md.contains("charts/report-demo_left_electrical_transfer.svg"));
+    assert!(md.contains("charts/report-demo_left_impedance.svg"));
     assert!(!md.contains("<script>"), "Markdown must escape raw '<script>' tags");
     assert!(md.contains("&lt;script&gt;"), "expected HTML-escaped title in Markdown");
 
@@ -446,26 +446,39 @@ fn r8_report_markdown_escaping_side_derivation_and_example_lr4_values() {
         "D-21: conflicting side/state must return Err"
     );
 
-    // Pre-create a stale summed chart for r8-demo and verify generate_xo_report(side=None, state=Some("S0002"))
-    // derives Side::Right and deletes the stale summed chart since S0002 has no measurements.
-    let stale_chart = store.root().join("reports/charts/r8-demo_summed_and_null.svg");
+    // Pre-create a stale right-side summed chart for r8-demo and verify generate_xo_report(side=None, state=Some("S0002"))
+    // derives Side::Right and deletes the stale right-side summed chart while preserving Left's charts.
+    let stale_chart = store
+        .root()
+        .join("reports/charts/r8-demo_right_summed_and_null.svg");
     fs::create_dir_all(stale_chart.parent().unwrap()).unwrap();
     fs::write(&stale_chart, "<svg>stale</svg>").unwrap();
 
     let rep_right = generate_xo_report(&store, None, Some("S0002"), None).unwrap();
     assert_eq!(rep_right.side, Side::Right, "D-21: side must be derived from state_override S0002");
-    assert!(!stale_chart.exists(), "D-21: stale summed chart must be deleted when absent");
+    assert!(!stale_chart.exists(), "D-21: stale right-side summed chart must be deleted when absent");
     assert_eq!(rep_right.chart_paths.len(), 2, "expected electrical_transfer.svg + impedance.svg");
     assert!(
-        rep_right.chart_paths[0].ends_with("r8-demo_electrical_transfer.svg"),
-        "D-21: expected slug-scoped chart filename, got {}",
+        rep_right.chart_paths[0].ends_with("r8-demo_right_electrical_transfer.svg"),
+        "R3-2: expected side-scoped chart filename, got {}",
         rep_right.chart_paths[0]
     );
     assert!(
-        rep_right.chart_paths[1].ends_with("r8-demo_impedance.svg"),
-        "expected impedance SVG chart, got {}",
+        rep_right.chart_paths[1].ends_with("r8-demo_right_impedance.svg"),
+        "R3-2: expected side-scoped impedance SVG chart, got {}",
         rep_right.chart_paths[1]
     );
+    // Left report and charts generated earlier must still exist untouched (R3-2).
+    assert!(
+        PathBuf::from(&rep_left.markdown_path).is_file(),
+        "R3-2: generating Right report must not overwrite Left report"
+    );
+    for lcp in &rep_left.chart_paths {
+        assert!(
+            PathBuf::from(lcp).is_file(),
+            "R3-2: generating Right report must not delete Left chart {lcp}"
+        );
+    }
     let md_right = fs::read_to_string(&rep_right.markdown_path).unwrap();
     assert!(!md_right.contains("<b>clean</b>"), "D-20: raw <b> must be escaped");
     assert!(md_right.contains("&lt;b&gt;clean&lt;/b&gt;"));
@@ -553,6 +566,253 @@ fn report_pins_best_schematic_at_top_and_tracks_champion() {
     let p_overview3 = md3.find("## Project Overview").unwrap();
     assert!(md3[p_sched3..p_overview3].contains("1.8mH"));
     assert!(!md3.contains("### Active Work-in-Progress Schematic"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn r3_step7_impedance_log_axis_side_scoping_abandoned_champion_and_escaping() {
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let ex_store =
+        XoProjectStore::open(&workspace_root.join("samples/xo/example_2way.xoproj")).unwrap();
+    let mut ex_proj = ex_store.load_project().unwrap();
+    ex_proj.champion_state.clear();
+    // R3-7: Put a tilde fence in project description to verify escape_md_block neutralizes it.
+    ex_proj.description = Some("Bench notes:\n~~~\nnot a fence\n~~~".into());
+    // R3-1: Give woofer a high-Q fs resonance peak (~110 Ohm) so linear 60-unit clamping would
+    // crush Z_min (~4-8 Ohm) flat onto the bottom plot border.
+    if let Some(w) = ex_proj.drivers.get_mut("woofer") {
+        w.datasheet = Some(DriverDatasheet {
+            re_ohm: Some(5.2),
+            le_mh: Some(0.5),
+            fs_hz: Some(45.0),
+            qms: Some(7.5),
+            qes: Some(0.40),
+            qts: Some(0.38),
+            sensitivity_db: Some(88.0),
+        });
+    }
+
+    let mut tmp = PathBuf::from(std::env::temp_dir());
+    tmp.push(format!("roomfir_xo_r3_step7_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let store = XoProjectStore::init(
+        &tmp,
+        "r3-step7",
+        ex_proj,
+        Some(ex_store.load_state("S0001").unwrap()),
+        Some(ex_store.load_state("S0002").unwrap()),
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+
+    // R3-5c: project_status summary must never leak `Some(...)` Debug formatting.
+    let status = project_status(&store, None).unwrap();
+    assert!(
+        !status.summary.contains("Some("),
+        "R3-5c: project_status summary leaked Debug formatting: {}",
+        status.summary
+    );
+
+    // Import two summed curves on Left (S0001 and child S0003) with a +8 dB cross-session level
+    // shift and a mic cal containing a backtick (R3-4, R3-6).
+    let s1_yaml = store.load_state_yaml("S0001").unwrap();
+    let mut s3_val: serde_yaml::Value = serde_yaml::from_str(&s1_yaml).unwrap();
+    s3_val["id"] = serde_yaml::Value::String("S0003".into());
+    s3_val["parent"] = serde_yaml::Value::String("S0001".into());
+    s3_val["title"] = serde_yaml::Value::String("Child +8 dB session shift".into());
+    store
+        .create_state_from_yaml(&serde_yaml::to_string(&s3_val).unwrap(), true, AuthorKind::Cli)
+        .unwrap();
+
+    let fr_s1 = tmp.join("s1_sum.txt");
+    let fr_s3 = tmp.join("s3_sum.txt");
+    write_compact_fr_txt(&fr_s1, 0.0, false);
+    write_compact_fr_txt(&fr_s3, 8.0, false);
+
+    let m1 = import_measurements(
+        &store,
+        &fr_s1,
+        &[ImportMappingItem {
+            rew_index: 0,
+            side: Side::Left,
+            state: Some("S0001".into()),
+            session: None,
+            kind: MeasurementKind::Summed,
+            active_ways: vec!["woofer".into(), "tweeter".into()],
+            inactive_handling: Default::default(),
+            polarity_override: BTreeMap::new(),
+            crossover: None,
+            position: "P1".into(),
+            angle: None,
+            drive: None,
+            timing: None,
+            gating: None,
+            mounting: None,
+            probe: None,
+            fir: None,
+            conditions: None,
+            repeat_of: None,
+        }],
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+    // Inject a mic cal with a backtick into M0001 meta.yaml to verify CommonMark code-span safety (R3-6).
+    let m1_meta_path = store
+        .root()
+        .join("measurements")
+        .join(&m1[0].id)
+        .join("meta.yaml");
+    let mut m1_meta: XoMeasurementMeta =
+        serde_yaml::from_str(&fs::read_to_string(&m1_meta_path).unwrap()).unwrap();
+    m1_meta.mic = Some(MicMeta {
+        cal: "umik`cal&test".into(),
+        cal_sha256: None,
+        angle_deg: None,
+    });
+    fs::write(&m1_meta_path, serde_yaml::to_string(&m1_meta).unwrap()).unwrap();
+    compute_and_store_digest(&store, &m1[0].id, false, AuthorKind::Cli).unwrap();
+
+    let m2 = import_measurements(
+        &store,
+        &fr_s3,
+        &[ImportMappingItem {
+            rew_index: 0,
+            side: Side::Left,
+            state: Some("S0003".into()),
+            session: None,
+            kind: MeasurementKind::Summed,
+            active_ways: vec!["woofer".into(), "tweeter".into()],
+            inactive_handling: Default::default(),
+            polarity_override: BTreeMap::new(),
+            crossover: None,
+            position: "P1".into(),
+            angle: None,
+            drive: None,
+            timing: None,
+            gating: None,
+            mounting: None,
+            probe: None,
+            fir: None,
+            conditions: None,
+            repeat_of: None,
+        }],
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+    compute_and_store_digest(&store, &m2[0].id, false, AuthorKind::Cli).unwrap();
+
+    // Generate Left report -> verify R3-1, R3-4, R3-5, R3-6, R3-7
+    let rep_l = generate_xo_report(&store, Some(Side::Left), Some("S0003"), None).unwrap();
+    let md_l = fs::read_to_string(&rep_l.markdown_path).unwrap();
+    assert!(
+        !md_l.contains("Some(") && !md_l.contains("None°"),
+        "R3-5: report must not leak Debug Option formatting"
+    );
+    assert!(
+        md_l.contains(r"\~~~"),
+        "R3-7: leading tilde fence in project description must be escaped"
+    );
+    assert!(
+        md_l.contains("cal=``umik`cal&test``"),
+        "R3-6: backtick inside code span must use multi-backtick delimiter without backslash/entity escapes"
+    );
+
+    // R3-1: Check impedance SVG uses log-Ohm axis and Z_min points are NOT clamped to bottom border (y = 366.0).
+    let imp_path = rep_l
+        .chart_paths
+        .iter()
+        .find(|p| p.ends_with("r3-step7_left_impedance.svg"))
+        .expect("expected side-scoped impedance chart");
+    let imp_svg = fs::read_to_string(imp_path).unwrap();
+    assert!(
+        imp_svg.contains("Impedance (Ohm, log)"),
+        "R3-1: impedance chart must use log-Ohm y-axis label"
+    );
+    // Plot bottom is pad_t (48) + plot_h (318) = 366.0; verify no polyline point is clamped onto 366.0.
+    let poly_start = imp_svg.find("points=\"").expect("impedance polyline missing") + 8;
+    let poly_end = imp_svg[poly_start..].find('"').unwrap() + poly_start;
+    let y_vals: Vec<f64> = imp_svg[poly_start..poly_end]
+        .split_whitespace()
+        .filter_map(|pair| pair.split(',').nth(1)?.parse::<f64>().ok())
+        .collect();
+    assert!(!y_vals.is_empty());
+    let max_svg_y = y_vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        max_svg_y < 362.0,
+        "R3-1: Z_min must NOT be clamped flat against bottom border (366.0); got max y={max_svg_y:.1}"
+    );
+
+    // R3-4: Progression chart should exist and normalize the +8 dB shift between S0001 and S0003
+    // so both polylines overlap at the same relative dB level.
+    let prog_path = rep_l
+        .chart_paths
+        .iter()
+        .find(|p| p.ends_with("r3-step7_left_progression.svg"))
+        .expect("expected side-scoped progression chart");
+    let prog_svg = fs::read_to_string(prog_path).unwrap();
+    assert!(prog_svg.contains("Relative SPL (dB)"));
+    let mut poly_y_medians: Vec<f64> = Vec::new();
+    let mut search_from = 0usize;
+    while let Some(rel) = prog_svg[search_from..].find("points=\"") {
+        let s = search_from + rel + 8;
+        let e = prog_svg[s..].find('"').unwrap() + s;
+        let mut ys: Vec<f64> = prog_svg[s..e]
+            .split_whitespace()
+            .filter_map(|p| p.split(',').nth(1)?.parse::<f64>().ok())
+            .collect();
+        ys.sort_by(|a, b| a.total_cmp(b));
+        if !ys.is_empty() {
+            poly_y_medians.push(ys[ys.len() / 2]);
+        }
+        search_from = e + 1;
+    }
+    assert_eq!(poly_y_medians.len(), 2, "expected 2 curves in progression chart");
+    assert!(
+        (poly_y_medians[0] - poly_y_medians[1]).abs() < 2.0,
+        "R3-4: +8 dB session shift must be level-normalized in progression chart (medians {:?})",
+        poly_y_medians
+    );
+
+    // R3-3: Promote S0002 on Right, then abandon it -> champion_state must be cleared,
+    // re-promoting an abandoned state must fail, and reporting on S0002 must NOT say "Best Schematic".
+    store.promote_state("S0002", AuthorKind::Cli).unwrap();
+    assert_eq!(
+        store.load_project().unwrap().champion_state.get(&Side::Right).and_then(|v| v.as_deref()),
+        Some("S0002")
+    );
+    let aband = store
+        .abandon_state("S0002", Some("reverted experiment".into()), AuthorKind::Cli)
+        .unwrap();
+    assert!(
+        !aband.warnings.is_empty(),
+        "R3-3: abandoning champion should emit a warning"
+    );
+    assert_eq!(
+        store.load_project().unwrap().champion_state.get(&Side::Right).and_then(|v| v.as_deref()),
+        None,
+        "R3-3: abandoning champion must clear champion_state"
+    );
+    assert!(
+        store.promote_state("S0002", AuthorKind::Cli).is_err(),
+        "R3-3: promoting an Abandoned state must be refused"
+    );
+    let rep_r = generate_xo_report(&store, Some(Side::Right), Some("S0002"), None).unwrap();
+    let md_r = fs::read_to_string(&rep_r.markdown_path).unwrap();
+    assert!(
+        md_r.contains("Abandoned (NOT Best)") && !md_r.contains("Best Schematic"),
+        "R3-3: report on abandoned state must mark Abandoned and never say Best Schematic"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

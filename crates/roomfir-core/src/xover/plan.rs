@@ -592,16 +592,19 @@ pub fn project_status(
         }
     }
 
+    fn fmt_opt(o: Option<&str>) -> &str {
+        o.unwrap_or("none")
+    }
     let summary = format!(
-        "Project '{}' ({} states, {} measurements, {} stale digests); active L={:?} R={:?}; champion L={:?} R={:?}.",
+        "Project '{}' ({} states, {} measurements, {} stale digests); active L={} R={}; champion L={} R={}.",
         project.name,
         states.len(),
         measurements.len(),
         stale_digest_count,
-        project.active_state.get(&Side::Left).and_then(|o| o.as_deref()),
-        project.active_state.get(&Side::Right).and_then(|o| o.as_deref()),
-        project.champion_state.get(&Side::Left).and_then(|o| o.as_deref()),
-        project.champion_state.get(&Side::Right).and_then(|o| o.as_deref()),
+        fmt_opt(project.active_state.get(&Side::Left).and_then(|o| o.as_deref())),
+        fmt_opt(project.active_state.get(&Side::Right).and_then(|o| o.as_deref())),
+        fmt_opt(project.champion_state.get(&Side::Left).and_then(|o| o.as_deref())),
+        fmt_opt(project.champion_state.get(&Side::Right).and_then(|o| o.as_deref())),
     );
 
     Ok(ProjectStatusReport {

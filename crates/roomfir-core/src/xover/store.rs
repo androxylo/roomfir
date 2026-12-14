@@ -1256,7 +1256,8 @@ impl XoProjectStore {
         })
     }
 
-    /// Promote a state to `champion_state` for its side (§5.1).
+    /// Promote a state to `champion_state` for its side (§5.1, R3-3).
+    /// Refuses promoting an `abandoned` state.
     pub fn promote_state(
         &self,
         state_id: &str,
@@ -1264,6 +1265,11 @@ impl XoProjectStore {
     ) -> Result<StoreMutation<XoProject>, String> {
         let _lock = ProjectLock::acquire(&self.root)?;
         let st = self.load_state(state_id)?;
+        if st.status == StateStatus::Abandoned {
+            return Err(format!(
+                "cannot promote abandoned state '{state_id}' as champion (R3-3)"
+            ));
+        }
         let side = st
             .side
             .ok_or_else(|| format!("state '{state_id}' missing side"))?;
@@ -1293,7 +1299,9 @@ impl XoProjectStore {
         })
     }
 
-    /// Mark a state as `abandoned` (the only mutable metadata alongside `notes`, §5.1).
+    /// Mark a state as `abandoned` (the only mutable metadata alongside `notes`, §5.1, R3-3).
+    /// Automatically clears `champion_state[side]` if this state was champion, and steps
+    /// `active_state[side]` back to its parent if this state was active.
     pub fn abandon_state(
         &self,
         state_id: &str,
@@ -1309,6 +1317,33 @@ impl XoProjectStore {
         }
         self.write_state_unlocked(&st)?;
 
+        let mut warnings: Vec<String> = Vec::new();
+        if let Some(s) = side {
+            let mut proj = self.load_project()?;
+            let mut proj_changed = false;
+            if proj.champion_state.get(&s).and_then(|o| o.as_deref()) == Some(state_id) {
+                proj.champion_state.insert(s, None);
+                proj_changed = true;
+                warnings.push(format!(
+                    "cleared champion_state[{}] because '{state_id}' was abandoned (R3-3)",
+                    s.as_str()
+                ));
+            }
+            if proj.active_state.get(&s).and_then(|o| o.as_deref()) == Some(state_id) {
+                let fallback = st.parent.clone();
+                proj.active_state.insert(s, fallback.clone());
+                proj_changed = true;
+                warnings.push(format!(
+                    "active_state[{}] stepped back from abandoned '{state_id}' to {}",
+                    s.as_str(),
+                    fallback.as_deref().unwrap_or("none")
+                ));
+            }
+            if proj_changed {
+                self.write_project_unlocked(&proj)?;
+            }
+        }
+
         self.append_journal_unlocked(&JournalEvent::new(
             "state_abandoned",
             actor,
@@ -1323,7 +1358,9 @@ impl XoProjectStore {
             &format!("abandon {state_id}"),
             actor,
         );
-        let warnings = commit.warning.clone().into_iter().collect();
+        if let Some(w) = &commit.warning {
+            warnings.push(w.clone());
+        }
         Ok(StoreMutation {
             value: st,
             commit,
