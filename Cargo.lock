@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "roomfir-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "roomfir-core",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "roomfir-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ap-capture",
  "ap-core",

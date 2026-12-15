@@ -1,6 +1,6 @@
 # Architecture
 
-roomfir is a Cargo workspace (version 0.2.0, edition 2024, Rust 1.88 or newer, GPL-3.0-or-later) with two crates. The CLI and the MCP server are thin front ends over the same core library, so every capability is available both as a command and as an MCP tool.
+roomfir is a Cargo workspace (version 0.2.1, edition 2024, Rust 1.88 or newer, GPL-3.0-or-later) with two crates. The CLI and the MCP server are thin front ends over the same core library, so every capability is available both as a command and as an MCP tool.
 
 ```
 roomfir/

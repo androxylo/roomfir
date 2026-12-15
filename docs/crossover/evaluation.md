@@ -13,7 +13,7 @@ side: left
 kind: null_reverse
 state: S0004
 effective_polarity: { woofer: normal, tweeter: normal }     # state XOR override
-analyzer: { roomfir: 0.2.0, roomfir_commit: ..., digest_version: 2, config_sha: ..., source_sha256: ..., rew_index: 7 }
+analyzer: { roomfir: 0.2.1, roomfir_commit: ..., digest_version: 2, config_sha: ..., source_sha256: ..., rew_index: 7 }
 
 quality:
   snr_db: 54.1
