@@ -118,10 +118,10 @@ fn adaptive_target_penalizes_bass_resonance_decay_and_harmonics_and_blocks_boost
         sub_100_pair: None,
     };
 
-    // Synthetic decay ridge at 4.5 kHz.
+    // Synthetic decay ridges at 320 Hz (< 1 kHz, blocks boost) and 4.5 kHz (HF, FIR-17: does not block boost).
     let mut decay_score = vec![0.0_f64; n];
     for (i, &f) in grid.freqs_hz.iter().enumerate() {
-        if (f / 4_500.0).log2().abs() < 0.15 {
+        if (f / 320.0).log2().abs() < 0.15 || (f / 4_500.0).log2().abs() < 0.15 {
             decay_score[i] = 0.85;
         }
     }
@@ -179,10 +179,15 @@ fn adaptive_target_penalizes_bass_resonance_decay_and_harmonics_and_blocks_boost
     assert!(target.harmonic_penalty_db[i_2k5] < -1.0);
     assert_eq!(target.max_boost_cap_db[i_2k5], 0.0);
 
-    // 4.5 kHz decay ridge penalized and boost blocked.
+    // 320 Hz decay ridge penalized and boost blocked (< 1 kHz).
+    let i_320 = grid.nearest_index(320.0);
+    assert!(target.decay_penalty_db[i_320] < -1.0);
+    assert_eq!(target.max_boost_cap_db[i_320], 0.0);
+
+    // 4.5 kHz HF decay ridge stays penalized in Step 3, but does NOT block boost (FIR-17).
     let i_4k5 = grid.nearest_index(4_500.0);
     assert!(target.decay_penalty_db[i_4k5] < -1.0);
-    assert_eq!(target.max_boost_cap_db[i_4k5], 0.0);
+    assert!((target.max_boost_cap_db[i_4k5] - 6.0).abs() < 1e-9);
 
     // Below LF rolloff (25 Hz < 38 Hz): boost strictly blocked (C3).
     let i_25 = grid.nearest_index(25.0);

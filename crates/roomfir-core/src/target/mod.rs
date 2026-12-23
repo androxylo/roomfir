@@ -9,9 +9,10 @@
 //! - lingering CSD spectral decay ridges, and
 //! - perceptually weighted harmonic distortion peaks.
 //!
-//! Also emits a per-frequency `max_boost_cap_db` mask that forbids positive boost (`0.0 dB`)
-//! at flagged resonance/ringing/high-distortion frequencies and below the speaker's `-6 dB`
-//! low-frequency rolloff (C3).
+//! Also emits a per-frequency `max_boost_cap_db` mask that smoothly suppresses positive boost
+//! (`0.0 dB` at high severity) using `>= 1/3`-octave-smoothed decay/harmonic boost-block scores
+//! mapped via a C1 raised cosine, restricts decay-based boost blocking to `< 1 kHz` (`FIR-17`),
+//! and ramps smoothly from `0.0 dB` below the speaker's LF protection corner (`FIR-3`).
 
 pub mod curves;
 
@@ -24,6 +25,41 @@ use crate::analysis::resonance::{BassAnalysis, LfCornerSource};
 use crate::analysis::smoothing::smooth_db_hann;
 use crate::config::{AdaptiveTargetConfig, PenaltyConfig};
 use crate::target::curves::{base_psychoacoustic_curve, load_rew_target_curve};
+
+/// Upper frequency where decay-based boost blocking retains full weight (Hz, `FIR-17`).
+const DECAY_BOOST_BLOCK_FULL_HZ: f64 = 700.0;
+/// Frequency at and above which decay-based boost blocking is strictly disabled (Hz, `FIR-17`).
+const DECAY_BOOST_BLOCK_ZERO_HZ: f64 = 1_000.0;
+/// Minimum Hann support (octaves) for smoothing boost-block scores (`2/3 oct` support = `1/3 oct` FWHM).
+const BOOST_BLOCK_SCORE_SMOOTH_OCT: f64 = 2.0 / 3.0;
+
+/// Smooth raised-cosine frequency weight restricting decay-based boost blocking to `< 1 kHz` (`FIR-17`).
+#[inline]
+fn decay_boost_block_freq_weight(freq_hz: f64) -> f64 {
+    if freq_hz <= DECAY_BOOST_BLOCK_FULL_HZ {
+        1.0
+    } else if freq_hz >= DECAY_BOOST_BLOCK_ZERO_HZ {
+        0.0
+    } else {
+        let span = (DECAY_BOOST_BLOCK_ZERO_HZ / DECAY_BOOST_BLOCK_FULL_HZ).log2();
+        let u = ((freq_hz / DECAY_BOOST_BLOCK_FULL_HZ).log2() / span).clamp(0.0, 1.0);
+        0.5 * (1.0 + (PI * u).cos())
+    }
+}
+
+/// C1-continuous raised-cosine boost-block factor in `[0.0, 1.0]`:
+/// `1.0` at `score <= 0`, `0.0` at `score >= block_thresh`, with zero slope at both ends (`FIR-17`).
+#[inline]
+fn smooth_boost_block_factor(score: f64, block_thresh: f64) -> f64 {
+    if !score.is_finite() || score <= 0.0 {
+        return 1.0;
+    }
+    if block_thresh <= 1e-6 {
+        return 0.0;
+    }
+    let u = (score / block_thresh).clamp(0.0, 1.0);
+    0.5 * (1.0 + (PI * u).cos())
+}
 
 /// Complete measurement-driven target curve and boost-cap profile on a shared frequency grid.
 #[derive(Debug, Clone)]
@@ -94,7 +130,7 @@ pub fn build_adaptive_target(
     let mut bass_severity_per_bin = vec![0.0_f64; n];
     for res in &bass.resonances {
         let sigma_oct = (res.bandwidth_oct * 0.65).clamp(0.08, 0.35);
-        let boost_sigma_oct = (res.bandwidth_oct * 0.45).clamp(0.06, 0.20);
+        let boost_sigma_oct = (res.bandwidth_oct * 0.55).clamp(0.12, 0.24);
         let depth = penalty_cfg.max_bass_resonance_penalty_db * res.severity_01;
         for (i, &f) in freqs_hz.iter().enumerate() {
             let oct = (f / res.freq_hz).log2();
@@ -164,6 +200,40 @@ pub fn build_adaptive_target(
     let max_cap = penalty_cfg.max_total_annoyance_penalty_db.abs();
     let block_thresh = penalty_cfg.block_boost_above_score;
 
+    // Smooth decay and harmonic boost-block scores over >= 1/3 oct FWHM and restrict decay-based
+    // boost blocking to < 1 kHz so isolated HF decay anomalies never create comb dropouts (FIR-17).
+    let score_smooth_oct = BOOST_BLOCK_SCORE_SMOOTH_OCT.max(2.0 * sm_oct);
+    let decay_block_score: Vec<f64> = if let Some(d) = decay {
+        let gated_raw: Vec<f64> = freqs_hz
+            .iter()
+            .zip(d.anomaly_score_01.iter())
+            .map(|(&f, &s)| {
+                if f < DECAY_BOOST_BLOCK_ZERO_HZ {
+                    s.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mut sm = smooth_db_hann(freqs_hz, &gated_raw, score_smooth_oct);
+        for (i, &f) in freqs_hz.iter().enumerate() {
+            sm[i] *= decay_boost_block_freq_weight(f);
+        }
+        sm
+    } else {
+        vec![0.0_f64; n]
+    };
+    let harm_block_score: Vec<f64> = if let Some(h) = harmonics {
+        let clamped: Vec<f64> = h
+            .annoyance_score_01
+            .iter()
+            .map(|&s| s.clamp(0.0, 1.0))
+            .collect();
+        smooth_db_hann(freqs_hz, &clamped, score_smooth_oct)
+    } else {
+        vec![0.0_f64; n]
+    };
+
     for i in 0..n {
         let sum_pen =
             (bass_resonance_penalty_db[i] + decay_penalty_db[i] + harmonic_penalty_db[i])
@@ -174,7 +244,8 @@ pub fn build_adaptive_target(
         // Positive boost cap:
         // - 0 dB at and below speaker LF protection corner, ramping smoothly with a raised cosine
         //   to full boost at +0.5 oct above the corner (FIR-3 / §5.7).
-        // - 0 dB wherever resonance / decay / harmonic annoyance exceeds `block_boost_above_score`.
+        // - Smooth C1 raised-cosine suppression from smoothed resonance / (< 1 kHz) decay /
+        //   harmonic scores reaching `0 dB` at `block_boost_above_score` (FIR-17).
         let lf_factor = if target_cfg.respect_lf_rolloff {
             let oct_above = (freqs_hz[i] / bass.lf_rolloff_hz.max(1.0)).log2();
             if oct_above <= 0.0 {
@@ -188,16 +259,10 @@ pub fn build_adaptive_target(
             1.0
         };
 
-        let d_score = decay.map(|d| d.anomaly_score_01[i]).unwrap_or(0.0);
-        let h_score = harmonics.map(|h| h.annoyance_score_01[i]).unwrap_or(0.0);
-        let peak_annoyance = bass_severity_per_bin[i].max(d_score).max(h_score);
-        let annoyance_factor = if peak_annoyance >= block_thresh {
-            0.0
-        } else if block_thresh > 1e-6 {
-            1.0 - (peak_annoyance / block_thresh)
-        } else {
-            1.0
-        };
+        let bass_factor = smooth_boost_block_factor(bass_severity_per_bin[i], block_thresh);
+        let decay_factor = smooth_boost_block_factor(decay_block_score[i], block_thresh);
+        let harm_factor = smooth_boost_block_factor(harm_block_score[i], block_thresh);
+        let annoyance_factor = bass_factor * decay_factor * harm_factor;
 
         max_boost_cap_db.push((default_max_boost_db * lf_factor * annoyance_factor).max(0.0));
     }
