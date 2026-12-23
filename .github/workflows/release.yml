@@ -13,6 +13,11 @@ on:
         description: 'Release tag to attach assets to (defaults to Cargo.toml version as vX.Y.Z)'
         required: false
         default: ''
+      allow_clobber:
+        description: 'Allow replacing existing assets on an already-published release'
+        required: false
+        type: boolean
+        default: false
 
 # Least-privilege split: read-only build/test job with persist-credentials: false separated from
 # the privileged publish-release job; all tag/ref inputs passed via env: (zero interpolation).
@@ -28,24 +33,27 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      player_sha: ${{ steps.meta.outputs.player_sha }}
       zip_name: ${{ steps.pkg.outputs.zip_name }}
     steps:
       - name: Checkout roomfir
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: roomfir
           fetch-depth: 0
           persist-credentials: false
 
       - name: Checkout sibling audiophile_player
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: androxylo/audiophile_player
+          ref: 1f8ef90f16159a80e57d1c7f165c273d6f201240
           path: audiophile_player
           persist-credentials: false
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Determine release tag and version
         id: meta
@@ -63,18 +71,28 @@ jobs:
           $tag = if ($env:REF_TYPE -eq "tag") { $env:REF_NAME }
                  elseif ($env:INPUT_TAG) { $env:INPUT_TAG.Trim() }
                  else { "v$ver" }
-          if ($tag -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+)(-[0-9A-Za-z.-]+)?$') {
             throw "Invalid release tag format '$tag'"
           }
-          if ($tag -match '^v(\d+\.\d+\.\d+)$' -and $Matches[1] -ne $ver) {
-            throw "Release tag '$tag' does not match Cargo.toml version '$ver'"
+          $tagVer = $Matches[1]
+          $isPrerelease = [bool]$Matches[2]
+          if ($tagVer -ne $ver) {
+            throw "Release tag '$tag' version '$tagVer' does not match Cargo.toml version '$ver'"
           }
           $existingRef = & git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null
-          if ($LASTEXITCODE -eq 0 -and $existingRef -and ($existingRef.Trim() -ne $env:HEAD_SHA)) {
+          $tagProbeExit = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
+          if ($tagProbeExit -eq 0 -and $existingRef -and ($existingRef.Trim() -ne $env:HEAD_SHA)) {
             throw "Refusing to publish '$tag': existing tag points to $($existingRef.Trim()), not HEAD $($env:HEAD_SHA)"
+          }
+          $apSha = (& git -C ..\audiophile_player rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $apSha) {
+            throw "Failed to determine audiophile_player HEAD SHA"
           }
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$ver"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "tag=$tag"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "prerelease=$($isPrerelease.ToString().ToLowerInvariant())"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "player_sha=$apSha"
 
       - name: Run release workspace tests (hardware-free)
         working-directory: roomfir
@@ -88,13 +106,14 @@ jobs:
         shell: pwsh
         env:
           REL_VER: ${{ steps.meta.outputs.version }}
+          REL_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           cargo build --release --bin roomfir --locked
           if ($LASTEXITCODE -ne 0) { throw "cargo build failed with $LASTEXITCODE" }
 
-          $ver = $env:REL_VER
-          $zipName = "roomfir-v$ver-win-x64.zip"
-          $stage = "dist\stage\roomfir-v$ver-win-x64"
+          $tag = $env:REL_TAG
+          $zipName = "roomfir-$tag-win-x64.zip"
+          $stage = "dist\stage\roomfir-$tag-win-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
           Copy-Item -Force "target\release\roomfir.exe" "$stage\roomfir.exe"
@@ -102,6 +121,9 @@ jobs:
           Copy-Item -Force "README.md" "$stage\README.md"
           if (Test-Path "docs") {
             Copy-Item -Recurse -Force "docs" "$stage\docs"
+          }
+          if (Test-Path "samples") {
+            Copy-Item -Recurse -Force "samples" "$stage\samples"
           }
           if (Test-Path "LICENSE") {
             Copy-Item -Force "LICENSE" "$stage\LICENSE"
@@ -119,7 +141,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "zip_name=$zipName"
 
       - name: Upload packaged release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: roomfir-dist
           path: roomfir/dist/
@@ -136,13 +158,13 @@ jobs:
       attestations: write
     steps:
       - name: Download packaged release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: roomfir-dist
           path: dist
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: |
             dist/${{ needs.build-and-test.outputs.zip_name }}
@@ -153,6 +175,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REL_TAG: ${{ needs.build-and-test.outputs.tag }}
           REL_VER: ${{ needs.build-and-test.outputs.version }}
+          IS_PRERELEASE: ${{ needs.build-and-test.outputs.prerelease }}
+          PLAYER_SHA: ${{ needs.build-and-test.outputs.player_sha }}
+          ALLOW_CLOBBER: ${{ inputs.allow_clobber }}
           ZIP_NAME: ${{ needs.build-and-test.outputs.zip_name }}
         run: |
           $tag = $env:REL_TAG
@@ -177,10 +202,14 @@ jobs:
             '- **Room Geometry, Multi-Position Campaigns & Treatment Advisor (`ap.room_profile/2`):** shoebox modal & SBIR physical models, 5-method resonance attribution, coordinate-weighted spatial averaging, and interactive panel experiments.',
             '- **Built-In MCP Server (`roomfir mcp`):** JSON-RPC 2.0 stdio tools, prompts, and resources for AI-assisted room calibration and passive crossover design.',
             '',
+            '### Build Provenance',
+            "- ``roomfir``: ``$($env:GITHUB_SHA)``",
+            "- ``audiophile_player``: ``$($env:PLAYER_SHA)``",
+            '',
             '### Release Assets',
             '| Asset | Contents |',
             '|---|---|',
-            "| ``$($env:ZIP_NAME)`` | Standalone Windows x64 ``roomfir.exe``, ``roomfir.example.toml``, ``README.md``, ``docs/``, and ``LICENSE`` |",
+            "| ``$($env:ZIP_NAME)`` | Standalone Windows x64 ``roomfir.exe``, ``roomfir.example.toml``, ``README.md``, ``docs/``, ``samples/``, and ``LICENSE`` |",
             "| ``$($env:ZIP_NAME).sha256`` / ``SHA256SUMS`` | SHA-256 checksum (also attested via GitHub Build Provenance) |",
             '',
             'Verify provenance with GitHub CLI:',
@@ -192,10 +221,31 @@ jobs:
           Set-Content -LiteralPath $notesFile -Value ($noteLines -join "`n") -Encoding UTF8
 
           $repo = $env:GITHUB_REPOSITORY
-          gh release view $tag --repo $repo *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag --repo $repo @assets --clobber
-            gh release edit $tag --repo $repo --title "RoomFIR $tag" --notes-file $notesFile
+          $prereleaseArgs = @()
+          if ($env:IS_PRERELEASE -eq 'true') {
+            $prereleaseArgs += '--prerelease'
+          }
+
+          $viewJson = gh release view $tag --repo $repo --json assets 2>$null
+          $viewExit = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
+          if ($viewExit -eq 0) {
+            $existingAssets = @()
+            if ($viewJson) {
+              $existingAssets = @((($viewJson | Out-String) | ConvertFrom-Json).assets)
+            }
+            $uploadArgs = @()
+            if ($existingAssets.Count -gt 0) {
+              if ($env:ALLOW_CLOBBER -ne 'true') {
+                throw "Refusing to overwrite existing assets on release '$tag' without workflow_dispatch allow_clobber=true"
+              }
+              $uploadArgs += '--clobber'
+            }
+            gh release upload $tag --repo $repo @assets @uploadArgs
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with $LASTEXITCODE" }
+            gh release edit $tag --repo $repo --title "RoomFIR $tag" --notes-file $notesFile @prereleaseArgs
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with $LASTEXITCODE" }
           } else {
-            gh release create $tag --repo $repo --target $env:GITHUB_SHA @assets --title "RoomFIR $tag" --notes-file $notesFile
+            gh release create $tag --repo $repo --target $env:GITHUB_SHA @assets --title "RoomFIR $tag" --notes-file $notesFile @prereleaseArgs
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with $LASTEXITCODE" }
           }

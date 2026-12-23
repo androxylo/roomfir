@@ -16,23 +16,26 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout roomfir
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: roomfir
+          persist-credentials: false
 
       - name: Checkout sibling audiophile_player
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: androxylo/audiophile_player
+          ref: 1f8ef90f16159a80e57d1c7f165c273d6f201240
           path: audiophile_player
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             roomfir -> target
@@ -42,18 +45,18 @@ jobs:
         working-directory: roomfir
         run: cargo fmt --all -- --check
 
-      - name: Clippy (ap-capture)
+      - name: Clippy (consumed ap-* crates)
         working-directory: audiophile_player
-        run: cargo clippy -p ap-capture --all-targets -- -D warnings
+        run: cargo clippy --locked -p ap-core -p ap-dsp -p ap-output-win -p ap-capture -p ap-verify --all-targets -- -D warnings
 
-      - name: Test ap-capture (hardware-free)
+      - name: Test consumed ap-* crates (hardware-free)
         working-directory: audiophile_player
-        run: cargo test -p ap-capture
+        run: cargo test --locked -p ap-core -p ap-dsp -p ap-output-win -p ap-capture -p ap-verify
 
       - name: Clippy (roomfir workspace)
         working-directory: roomfir
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test roomfir workspace (hardware-free)
         working-directory: roomfir
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
