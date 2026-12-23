@@ -272,10 +272,21 @@ fn run_git_inner(
 
     let mut cmd = Command::new(&git);
     cmd.current_dir(cwd).args([
+        "--no-pager",
         "-c",
         "core.fsmonitor=false",
         "-c",
         "protocol.ext.allow=never",
+        "-c",
+        "protocol.file.allow=never",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "tag.gpgsign=false",
+        "-c",
+        "core.pager=cat",
+        "-c",
+        "core.editor=true",
     ]);
     if disable_hooks {
         // Point core.hooksPath to OS null device (never empty string `""`, which causes git-lfs
@@ -294,6 +305,8 @@ fn run_git_inner(
         .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
+        .env("GIT_PAGER", "cat")
+        .env("GIT_EDITOR", "true")
         // B2-10: do NOT set GIT_ASKPASS=echo (sends prompt text as bogus credentials) and do NOT
         // clobber user's core.sshCommand/GIT_SSH_COMMAND (breaks Windows OpenSSH / ssh-agent).
         .stdin(Stdio::null())
@@ -410,9 +423,163 @@ fn is_canonical_lfs_config(key_lower: &str, val: &str) -> bool {
     }
 }
 
-fn check_safe_local_git_config_for(repo_root: &Path, check_network_keys: bool) -> Result<(), String> {
-    // B3-1 / A3-3: Read config as git actually sees it (with --show-scope and --includes so
-    // local, worktree, and included files are ALL inspected), and FAIL CLOSED on git errors.
+fn is_safe_http_url(val: &str) -> bool {
+    let v = val.trim();
+    if v.is_empty() || v.starts_with('-') || v.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let lower = v.to_ascii_lowercase();
+    for scheme in ["https://", "http://"] {
+        if let Some(rest) = lower.strip_prefix(scheme) {
+            return !rest.is_empty() && !rest.starts_with('/');
+        }
+    }
+    false
+}
+
+fn is_safe_remote_url(val: &str) -> bool {
+    let v = val.trim();
+    if v.is_empty() || v.starts_with('-') || v.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let lower = v.to_ascii_lowercase();
+    // Block remote helpers (`ext::`, `fd::`, etc.) and local `file:` URLs.
+    if lower.contains("::") || lower.starts_with("file:") {
+        return false;
+    }
+    for scheme in ["https://", "http://", "ssh://", "git://"] {
+        if let Some(rest) = lower.strip_prefix(scheme) {
+            return !rest.is_empty() && !rest.starts_with('/');
+        }
+    }
+    // Reject any other scheme containing `://`.
+    if v.contains("://") {
+        return false;
+    }
+    // Allow SCP-style `[user@]host:path` remotes (reject Windows drive letters like `C:\...`,
+    // local paths `./...`, `/...`, `\\...`).
+    if let Some((host, path)) = v.split_once(':') {
+        return host.len() >= 2
+            && !host.starts_with('.')
+            && !host.starts_with('-')
+            && !host.contains('/')
+            && !host.contains('\\')
+            && !path.is_empty();
+    }
+    false
+}
+
+fn is_allowed_local_git_config_key(key_lower: &str, val: &str) -> bool {
+    if key_lower.starts_with("filter.lfs.") {
+        return is_canonical_lfs_config(key_lower, val);
+    }
+    if key_lower.starts_with("lfs.") {
+        return match key_lower {
+            "lfs.repositoryformatversion"
+            | "lfs.fetchinclude"
+            | "lfs.fetchexclude"
+            | "lfs.concurrenttransfers"
+            | "lfs.activitytimeout"
+            | "lfs.dialtimeout"
+            | "lfs.tlstimeout"
+            | "lfs.batch"
+            | "lfs.locksverify"
+            | "lfs.allowincompletepush"
+            | "lfs.basictransfersonly"
+            | "lfs.pruneoffsetdays"
+            | "lfs.pruneverifyremotealways"
+            | "lfs.pruneverifyunreachablealways" => true,
+            "lfs.url" | "lfs.pushurl" => is_safe_http_url(val),
+            _ => false,
+        };
+    }
+    if key_lower.starts_with("core.") {
+        return matches!(
+            key_lower,
+            "core.repositoryformatversion"
+                | "core.filemode"
+                | "core.bare"
+                | "core.logallrefupdates"
+                | "core.symlinks"
+                | "core.ignorecase"
+                | "core.precomposeunicode"
+                | "core.longpaths"
+                | "core.autocrlf"
+                | "core.safecrlf"
+                | "core.eol"
+                | "core.quotepath"
+                | "core.hidedotfiles"
+                | "core.protectntfs"
+                | "core.protecthfs"
+                | "core.fscache"
+                | "core.untrackedcache"
+                | "core.preloadindex"
+                | "core.compression"
+                | "core.editor"
+                | "core.pager"
+        );
+    }
+    if matches!(key_lower, "user.name" | "user.email") {
+        return true;
+    }
+    if let Some(rest) = key_lower.strip_prefix("branch.")
+        && let Some((_, leaf)) = rest.rsplit_once('.')
+    {
+        return matches!(
+            leaf,
+            "remote" | "merge" | "rebase" | "description" | "pushremote" | "vscode-merge-base"
+        );
+    }
+    if let Some(rest) = key_lower.strip_prefix("remote.")
+        && let Some((_, leaf)) = rest.rsplit_once('.')
+    {
+        return match leaf {
+            "url" | "pushurl" => is_safe_remote_url(val),
+            "fetch" | "mirror" | "tagopt" | "prune" | "prunetags" => true,
+            _ => false,
+        };
+    }
+    if key_lower.starts_with("color.") || key_lower.starts_with("advice.") {
+        return true;
+    }
+    matches!(
+        key_lower,
+        "init.defaultbranch"
+            | "push.default"
+            | "push.autosetupremote"
+            | "push.followtags"
+            | "pull.rebase"
+            | "pull.ff"
+            | "fetch.prune"
+            | "fetch.prunetags"
+            | "merge.ff"
+            | "merge.conflictstyle"
+            | "rebase.autostash"
+            | "rebase.autosquash"
+            | "diff.algorithm"
+            | "diff.renames"
+            | "diff.colormoved"
+            | "status.showuntrackedfiles"
+            | "status.short"
+            | "status.branch"
+            | "pack.threads"
+            | "pack.window"
+            | "pack.depth"
+            | "gc.auto"
+            | "gc.autopacklimit"
+            | "receive.denynonfastforwards"
+            | "receive.denydeletes"
+            | "http.postbuffer"
+            | "http.lowspeedlimit"
+            | "http.lowspeedtime"
+            | "http.version"
+    )
+}
+
+fn check_safe_local_git_config_for(repo_root: &Path, _check_network_keys: bool) -> Result<(), String> {
+    // B3-1 / A3-3 / XOV-1: Read config as git actually sees it (with --show-scope and --includes
+    // so local, worktree, and included files are ALL inspected), enforce a strict ALLOWLIST,
+    // and FAIL CLOSED on git errors.
     let (ok, out, err) = run_git_with_timeout(
         repo_root,
         &["config", "--list", "--show-scope", "--includes"],
@@ -443,7 +610,6 @@ fn check_safe_local_git_config_for(repo_root: &Path, check_network_keys: bool) -
             continue;
         }
 
-        // B3-1(b): Reject any repo-local/worktree include directives outright.
         if k == "include.path" || k.starts_with("includeif.") {
             return Err(format!(
                 "refusing git operation in '{}': repo-local git config uses untrusted include directive '{key}'",
@@ -451,47 +617,14 @@ fn check_safe_local_git_config_for(repo_root: &Path, check_network_keys: bool) -
             ));
         }
 
-        // B3-1(a): Only exact canonical Git LFS filter commands are allowed under filter.lfs.*;
-        // any custom command under filter.lfs.*, diff.lfs.*, or merge.lfs.* is rejected!
-        if k.starts_with("filter.lfs.") {
-            if is_canonical_lfs_config(&k, v) {
-                continue;
-            }
+        if !is_allowed_local_git_config_key(&k, v) {
+            let reason = if k.starts_with("remote.") && (k.ends_with(".url") || k.ends_with(".pushurl")) {
+                "uses disallowed local, file://, or helper remote URL"
+            } else {
+                "is not in the safe repo-local git config allowlist"
+            };
             return Err(format!(
-                "refusing git operation in '{}': repo-local git config defines non-canonical LFS command '{key}'",
-                repo_root.display()
-            ));
-        }
-
-        // B3-1(d,e): Reject external command drivers, remote pack overrides, ext:: URLs,
-        // credential helpers, hooksPath, askPass, gitProxy, fsmonitor.
-        let remote_exec = k.starts_with("remote.")
-            && (k.ends_with(".uploadpack")
-                || k.ends_with(".receivepack")
-                || k.ends_with(".vcs"));
-        let ext_url = (k.starts_with("remote.") && k.ends_with(".url") && v.to_ascii_lowercase().starts_with("ext::"))
-            || (k.starts_with("url.") && v.to_ascii_lowercase().contains("ext::"))
-            || k == "protocol.ext.allow";
-        let network_cmd = check_network_keys
-            && (k == "core.sshcommand"
-                || k == "core.askpass"
-                || k == "core.gitproxy"
-                || k.starts_with("credential."));
-        let dangerous = (k.starts_with("filter.")
-            && (k.ends_with(".clean") || k.ends_with(".smudge") || k.ends_with(".process")))
-            || (k.starts_with("diff.")
-                && (k.ends_with(".textconv") || k.ends_with(".command")))
-            || (k.starts_with("merge.") && k.ends_with(".driver"))
-            || remote_exec
-            || ext_url
-            || network_cmd
-            || matches!(
-                k.as_str(),
-                "core.fsmonitor" | "core.hookspath" | "diff.external"
-            );
-        if dangerous {
-            return Err(format!(
-                "refusing git operation in '{}': repo-local git config defines potentially unsafe external command '{key}'",
+                "refusing git operation in '{}': repo-local git config key '{key}' {reason}",
                 repo_root.display()
             ));
         }

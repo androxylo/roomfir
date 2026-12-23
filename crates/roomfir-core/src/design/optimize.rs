@@ -112,28 +112,41 @@ impl OptimizeConfig {
 pub struct ExperimentIterationReport {
     pub iteration: usize,
     /// Composite objective score (lower is strictly better).
+    #[serde(with = "crate::report::json_f64")]
     pub score: f64,
     /// Un-guarded in-band RMS error vs adaptive target on Left (dB).
+    #[serde(with = "crate::report::json_f64")]
     pub mag_rms_err_l_db: f64,
     /// Un-guarded in-band RMS error vs adaptive target on Right (dB).
+    #[serde(with = "crate::report::json_f64")]
     pub mag_rms_err_r_db: f64,
     /// RMS error specifically inside the `< 100 Hz` inter-resonance band on Left (dB, if pair exists).
     pub inter_res_err_l_db: Option<f64>,
     /// RMS error specifically inside the `< 100 Hz` inter-resonance band on Right (dB, if pair exists).
     pub inter_res_err_r_db: Option<f64>,
     /// Measured active L vs R magnitude mismatch RMS across active band (dB).
+    #[serde(with = "crate::report::json_f64")]
     pub lr_match_rms_db: f64,
     /// Measured peak absolute crossover excess group delay on active Left IR (ms).
+    #[serde(with = "crate::report::json_f64")]
     pub xo_excess_gd_l_ms: f64,
     /// Measured peak absolute crossover excess group delay on active Right IR (ms).
+    #[serde(with = "crate::report::json_f64")]
     pub xo_excess_gd_r_ms: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub t2_above_schroeder_max_err_db: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub t2_below_schroeder_max_err_db: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub t3_delta_rms_db: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub t4_prering_db: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub t6_lr_delay_diff_us: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub t8_max_thd_percent: f64,
     pub t9_clipped: usize,
+    #[serde(with = "crate::report::json_f64")]
     pub max_boost_db: f64,
     pub c8_passed: bool,
     pub c9_passed: bool,

@@ -30,9 +30,12 @@ pub struct PanelCandidate {
     pub candidate_id: String,
     pub kind: TreatmentKind,
     pub surface: String,
+    #[serde(with = "crate::report::json_f64::arr3")]
     pub location_m: [f64; 3],
     pub location_description: String,
+    #[serde(with = "crate::report::json_f64")]
     pub target_freq_hz: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub predicted_improvement_db: f64,
     pub rationale: String,
 }
@@ -41,14 +44,19 @@ pub struct PanelCandidate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PanelCandidateMetrics {
     /// Change in matched reflection level on `candidate.surface` (`candidate - baseline` dB; negative = quieter = better).
+    #[serde(with = "crate::report::json_f64")]
     pub reflection_delta_db: f64,
     /// Change in CSD modal decay excess near `target_freq_hz` (`candidate - baseline` dB; negative = faster decay = better).
+    #[serde(with = "crate::report::json_f64")]
     pub modal_decay_delta_db: f64,
     /// Change in spatial variance across measured positions (dB; negative = more uniform = better).
+    #[serde(with = "crate::report::json_f64")]
     pub spatial_variance_delta_db: f64,
     /// Change in local magnitude ripple RMS around `target_freq_hz` (dB; negative = smoother = better).
+    #[serde(with = "crate::report::json_f64")]
     pub target_band_rms_delta_db: f64,
     /// Higher-is-better composite empirical improvement score (0.0 = no change, > 0 = confirmed improvement).
+    #[serde(with = "crate::report::json_f64")]
     pub composite_improvement_score: f64,
 }
 
@@ -70,6 +78,7 @@ pub struct PanelExperiment {
     pub experiment_id: String,
     /// 1-based greedy round (Round 1 places panel #1; Round 2 keeps panel #1 fixed and tests panel #2).
     pub panel_round: usize,
+    #[serde(with = "crate::report::json_f64::arr3")]
     pub room_dims_m: [f64; 3],
     /// Exact playback pass budget per candidate (`2` capture sweeps or `6` verify passes per position).
     pub pass_budget_per_candidate: usize,

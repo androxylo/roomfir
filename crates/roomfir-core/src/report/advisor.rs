@@ -14,7 +14,7 @@ use crate::analysis::modes::{
 };
 use crate::analysis::reflections::GeometryReflectionMatch;
 use crate::analysis::resonance::{FusedRoomResonance, ResonanceCause};
-use crate::analysis::sbir::{DEFAULT_SBIR_FMAX_HZ, predict_sbir_for_channel};
+use crate::analysis::sbir::predict_sbir_for_channel;
 use crate::config::RoomGeometryConfig;
 use crate::io::Channel;
 
@@ -264,10 +264,11 @@ pub fn build_room_advice(
         }
     }
 
-    // Add prominent SBIR predictions as low-frequency problems when close to a wall.
+    // Add prominent SBIR predictions as low-frequency problems when close to a wall (ROOM-1: include
+    // near-wall boundaries up to 450 Hz so e.g. a 0.30 m front wall at ~286 Hz is not dropped).
     for (ch, ch_label) in [(Channel::Left, "Left"), (Channel::Right, "Right")] {
-        for s in predict_sbir_for_channel(geom, ch, DEFAULT_SBIR_FMAX_HZ).unwrap_or_default() {
-            if s.severity_01 >= 0.45 && s.first_null_hz <= 250.0 {
+        for s in predict_sbir_for_channel(geom, ch, 500.0).unwrap_or_default() {
+            if s.severity_01 >= 0.45 && s.first_null_hz <= 450.0 {
                 let already = problems.iter().any(|p| {
                     p.channel == ch_label && (p.freq_hz - s.first_null_hz).abs() < 12.0
                 });
@@ -474,18 +475,33 @@ fn search_bounded_moves(
                 } else {
                     Channel::Right
                 };
-                let sbir_before = predict_sbir_for_channel(geom, ch, 260.0).unwrap_or_default();
-                let sbir_after = predict_sbir_for_channel(&g, ch, 260.0).unwrap_or_default();
+                let sbir_before = predict_sbir_for_channel(geom, ch, 600.0).unwrap_or_default();
+                let sbir_after = predict_sbir_for_channel(&g, ch, 600.0).unwrap_or_default();
+                const SBIR_MIN_HZ: f64 = 45.0;
+                const SBIR_MAX_HZ: f64 = 600.0;
                 let sbir_score = |list: &[crate::analysis::sbir::SbirPrediction]| -> f64 {
-                    // Penalize high-severity walls AND coincident SBIR nulls from two orthogonal walls!
-                    let base: f64 = list.iter().take(3).map(|s| s.severity_01 * s.severity_01).sum();
+                    let active: Vec<&crate::analysis::sbir::SbirPrediction> = list
+                        .iter()
+                        .filter(|s| s.first_null_hz >= SBIR_MIN_HZ && s.first_null_hz <= SBIR_MAX_HZ)
+                        .collect();
+                    let base: f64 = active.iter().map(|s| s.severity_01 * s.severity_01).sum();
                     let mut overlap = 0.0;
-                    for a in 0..list.len() {
-                        for b in (a + 1)..list.len() {
-                            let rel = (list[a].first_null_hz - list[b].first_null_hz).abs()
-                                / list[a].first_null_hz.max(1.0);
+                    for a in 0..active.len() {
+                        if active[a].severity_01 < 0.30 {
+                            continue;
+                        }
+                        for b in (a + 1)..active.len() {
+                            if active[b].severity_01 < 0.30 {
+                                continue;
+                            }
+                            let fa = active[a].first_null_hz;
+                            let fb = active[b].first_null_hz;
+                            let rel = (fa - fb).abs() / fa.max(fb).max(1.0);
                             if rel < 0.18 {
-                                overlap += (0.18 - rel) * 3.5;
+                                overlap += ((0.18 - rel) / 0.18)
+                                    * 0.60
+                                    * active[a].severity_01
+                                    * active[b].severity_01;
                             }
                         }
                     }
@@ -494,16 +510,46 @@ fn search_bounded_moves(
                 let sb_b = sbir_score(&sbir_before);
                 let sb_a = sbir_score(&sbir_after);
                 cost += 0.85 * sb_a;
-                if let Some(top) = sbir_before.first()
-                    && (sb_b - sb_a) > 0.05
-                {
-                    deltas.push(PredictedProblemDelta {
-                        problem_label: format!("SBIR ({})", top.surface),
-                        freq_hz: top.first_null_hz,
-                        before_score: sb_b,
-                        after_score: sb_a,
-                        predicted_delta_db: (sb_b - sb_a) * 4.5,
-                    });
+                if (sb_b - sb_a).abs() > 0.05 {
+                    let mut best_label: Option<(&str, f64, f64)> = None;
+                    let surfaces = [
+                        "left_wall",
+                        "right_wall",
+                        "front_wall",
+                        "back_wall",
+                        "floor",
+                        "ceiling",
+                    ];
+                    for surf in surfaces {
+                        let b_opt = sbir_before
+                            .iter()
+                            .find(|s| s.surface == surf && s.first_null_hz >= SBIR_MIN_HZ);
+                        let a_opt = sbir_after
+                            .iter()
+                            .find(|s| s.surface == surf && s.first_null_hz >= SBIR_MIN_HZ);
+                        if b_opt.is_none() && a_opt.is_none() {
+                            continue;
+                        }
+                        let b_sq = b_opt.map(|s| s.severity_01 * s.severity_01).unwrap_or(0.0);
+                        let a_sq = a_opt.map(|s| s.severity_01 * s.severity_01).unwrap_or(0.0);
+                        let diff = (b_sq - a_sq).abs();
+                        let freq = a_opt
+                            .or(b_opt)
+                            .map(|s| s.first_null_hz)
+                            .unwrap_or(SBIR_MIN_HZ);
+                        if best_label.is_none_or(|(_, _, d)| diff > d) {
+                            best_label = Some((surf, freq, diff));
+                        }
+                    }
+                    if let Some((best_surface, best_freq_hz, _)) = best_label {
+                        deltas.push(PredictedProblemDelta {
+                            problem_label: format!("SBIR ({best_surface})"),
+                            freq_hz: best_freq_hz,
+                            before_score: sb_b,
+                            after_score: sb_a,
+                            predicted_delta_db: (sb_b - sb_a) * 4.5,
+                        });
+                    }
                 }
             }
 

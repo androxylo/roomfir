@@ -425,14 +425,17 @@ fn parse_unit_suffix(unit: &str) -> Option<(QuantityKind, f64)> {
 
 /// Format a base SI value in canonical §4.1 representation (up to 6 significant digits, A-19).
 pub fn canonical_string(kind: QuantityKind, value: f64) -> String {
+    let value = round_sig(value, 6);
     match kind {
         QuantityKind::Resistance => {
             if value >= 1e6 {
                 format!("{}MR", format_sig(value / 1e6, 6))
             } else if value >= 1e3 {
                 format!("{}kR", format_sig(value / 1e3, 6))
-            } else {
+            } else if value >= 0.1 {
                 format!("{}R", format_sig(value, 6))
+            } else {
+                format!("{}mR", format_sig(value * 1e3, 6))
             }
         }
         QuantityKind::Inductance => {
@@ -458,10 +461,38 @@ pub fn canonical_string(kind: QuantityKind, value: f64) -> String {
             }
         }
         QuantityKind::Frequency => format!("{}Hz", format_sig(value, 6)),
-        QuantityKind::Power => format!("{}W", format_sig(value, 6)),
-        QuantityKind::Voltage => format!("{}V", format_sig(value, 6)),
+        QuantityKind::Power => {
+            if value >= 1e3 {
+                format!("{}kW", format_sig(value / 1e3, 6))
+            } else if value >= 0.1 {
+                format!("{}W", format_sig(value, 6))
+            } else {
+                format!("{}mW", format_sig(value * 1e3, 6))
+            }
+        }
+        QuantityKind::Voltage => {
+            if value >= 1e3 {
+                format!("{}kV", format_sig(value / 1e3, 6))
+            } else if value >= 0.1 {
+                format!("{}V", format_sig(value, 6))
+            } else {
+                format!("{}mV", format_sig(value * 1e3, 6))
+            }
+        }
         QuantityKind::Tolerance => format!("{}%", format_sig(value, 6)),
     }
+}
+
+fn round_sig(v: f64, sig_figs: usize) -> f64 {
+    if !v.is_finite() || v == 0.0 {
+        return 0.0;
+    }
+    let exp = v.abs().log10().floor() as i32;
+    if exp.abs() >= 290 {
+        return v;
+    }
+    let scale = 10f64.powi(sig_figs as i32 - 1 - exp);
+    (v * scale).round() / scale
 }
 
 fn format_sig(v: f64, sig_figs: usize) -> String {
@@ -470,7 +501,7 @@ fn format_sig(v: f64, sig_figs: usize) -> String {
     }
     let abs = v.abs();
     let exp = abs.log10().floor() as i32;
-    let decimals = (sig_figs as i32 - 1 - exp).clamp(0, 6) as usize;
+    let decimals = (sig_figs as i32 - 1 - exp).clamp(0, 15) as usize;
     let s = format!("{v:.decimals$}");
     if s.contains('.') {
         s.trim_end_matches('0').trim_end_matches('.').to_string()

@@ -8,6 +8,7 @@ pub mod acoustic_verify;
 pub mod advisor;
 pub mod charts;
 pub mod criteria;
+pub(crate) mod json_f64;
 pub mod panel_experiment;
 pub mod peak_expansion;
 pub mod rew_export;

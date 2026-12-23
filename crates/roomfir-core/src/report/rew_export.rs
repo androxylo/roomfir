@@ -866,3 +866,51 @@ fn build_curve_csv(filter: &SynthesizedStereoFilter) -> Result<String, String> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod review_tests {
+    use super::write_rew_fr_txt;
+    use crate::io::fallback::parse_fr_txt;
+    use crate::target::curves::parse_rew_target_txt;
+
+    /// Review stage 3: the private REW `.txt` overlay writer must roundtrip through both
+    /// readers roomfir ships (`parse_fr_txt` for measurements, `parse_rew_target_txt` for
+    /// house curves), at the writer's 4-decimal precision, and decode->encode byte-equal.
+    #[test]
+    fn review_write_rew_fr_txt_roundtrip_through_both_parsers() {
+        let dir = std::env::temp_dir().join(format!("roomfir_review_rewtxt_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for case in 0..40 {
+            let n = 2 + (next() * 900.0) as usize;
+            let f0 = 2.0 + next() * 18.0;
+            let step = 2f64.powf(1.0 / 96.0);
+            let freqs: Vec<f64> = (0..n).map(|i| f0 * step.powi(i as i32)).collect();
+            let mut db: Vec<f64> = (0..n).map(|_| next() * 80.0 - 60.0).collect();
+            db[0] = -0.0;
+            db[n - 1] = 0.000_04; // rounds to -0.0000/0.0000 edge
+            let p = dir.join(format!("c{case}.txt"));
+            write_rew_fr_txt(&p, "Left \u{fc} target", &freqs, &db).unwrap();
+            let text = std::fs::read_to_string(&p).unwrap();
+            let q = |v: f64| format!("{v:.4}").parse::<f64>().unwrap();
+            let fr = parse_fr_txt(&text, "review").unwrap_or_else(|e| panic!("case {case}: {e}"));
+            let (tf, td) = parse_rew_target_txt(&text).unwrap();
+            assert_eq!(fr.freqs_hz.len(), n, "case {case}");
+            assert_eq!(tf.len(), n, "case {case}");
+            for i in 0..n {
+                assert_eq!(fr.freqs_hz[i], q(freqs[i]), "case {case} f[{i}]");
+                assert_eq!(fr.spl_db[i], q(db[i]), "case {case} db[{i}]");
+                assert_eq!(td[i], q(db[i]), "case {case} target db[{i}]");
+            }
+            let p2 = dir.join(format!("c{case}_re.txt"));
+            write_rew_fr_txt(&p2, "Left \u{fc} target", &fr.freqs_hz, &fr.spl_db).unwrap();
+            assert_eq!(std::fs::read_to_string(&p2).unwrap(), text, "case {case}: byte-stable");
+        }
+    }
+}

@@ -661,3 +661,61 @@ fn review2_m2_m4_m5_p6_f6_panel_modes_etc_advisor_and_sbir() {
         fw.severity_01
     );
 }
+
+#[test]
+fn review_room1_sbir_cost_includes_near_wall_above_260hz_and_avoids_sub45hz_bias() {
+    let geom = RoomGeometryConfig {
+        dims_m: [3.6, 5.2, 2.5],
+        speaker_l_m: [1.22, 0.30, 0.95],
+        speaker_r_m: [2.38, 0.30, 0.95],
+        listener_m: [1.80, 2.60, 1.05],
+        surface_absorption: 0.15,
+    };
+    let advice = build_room_advice(
+        &geom,
+        &[],
+        &[],
+        &[],
+        &[],
+        &["listening_position".to_string()],
+        &MoveBoundsConfig::default(),
+    )
+    .unwrap();
+
+    // Near front wall (0.30 m -> ~286 Hz null) must appear in the problem ledger.
+    assert!(
+        advice.problems.iter().any(|p| {
+            matches!(&p.cause, ResonanceCause::Sbir { surface, predicted_hz, .. }
+                if surface == "front_wall" && *predicted_hz > 260.0 && *predicted_hz < 320.0)
+        }),
+        "ROOM-1: expected front_wall SBIR problem around ~286 Hz, got {:?}",
+        advice.problems
+    );
+
+    // Every move suggestion must stay bounded, avoid pushing speakers closer to the front wall
+    // just to disappear past 260 Hz, and label SBIR deltas with a valid surface >= 45 Hz.
+    for mv in &advice.move_suggestions {
+        if mv.which == roomfir_core::report::advisor::MovablePoint::SpeakerL
+            || mv.which == roomfir_core::report::advisor::MovablePoint::SpeakerR
+        {
+            assert!(
+                mv.suggested_m[1] >= mv.current_m[1] - 0.05,
+                "ROOM-1: speaker should not be pushed into front wall to hide >260 Hz SBIR null: {mv:?}"
+            );
+        }
+        for d in &mv.predicted_effect {
+            if d.problem_label.starts_with("SBIR (") {
+                assert!(
+                    d.freq_hz >= 45.0,
+                    "ROOM-1: SBIR delta must not come from sub-45 Hz far-wall pair: {d:?}"
+                );
+                assert!(
+                    ["left_wall", "right_wall", "front_wall", "back_wall", "floor", "ceiling"]
+                        .iter()
+                        .any(|s| d.problem_label == format!("SBIR ({s})")),
+                    "ROOM-1: invalid SBIR surface label: {d:?}"
+                );
+            }
+        }
+    }
+}

@@ -508,7 +508,7 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
                 total_clipped += pass2.clipped_samples;
                 capture_log.extend(pass2.log);
 
-                let xo_rec_wav = encode_mono_f32_wav_bytes(capture_rate_hz, &pass2.raw_samples);
+                let xo_rec_wav = encode_mono_f32_wav_bytes(capture_rate_hz, &pass2.raw_samples)?;
                 let (xo_rec_sha, xo_rec_rel, mut lfs_wxo) =
                     store.store_raw_bytes(&xo_rec_wav, "wav")?;
                 warnings.append(&mut lfs_wxo);
@@ -613,11 +613,11 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
     };
 
     // 5. Store full mic recording + deconvolved IR WAV in content-addressed raw/ (D5).
-    let raw_rec_wav = encode_mono_f32_wav_bytes(capture_rate_hz, &pass1.raw_samples);
+    let raw_rec_wav = encode_mono_f32_wav_bytes(capture_rate_hz, &pass1.raw_samples)?;
     let (raw_rec_sha, raw_rec_rel, mut lfs_w1) = store.store_raw_bytes(&raw_rec_wav, "wav")?;
     warnings.append(&mut lfs_w1);
 
-    let ir_wav = encode_mono_f32_wav_bytes(capture_rate_hz, &ir);
+    let ir_wav = encode_mono_f32_wav_bytes(capture_rate_hz, &ir)?;
     let (ir_sha, ir_rel, mut lfs_w2) = store.store_raw_bytes(&ir_wav, "wav")?;
     warnings.append(&mut lfs_w2);
 
@@ -1507,9 +1507,26 @@ fn resample_windowed_sinc(input: &[f64], ratio: f64) -> Vec<f64> {
 }
 
 /// Encode mono 32-bit IEEE float WAV bytes in memory (used for D5 raw recording & IR archival).
-pub fn encode_mono_f32_wav_bytes(sample_rate_hz: u32, samples: &[f64]) -> Vec<u8> {
-    let data_bytes = (samples.len() * 4) as u32;
-    let riff_size = 4 + 24 + 8 + data_bytes;
+/// Validates non-zero rate, non-empty samples, finite `f32`-representable values, and `u32` RIFF bounds.
+pub fn encode_mono_f32_wav_bytes(sample_rate_hz: u32, samples: &[f64]) -> Result<Vec<u8>, String> {
+    if sample_rate_hz == 0 {
+        return Err("mono f32 WAV encode sample_rate_hz must be > 0".to_string());
+    }
+    if samples.is_empty() {
+        return Err("mono f32 WAV encode cannot write 0 frames".to_string());
+    }
+    let byte_rate = sample_rate_hz
+        .checked_mul(4)
+        .ok_or_else(|| "mono f32 WAV encode byte_rate overflow".to_string())?;
+    let data_bytes_u64 = (samples.len() as u64)
+        .checked_mul(4)
+        .ok_or_else(|| "mono f32 WAV encode data_bytes overflow".to_string())?;
+    let data_bytes = u32::try_from(data_bytes_u64)
+        .map_err(|_| "mono f32 WAV encode data chunk exceeds 4 GiB RIFF limit".to_string())?;
+    let riff_size = 36u64
+        .checked_add(data_bytes_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| "mono f32 WAV encode RIFF size exceeds 4 GiB limit".to_string())?;
     let mut buf = Vec::with_capacity(44 + data_bytes as usize);
     buf.extend_from_slice(b"RIFF");
     buf.extend_from_slice(&riff_size.to_le_bytes());
@@ -1519,15 +1536,24 @@ pub fn encode_mono_f32_wav_bytes(sample_rate_hz: u32, samples: &[f64]) -> Vec<u8
     buf.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
     buf.extend_from_slice(&1u16.to_le_bytes()); // mono
     buf.extend_from_slice(&sample_rate_hz.to_le_bytes());
-    buf.extend_from_slice(&(sample_rate_hz * 4).to_le_bytes());
+    buf.extend_from_slice(&byte_rate.to_le_bytes());
     buf.extend_from_slice(&4u16.to_le_bytes());
     buf.extend_from_slice(&32u16.to_le_bytes());
     buf.extend_from_slice(b"data");
     buf.extend_from_slice(&data_bytes.to_le_bytes());
-    for &s in samples {
-        buf.extend_from_slice(&(s as f32).to_le_bytes());
+    for (i, &s) in samples.iter().enumerate() {
+        if !s.is_finite() {
+            return Err(format!("mono f32 WAV encode non-finite sample at index {i}"));
+        }
+        let sf = s as f32;
+        if !sf.is_finite() {
+            return Err(format!(
+                "mono f32 WAV encode sample at index {i} ({s:e}) overflows f32 range"
+            ));
+        }
+        buf.extend_from_slice(&sf.to_le_bytes());
     }
-    buf
+    Ok(buf)
 }
 
 struct SinglePassCapture {

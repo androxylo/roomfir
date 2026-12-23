@@ -40,10 +40,14 @@ use crate::report::rew_export::format_advice_markdown;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DampenedFrequencyEntry {
     pub channel: String,
+    #[serde(with = "crate::report::json_f64")]
     pub freq_hz: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub fir_cut_db: f64,
     pub measured_reduction_db: Option<f64>,
+    #[serde(with = "crate::report::json_f64")]
     pub raw_prominence_db: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub decay_excess_db: f64,
     pub decay_improvement_db: Option<f64>,
     pub detection_methods: Vec<String>,
@@ -76,7 +80,9 @@ pub struct ChannelDistortionSummary {
 pub struct ChannelWaterfallSummary {
     pub edt_ms: Option<f64>,
     pub t20_ms: Option<f64>,
+    #[serde(with = "crate::report::json_f64::vec")]
     pub top_raw_decay_ridges_hz: Vec<f64>,
+    #[serde(with = "crate::report::json_f64::vec")]
     pub top_corrected_decay_ridges_hz: Vec<f64>,
 }
 
@@ -93,12 +99,19 @@ pub struct RoomReportCharts {
 /// Snapshot of Left vs Right omnidirectional sub-100 Hz asymmetric target levels at a band center.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Sub100TargetPoint {
+    #[serde(with = "crate::report::json_f64")]
     pub freq_hz: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub left_target_rel_db: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub right_target_rel_db: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub left_omni_comp_db: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub right_omni_comp_db: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub left_corr_db: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub right_corr_db: f64,
 }
 
@@ -109,17 +122,20 @@ pub struct RoomReportData {
     pub title: String,
     pub dac_name: String,
     pub mic_name: String,
+    #[serde(with = "crate::report::json_f64")]
     pub mic_angle_deg: f64,
     pub cal_source_name: Option<String>,
     pub playback_tier: String,
     pub active_profile_hash: Option<String>,
     pub left_topology: Option<SpeakerTopology>,
     pub right_topology: Option<SpeakerTopology>,
+    #[serde(with = "crate::report::json_f64")]
     pub left_lf_rolloff_hz: f64,
+    #[serde(with = "crate::report::json_f64")]
     pub right_lf_rolloff_hz: f64,
-    #[serde(default)]
+    #[serde(default, with = "crate::report::json_f64")]
     pub left_eq_lf_floor_hz: f64,
-    #[serde(default)]
+    #[serde(default, with = "crate::report::json_f64")]
     pub right_eq_lf_floor_hz: f64,
     /// Per-band Left vs Right omnidirectional sub-100 Hz target & compensation summary.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -139,6 +155,7 @@ pub struct RoomReportData {
     pub lr_arrival_delay_us: Option<f64>,
     pub t3_delta_rms_db: Option<f64>,
     pub t4_prering_db: Option<f64>,
+    #[serde(with = "crate::report::json_f64")]
     pub max_boost_db: f64,
     pub c8_passed: Option<bool>,
     pub c9_passed: Option<bool>,

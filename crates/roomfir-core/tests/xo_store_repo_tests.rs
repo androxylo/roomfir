@@ -1126,8 +1126,25 @@ fn r3_step2_git_security_journal_lfs_and_hygiene() {
     let _ = run_git_with_timeout(&work, &["add", "--", "."], 10);
     let _ = run_git_with_timeout(&work, &["-c", "commit.gpgsign=false", "commit", "-m", "init"], 10);
 
-    let sync_res = sync_projects_repo(&work, false).expect("B3-5: first sync without upstream must succeed");
-    assert!(sync_res.pushed, "B3-5: expected pushed=true");
+    // XOV-1: local bare path remotes must be rejected by both config check and sync_projects_repo.
+    assert!(
+        check_safe_local_git_config(&work).is_err(),
+        "XOV-1: local bare remote path must be rejected"
+    );
+    assert!(
+        sync_projects_repo(&work, true).is_err(),
+        "XOV-1: sync_projects_repo must refuse local bare remote path"
+    );
+
+    // Switch to a safe HTTPS URL to verify allowlisted config and G3-13 author-email warning.
+    run_git_with_timeout(
+        &work,
+        &["remote", "set-url", "origin", "https://example.invalid/owner/repo.git"],
+        10,
+    )
+    .unwrap();
+    let sync_res = sync_projects_repo(&work, true).expect("safe HTTPS remote dry-run must succeed");
+    assert!(!sync_res.pushed, "dry-run must not push");
     assert!(
         sync_res.warnings.iter().any(|w| w.contains("G3-13")),
         "G3-13: expected warn-only author email notice, got {:?}",
@@ -1431,6 +1448,64 @@ fn r3_step8_path_scoped_commits_and_dedicated_eval_report_commits() {
         journal.iter().any(|e| e.action == "report_generated"),
         "G3-7: expected report_generated journal entry"
     );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn review_xov1_git_config_allowlist_blocks_lfs_ext_gpg_and_local_remotes() {
+    use roomfir_core::xover::repo::{check_safe_local_git_config, run_git_with_timeout};
+
+    let tmp = temp_test_dir("xov1_allowlist");
+    let repo = tmp.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(run_git_with_timeout(&repo, &["init"], 10).unwrap().0);
+
+    // Safe allowlisted keys must be accepted.
+    for (k, v) in [
+        ("user.name", "Safe User"),
+        ("user.email", "safe@users.noreply.github.com"),
+        ("core.longpaths", "true"),
+        ("core.autocrlf", "false"),
+        ("core.editor", "nano"),
+        ("core.pager", "cat"),
+        ("filter.lfs.clean", "git-lfs clean -- %f"),
+        ("filter.lfs.smudge", "git-lfs smudge -- %f"),
+        ("filter.lfs.process", "git-lfs filter-process"),
+        ("filter.lfs.required", "true"),
+        ("lfs.concurrenttransfers", "4"),
+        ("remote.origin.url", "https://github.com/owner/repo.git"),
+        ("remote.ssh.url", "git@github.com:owner/repo.git"),
+    ] {
+        run_git_with_timeout(&repo, &["config", "--local", k, v], 10).unwrap();
+        assert!(
+            check_safe_local_git_config(&repo).is_ok(),
+            "safe allowlisted config {k}={v} must be accepted"
+        );
+    }
+
+    // Unsafe keys and local/file:// remotes must be rejected.
+    for (k, v) in [
+        ("lfs.extension.evil.clean", "sh -c id"),
+        ("lfs.extension.evil.smudge", "sh -c id"),
+        ("lfs.customtransfer.evil.path", "/bin/sh"),
+        ("lfs.standalonetransferagent", "evil"),
+        ("commit.gpgsign", "true"),
+        ("tag.gpgsign", "true"),
+        ("gpg.program", "/bin/sh"),
+        ("alias.co", "!sh -c id"),
+        ("remote.bad1.url", "./evil.git"),
+        ("remote.bad2.url", "/tmp/evil.git"),
+        ("remote.bad3.url", "C:/tmp/evil.git"),
+        ("remote.bad4.url", "file:///tmp/evil.git"),
+    ] {
+        run_git_with_timeout(&repo, &["config", "--local", k, v], 10).unwrap();
+        assert!(
+            check_safe_local_git_config(&repo).is_err(),
+            "XOV-1: unsafe config {k}={v} must be rejected"
+        );
+        run_git_with_timeout(&repo, &["config", "--local", "--unset", k], 10).unwrap();
+    }
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

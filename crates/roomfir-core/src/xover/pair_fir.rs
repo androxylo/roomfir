@@ -556,9 +556,13 @@ pub fn design_pair_matching_fir(
     let st384_path = fir_dir.join("stereo_384000.f64.wav");
     let st352_path = fir_dir.join("stereo_352800.f64.wav");
 
-    fs::write(&left_wav_path, encode_mono_f32_wav_bytes(48_000, &ir_l_48))
+    let left_wav_bytes = encode_mono_f32_wav_bytes(48_000, &ir_l_48)
+        .map_err(|e| format!("encode left.wav: {e}"))?;
+    let right_wav_bytes = encode_mono_f32_wav_bytes(48_000, &ir_r_48)
+        .map_err(|e| format!("encode right.wav: {e}"))?;
+    fs::write(&left_wav_path, left_wav_bytes)
         .map_err(|e| format!("write left.wav: {e}"))?;
-    fs::write(&right_wav_path, encode_mono_f32_wav_bytes(48_000, &ir_r_48))
+    fs::write(&right_wav_path, right_wav_bytes)
         .map_err(|e| format!("write right.wav: {e}"))?;
     write_stereo_wav(&st384_path, 384_000, &ir_l_384, &ir_r_384, WavOutputFormat::Float64)
         .map_err(|e| format!("write stereo_384000.f64.wav: {e}"))?;
