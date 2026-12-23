@@ -12,6 +12,7 @@ use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::config::RoomfirConfig;
 use crate::design::DesignResult;
 use crate::design::align::DelaySource;
+use crate::design::kirkeby::{broadband_cut_offset_db, max_cut_envelope_db};
 use crate::design::synthesize::SynthesizedStereoFilter;
 use crate::report::acoustic_verify::{AcousticCriteriaSummary, AcousticVerificationReport};
 
@@ -242,6 +243,8 @@ pub fn evaluate_criteria(
         ];
 
         for (pred6, pos_preds, tgt6, real_c, meas_sm, tgt, ng, corr, eff_lo, lf_rolloff) in channels {
+            let bb_cut =
+                broadband_cut_offset_db(&grid.freqs_hz, tgt, meas_sm, cfg.design.max_cut_db);
             for (i, &f) in grid.freqs_hz.iter().enumerate() {
                 let c_db = real_c[i];
                 let desired = tgt[i] - meas_sm[i];
@@ -274,8 +277,10 @@ pub fn evaluate_criteria(
                     continue;
                 }
 
+                let cut_cap = (bb_cut + max_cut_envelope_db(f, cfg.design.max_cut_db))
+                    .min(cfg.design.max_cut_db.abs());
                 let boost_limited = desired > corr.effective_boost_cap_db[i] - 0.25
-                    || desired < -cfg.design.max_cut_db + 0.25
+                    || desired < -cut_cap + 0.25
                     || ng.null_severity_01[i] > 0.1
                     || (desired > 0.25 && cfg.design.dip_fill < 1.0 - 1e-6);
                 if f >= eff_lo && f <= eff_hi {

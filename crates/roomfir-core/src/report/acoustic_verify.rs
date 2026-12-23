@@ -20,7 +20,9 @@ use crate::analysis::reflections::{
 use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::analysis::{LogFreqGrid, db_to_power, find_direct_arrival, power_to_db};
 use crate::config::RoomfirConfig;
-use crate::design::kirkeby::{KirkebyConfig, design_kirkeby_magnitude};
+use crate::design::kirkeby::{
+    KirkebyConfig, broadband_cut_offset_db, design_kirkeby_magnitude, max_cut_envelope_db,
+};
 use crate::design::{DesignResult, InspectionResult};
 use crate::measure::session::{CapturedPass, CapturedSession, PlaybackTier};
 use crate::report::criteria::{
@@ -136,14 +138,23 @@ impl AcousticReference {
                                 eff_cap: &[f64],
                                 ng: &crate::design::null_guard::NullGuardMap|
          -> Vec<bool> {
+            let bb_cut = broadband_cut_offset_db(
+                &grid.freqs_hz,
+                tgt,
+                meas_sm,
+                cfg.design.max_cut_db,
+            );
             (0..grid.len())
                 .map(|i| {
                     let desired = tgt[i] - meas_sm[i];
+                    let cut_cap = (bb_cut
+                        + max_cut_envelope_db(grid.freqs_hz[i], cfg.design.max_cut_db))
+                    .min(cfg.design.max_cut_db.abs());
                     ng.is_non_min_phase_null[i]
                         || ng.is_position_null[i]
                         || ng.null_severity_01[i] > 0.1
                         || desired > eff_cap[i] - 0.25
-                        || desired < -cfg.design.max_cut_db + 0.25
+                        || desired < -cut_cap + 0.25
                 })
                 .collect()
         };

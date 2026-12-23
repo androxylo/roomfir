@@ -6,8 +6,7 @@
 
 use std::f64::consts::PI;
 
-use crate::analysis::smoothing::smooth_db_hann;
-use crate::analysis::{db_to_mag, mag_to_db};
+use crate::analysis::db_to_mag;
 use crate::config::FilterDesignConfig;
 use crate::design::null_guard::NullGuardMap;
 use crate::target::AdaptiveTarget;
@@ -86,14 +85,233 @@ pub struct CorrectionCurve {
     pub subsonic_hpf_hz: Option<f64>,
 }
 
-/// Compute a Kirkeby-regularized magnitude correction curve `|C(f)|`:
-///
-/// `|C(f)| = |T_norm(f)| * |H_norm(f)| / (|H_norm(f)|^2 + beta(f))`
+/// Default exponent `p` for the C-infinity soft limiter and soft-min combiners (`FIR-1,5,6`).
+pub const SOFT_LIMIT_POWER: f64 = 4.0;
+
+const CUT_KNOTS: [(f64, f64); 6] = [
+    (20.0, 15.0),
+    (150.0, 15.0),
+    (400.0, 8.0),
+    (2_000.0, 5.0),
+    (8_000.0, 3.0),
+    (20_000.0, 3.0),
+];
+
+const BOOST_KNOTS: [(f64, f64); 5] = [
+    (20.0, 6.0),
+    (200.0, 6.0),
+    (1_000.0, 3.0),
+    (5_000.0, 2.0),
+    (20_000.0, 1.5),
+];
+
+const SLOPE_KNOTS: [(f64, f64); 4] = [
+    (20.0, 24.0),
+    (200.0, 24.0),
+    (2_000.0, 12.0),
+    (20_000.0, 6.0),
+];
+
+fn interp_log2(f_hz: f64, knots: &[(f64, f64)]) -> f64 {
+    let f = f_hz.max(1e-6);
+    if f <= knots[0].0 {
+        return knots[0].1;
+    }
+    let last = knots[knots.len() - 1];
+    if f >= last.0 {
+        return last.1;
+    }
+    let lf = f.log2();
+    for pair in knots.windows(2) {
+        let (f0, y0) = pair[0];
+        let (f1, y1) = pair[1];
+        if f <= f1 {
+            let l0 = f0.log2();
+            let l1 = f1.log2();
+            let t = ((lf - l0) / (l1 - l0).max(1e-12)).clamp(0.0, 1.0);
+            return y0 + t * (y1 - y0);
+        }
+    }
+    last.1
+}
+
+/// Frequency-dependent maximum cut envelope `C(f)` (dB), capped by `cfg_max_cut_db` (`FIR-6`).
+pub fn max_cut_envelope_db(f_hz: f64, cfg_max_cut_db: f64) -> f64 {
+    if !cfg_max_cut_db.is_finite() || cfg_max_cut_db <= 0.0 {
+        return 0.0;
+    }
+    interp_log2(f_hz, &CUT_KNOTS).min(cfg_max_cut_db.abs())
+}
+
+/// Frequency-dependent maximum boost envelope `B(f)` (dB), scaled by `cfg_max_boost_db / 6.0` (`FIR-6`).
+pub fn max_boost_envelope_db(f_hz: f64, cfg_max_boost_db: f64) -> f64 {
+    if !cfg_max_boost_db.is_finite() || cfg_max_boost_db <= 0.0 {
+        return 0.0;
+    }
+    interp_log2(f_hz, &BOOST_KNOTS) * (cfg_max_boost_db / 6.0)
+}
+
+/// Frequency-dependent free-form Lipschitz slope limit `S(f)` (dB/oct, `FIR-2`).
+pub fn slope_limit_db_per_oct(f_hz: f64) -> f64 {
+    interp_log2(f_hz, &SLOPE_KNOTS)
+}
+
+/// Overflow-safe C-infinity soft knee limiter: linear for `|g| << lim`, smooth asymptote at `±lim`.
+pub fn soft_limit(g: f64, lim: f64, p: f64) -> f64 {
+    if !g.is_finite() || !lim.is_finite() || lim <= 1e-9 || g == 0.0 {
+        return 0.0;
+    }
+    let p = p.max(1.0);
+    let ag = g.abs();
+    if ag <= lim {
+        g / (1.0 + (ag / lim).powf(p)).powf(1.0 / p)
+    } else {
+        g.signum() * lim / (1.0 + (lim / ag).powf(p)).powf(1.0 / p)
+    }
+}
+
+/// Broadband level-matching attenuation offset (dB, `>= 0.0`) derived from the median of
+/// `target_db - measured_smooth_db` across `200..=4_000 Hz`, clamped to `[0, |cfg_max_cut_db|]`.
+/// Keeps flat L/R sensitivity trimming and `PreferCuts` headroom shifts out of the spectral cut
+/// envelope `C(f)` so treble stays matched instead of turning into a shelf (`FIR-6`).
+pub fn broadband_cut_offset_db(
+    freqs_hz: &[f64],
+    target_db: &[f64],
+    measured_smooth_db: &[f64],
+    cfg_max_cut_db: f64,
+) -> f64 {
+    let mut diffs: Vec<f64> = freqs_hz
+        .iter()
+        .zip(target_db.iter().zip(measured_smooth_db.iter()))
+        .filter_map(|(&f, (&t, &m))| {
+            let d = t - m;
+            if (200.0..=4_000.0).contains(&f) && d.is_finite() {
+                Some(d)
+            } else {
+                None
+            }
+        })
+        .collect();
+    if diffs.is_empty() {
+        return 0.0;
+    }
+    diffs.sort_by(f64::total_cmp);
+    let mid = diffs.len() / 2;
+    let med = if diffs.len() % 2 == 1 {
+        diffs[mid]
+    } else {
+        0.5 * (diffs[mid - 1] + diffs[mid])
+    };
+    (-med).clamp(0.0, cfg_max_cut_db.abs())
+}
+
+/// Apply `soft_limit` only to spectral cut excess above `broadband_cut_db`, keeping pure broadband
+/// attenuation exact and linear (`FIR-6`).
+pub fn soft_limit_with_broadband_cut(
+    raw_cut: f64,
+    broadband_cut_db: f64,
+    spectral_cut_cap_db: f64,
+    p: f64,
+) -> f64 {
+    let c = raw_cut.max(0.0);
+    let bb = broadband_cut_db.max(0.0);
+    if c <= bb {
+        c
+    } else {
+        bb + soft_limit(c - bb, spectral_cut_cap_db, p)
+    }
+}
+
+/// Overflow-safe smooth minimum for non-negative caps `a`, `b`: `0 <= out <= min(a, b)`.
+pub fn soft_min_nonneg(a: f64, b: f64, p: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() || a <= 1e-9 || b <= 1e-9 {
+        return 0.0;
+    }
+    let p = p.max(1.0);
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    lo / (1.0 + (lo / hi).powf(p)).powf(1.0 / p)
+}
+
+/// Exact `O(n)` two-pass cone envelope returning the largest non-negative curve `<= mag` satisfying
+/// `|out[k+1] - out[k]| / (log2_f[k+1] - log2_f[k]) <= min(slope[k], slope[k+1])` (`FIR-2`).
+pub fn lipschitz_envelope(mag: &[f64], log2_f: &[f64], slope: &[f64]) -> Vec<f64> {
+    let n = mag.len();
+    let mut out: Vec<f64> = mag
+        .iter()
+        .map(|&v| if v.is_finite() { v.max(0.0) } else { 0.0 })
+        .collect();
+    if n < 2 {
+        return out;
+    }
+    for k in 0..(n - 1) {
+        let dlf = (log2_f[k + 1] - log2_f[k]).max(0.0);
+        let s_edge = slope[k].min(slope[k + 1]).max(0.0);
+        out[k + 1] = out[k + 1].min(out[k] + s_edge * dlf);
+    }
+    for k in (0..(n - 1)).rev() {
+        let dlf = (log2_f[k + 1] - log2_f[k]).max(0.0);
+        let s_edge = slope[k].min(slope[k + 1]).max(0.0);
+        out[k] = out[k].min(out[k + 1] + s_edge * dlf);
+    }
+    out
+}
+
+/// Enforce the exact Lipschitz slope bound on a signed curve `boost - cut` across all bins and
+/// zero crossings without increasing magnitude, flipping sign, or lifting exact zeros (`FIR-2`).
+pub fn lipschitz_limit_signed(
+    boost: &[f64],
+    cut: &[f64],
+    log2_f: &[f64],
+    slope: &[f64],
+) -> (Vec<f64>, Vec<f64>) {
+    let n = boost.len();
+    let mut b = lipschitz_envelope(boost, log2_f, slope);
+    let mut c = lipschitz_envelope(cut, log2_f, slope);
+
+    // Enforce disjoint support defensively.
+    for i in 0..n {
+        if b[i] > 0.0 && c[i] > 0.0 {
+            if b[i] >= c[i] {
+                b[i] -= c[i];
+                c[i] = 0.0;
+            } else {
+                c[i] -= b[i];
+                b[i] = 0.0;
+            }
+        }
+    }
+
+    // Clamp zero-crossing edges where |b - (-c)| = b + c could otherwise exceed S * dlf.
+    if n >= 2 {
+        for k in 0..(n - 1) {
+            let d_max = slope[k].min(slope[k + 1]).max(0.0) * (log2_f[k + 1] - log2_f[k]).max(0.0);
+            if b[k] > 0.0 && c[k + 1] > 0.0 && b[k] + c[k + 1] > d_max {
+                let scale = d_max / (b[k] + c[k + 1]);
+                b[k] *= scale;
+                c[k + 1] *= scale;
+            }
+            if c[k] > 0.0 && b[k + 1] > 0.0 && c[k] + b[k + 1] > d_max {
+                let scale = d_max / (c[k] + b[k + 1]);
+                c[k] *= scale;
+                b[k + 1] *= scale;
+            }
+        }
+    }
+
+    let b = lipschitz_envelope(&b, log2_f, slope);
+    let c = lipschitz_envelope(&c, log2_f, slope);
+    (b, c)
+}
+
+/// Compute a frequency-dependent, soft-limited, Lipschitz slope-limited magnitude correction curve:
 ///
 /// Enforces:
-/// - **C3:** per-bin boost ceiling (hard `max_boost_db` cap, `0 dB` below speaker's `-6 dB` LF rolloff,
-///   and `0 dB` at resonance/decay/harmonic-flagged bands).
-/// - **C4:** `0 dB` boost (elevated `beta(f)` + boost lock) at non-minimum-phase and position-dependent nulls.
+/// - **C3 / FIR-6:** frequency-dependent boost envelope `B(f)` and cut envelope `C(f)` with smooth
+///   `soft_limit` knees, `0 dB` below speaker's LF protection corner, and smooth boost suppression
+///   at resonance/decay/harmonic-flagged bands.
+/// - **C4 / FIR-5:** `0 dB` boost at non-minimum-phase and position-dependent nulls via continuous
+///   `null_severity_01` cosine shoulders with no boolean cliff or post-smooth re-clamp corners.
+/// - **FIR-2:** exact `O(n)` two-pass Lipschitz slope limit `S(f)` on the signed free-form curve.
 /// - **C7 prep:** smooth unity taper to `0.0 dB` outside `[corr_min_hz, min(corr_max_hz, 0.45 * meas_fs)]`.
 pub fn design_kirkeby_magnitude(
     freqs_hz: &[f64],
@@ -128,57 +346,53 @@ pub fn design_kirkeby_magnitude(
     let eff_low_hz = cfg.corr_min_hz.max(grid_min).min(eff_high_hz * 0.5).max(1.0);
     let trans_oct = cfg.edge_transition_oct.max(0.05);
 
-    let ref_db = target.midband_ref_db;
-    let mut raw_corr_db = Vec::with_capacity(n);
+    let target_max_ref = target
+        .max_boost_cap_db
+        .iter()
+        .copied()
+        .fold(0.0_f64, f64::max)
+        .max(cfg.max_boost_db);
+    let log2_f: Vec<f64> = freqs_hz.iter().map(|&f| f.max(1e-6).log2()).collect();
+    let slope_lim: Vec<f64> = freqs_hz.iter().map(|&f| slope_limit_db_per_oct(f)).collect();
+
+    let bb_cut = broadband_cut_offset_db(
+        freqs_hz,
+        &target.target_db,
+        measured_smooth_db,
+        cfg.max_cut_db,
+    );
+    let remaining_cut_room = (cfg.max_cut_db.abs() - bb_cut).max(0.0);
+
+    let mut boost_pre = Vec::with_capacity(n);
+    let mut cut_pre = Vec::with_capacity(n);
     let mut effective_boost_cap_db = Vec::with_capacity(n);
 
     for i in 0..n {
         let f = freqs_hz[i];
-        let h_lin = db_to_mag(measured_smooth_db[i] - ref_db);
-        let t_lin = db_to_mag(target.target_db[i] - ref_db);
-
-        // Band-edge window weight in [0, 1] (0 outside band -> pure unity, 1 inside band).
-        let band_w = band_window_weight(f, eff_low_hz, eff_high_hz, trans_oct);
-
-        // Kirkeby regularization beta(f): tiny in-band, raised at guarded nulls.
-        let null_sev = null_guard.null_severity_01[i].clamp(0.0, 1.0);
-        let beta = cfg.beta_inband + cfg.beta_null * null_sev * null_sev;
-
-        // Kirkeby inverse magnitude: |T| * |H| / (|H|^2 + beta).
-        let c_kirkeby = (t_lin * h_lin) / (h_lin * h_lin + beta).max(1e-30);
-        let mut c_db = mag_to_db(c_kirkeby);
-
-        let desired_db = target.target_db[i] - measured_smooth_db[i];
-        if desired_db >= 0.0 {
-            // D1 fix: at a dip (desired >= 0), regularization may ONLY back off positive boost
-            // towards unity (0.0 dB), NEVER cut a guarded null deeper!
-            c_db = c_db.max(0.0) * cfg.dip_fill;
+        let b_env = max_boost_envelope_db(f, cfg.max_boost_db);
+        let spectral_cut_cap = max_cut_envelope_db(f, cfg.max_cut_db).min(remaining_cut_room);
+        let target_factor = if target_max_ref > 1e-9 {
+            (target.max_boost_cap_db[i] / target_max_ref).clamp(0.0, 1.0)
         } else {
-            // At a peak (desired < 0), apply exact cut without null-beta distortion.
-            c_db = desired_db;
-        }
-
-        // D2 fix: strictly enforce 0.0 dB boost cap wherever a bin is flagged as a non-min-phase
-        // or position-dependent null (C4), using smoothed `null_severity_01` for smooth shoulders.
-        let base_cap = target.max_boost_cap_db[i].min(cfg.max_boost_db).max(0.0);
-        let is_flagged_null =
-            null_guard.is_non_min_phase_null[i] || null_guard.is_position_null[i];
-        let eff_cap = if is_flagged_null {
             0.0
-        } else {
-            (base_cap * (1.0 - null_sev)).max(0.0)
         };
+        let null_factor = 1.0 - null_guard.null_severity_01[i].clamp(0.0, 1.0);
+        let eff_cap = (b_env * target_factor * null_factor).max(0.0);
         effective_boost_cap_db.push(eff_cap);
 
-        // Clamp to [-max_cut_db, eff_cap] and blend smoothly to unity (0 dB) at band edges.
-        let clamped = c_db.clamp(-cfg.max_cut_db.abs(), eff_cap);
-        raw_corr_db.push(clamped * band_w);
+        let desired_db = target.target_db[i] - measured_smooth_db[i];
+        let raw_boost = desired_db.max(0.0) * cfg.dip_fill;
+        let raw_cut = (-desired_db).max(0.0);
+        boost_pre.push(soft_limit(raw_boost, eff_cap, SOFT_LIMIT_POWER));
+        cut_pre.push(soft_limit_with_broadband_cut(
+            raw_cut,
+            bb_cut,
+            spectral_cut_cap,
+            SOFT_LIMIT_POWER,
+        ));
     }
 
-    // Light 1/24-octave smoothing prevents sharp slope discontinuities in the frequency response,
-    // followed by a final strict re-clamp to effective_boost_cap_db so smoothing NEVER leaks boost
-    // into a guarded null or below the LF rolloff!
-    let smoothed = smooth_db_hann(freqs_hz, &raw_corr_db, cfg.gain_smoothing_oct);
+    let (boost, cut) = lipschitz_limit_signed(&boost_pre, &cut_pre, &log2_f, &slope_lim);
     let mut correction_db = Vec::with_capacity(n);
     let mut correction_linear = Vec::with_capacity(n);
     let mut predicted_db = Vec::with_capacity(n);
@@ -187,8 +401,7 @@ pub fn design_kirkeby_magnitude(
 
     for i in 0..n {
         let band_w = band_window_weight(freqs_hz[i], eff_low_hz, eff_high_hz, trans_oct);
-        let g = (smoothed[i] * if band_w == 0.0 { 0.0 } else { 1.0 })
-            .clamp(-cfg.max_cut_db.abs(), effective_boost_cap_db[i]);
+        let g = (boost[i] - cut[i]) * band_w;
         if g > max_boost {
             max_boost = g;
         }

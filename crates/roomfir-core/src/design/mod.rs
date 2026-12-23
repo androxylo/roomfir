@@ -34,7 +34,7 @@ use crate::analysis::sbir::{
     DEFAULT_SBIR_FMAX_HZ, SbirPrediction, predict_sbir_for_channel, sbir_null_severity_on_grid,
 };
 use crate::analysis::smoothing::{
-    smooth_fractional_octave, smooth_psychoacoustic, smooth_psychoacoustic_holder,
+    smooth_db_hann, smooth_fractional_octave, smooth_psychoacoustic, smooth_psychoacoustic_holder,
 };
 use crate::analysis::spatial::{SpatialAverage, spatial_power_average, spatial_power_average_weighted};
 use crate::analysis::{ArrivalInfo, LogFreqGrid, find_direct_arrival, interp_log_freq};
@@ -42,6 +42,7 @@ use crate::config::{RoomfirConfig, TargetAnchorMode};
 use crate::design::align::{LrAlignment, compute_lr_alignment};
 use crate::design::kirkeby::{
     CorrectionCurve, KirkebyConfig, apply_subsonic_hpf_4th_order, design_kirkeby_magnitude,
+    soft_min_nonneg,
 };
 use crate::design::null_guard::{
     NullGuardConfig, NullGuardMap, build_null_guard, compute_excess_group_delay_cycles,
@@ -572,9 +573,22 @@ fn analyze_channel(
     })
 }
 
+#[inline]
+fn raised_cosine_ramp(x: f64, lo: f64, hi: f64) -> f64 {
+    if x <= lo {
+        0.0
+    } else if x >= hi {
+        1.0
+    } else {
+        let t = ((x - lo) / (hi - lo).max(1e-12)).clamp(0.0, 1.0);
+        0.5 * (1.0 - (std::f64::consts::PI * t).cos())
+    }
+}
+
 /// Cap positive boost at measured low-frequency dips that coincide with predicted SBIR
 /// quarter-wave cancellations (`c / (4 * d)`), encouraging speaker-placement correction over
-/// wasting amplifier headroom (Issue #8, Workstream C).
+/// wasting amplifier headroom (Issue #8, Workstream C). Uses smooth raised-cosine ramps and
+/// `soft_min_nonneg` so the cap curve stays C1-continuous (`FIR-5`).
 fn apply_sbir_boost_cap(
     freqs_hz: &[f64],
     ch: &ChannelAnalysis,
@@ -584,16 +598,21 @@ fn apply_sbir_boost_cap(
         return 0;
     }
     let sbir_mask = sbir_null_severity_on_grid(freqs_hz, &ch.sbir_predictions);
+    let dip_smooth = smooth_db_hann(freqs_hz, &ch.null_guard.dip_depth_db, 1.0 / 6.0);
     let mut guarded = 0usize;
     for i in 0..freqs_hz.len() {
-        let sev = sbir_mask[i];
-        if sev >= 0.35 && ch.null_guard.dip_depth_db[i] >= 3.0 {
-            let sbir_cap = (target.max_boost_cap_db[i] * (1.0 - 0.70 * sev)).min(2.0).max(0.0);
-            if sbir_cap < target.max_boost_cap_db[i] - 0.05 {
-                target.max_boost_cap_db[i] = sbir_cap;
-                guarded += 1;
-            }
+        let sev = sbir_mask[i].clamp(0.0, 1.0);
+        let w = raised_cosine_ramp(sev, 0.15, 0.55) * raised_cosine_ramp(dip_smooth[i], 1.5, 4.5);
+        if w <= 1e-9 {
+            continue;
         }
+        let base_cap = target.max_boost_cap_db[i].max(0.0);
+        let sbir_target = soft_min_nonneg(base_cap * (1.0 - 0.70 * sev), 2.0, 8.0);
+        let new_cap = (base_cap * (1.0 - w) + sbir_target * w).max(0.0);
+        if new_cap < base_cap - 0.05 {
+            guarded += 1;
+        }
+        target.max_boost_cap_db[i] = new_cap;
     }
     guarded
 }

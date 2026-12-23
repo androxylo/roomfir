@@ -16,7 +16,9 @@ use roomfir_core::analysis::smoothing::{
 use roomfir_core::analysis::{LogFreqGrid, db_to_power, power_to_db};
 use roomfir_core::config::{AdaptiveTargetConfig, PenaltyConfig, RoomfirConfig};
 use roomfir_core::design::design_stereo_filters;
-use roomfir_core::design::kirkeby::{KirkebyConfig, design_kirkeby_magnitude};
+use roomfir_core::design::kirkeby::{
+    KirkebyConfig, design_kirkeby_magnitude, max_boost_envelope_db,
+};
 use roomfir_core::design::null_guard::{NullGuardConfig, build_null_guard};
 use roomfir_core::target::build_adaptive_target;
 
@@ -277,10 +279,39 @@ fn holder_dip_tolerance() {
         design_kirkeby_magnitude(&grid.freqs_hz, &broad_p4, &target, &ng_broad, 48_000, &k_cfg)
             .unwrap();
     let i_1k = grid.nearest_index(1_000.0);
+    let b_1k = max_boost_envelope_db(1_000.0, 6.0);
     assert!(
-        corr_broad.correction_db[i_1k] >= 5.5 && corr_broad.correction_db[i_1k] <= 6.0 + 1e-9,
-        "expected >= 5.5 dB boost on broad -6 dB dip, got {:.3} dB",
+        corr_broad.correction_db[i_1k] >= 2.5 && corr_broad.correction_db[i_1k] <= b_1k + 1e-9,
+        "expected broad -6 dB dip at 1 kHz boosted up to B(1 kHz)={b_1k:.2} dB, got {:.3} dB",
         corr_broad.correction_db[i_1k]
+    );
+
+    // Also verify a broad -6 dB, 1.0-oct dip at 150 Hz (where B(150 Hz) = 6.0 dB) is corrected in full.
+    let broad_dip_lf = gaussian_feature(&grid.freqs_hz, base_db, 150.0, -6.0, 1.0);
+    let broad_lf_p4 =
+        smooth_holder_fractional_octave(&grid.freqs_hz, &broad_dip_lf, 1.0 / 6.0, 4.0).unwrap();
+    let ng_broad_lf = build_null_guard(
+        &grid.freqs_hz,
+        &broad_lf_p4,
+        Some(&zero_egd),
+        None,
+        &NullGuardConfig::default(),
+    )
+    .unwrap();
+    let corr_broad_lf = design_kirkeby_magnitude(
+        &grid.freqs_hz,
+        &broad_lf_p4,
+        &target,
+        &ng_broad_lf,
+        48_000,
+        &k_cfg,
+    )
+    .unwrap();
+    let i_150 = grid.nearest_index(150.0);
+    assert!(
+        corr_broad_lf.correction_db[i_150] >= 4.5 && corr_broad_lf.correction_db[i_150] <= 6.0 + 1e-9,
+        "expected broad -6 dB dip at 150 Hz boosted >= 4.5 dB, got {:.3} dB",
+        corr_broad_lf.correction_db[i_150]
     );
 
     // 3. Narrow peak: +10 dB, FWHM = 1/12 oct -> p = 4 preserves a taller peak than p = 2.
@@ -429,9 +460,12 @@ fn holder_envelope_pipeline_and_dip_fill_config() {
         d_zero.left_correction.max_boost_db,
         d_zero.right_correction.max_boost_db
     );
+    let hf_boost_half = boost_sum(&d_half.left_correction.correction_db, 500.0, 20_000.0);
+    let hf_boost_full = boost_sum(&d_p4.left_correction.correction_db, 500.0, 20_000.0);
     assert!(
-        d_half.left_correction.correction_db[i_peak_boost] < peak_boost_p4 - 0.5,
-        "expected dip_fill=0.5 ({:.2} dB) < dip_fill=1.0 ({peak_boost_p4:.2} dB) at {:.1} Hz",
+        d_half.left_correction.correction_db[i_peak_boost] < peak_boost_p4 - 0.25
+            && hf_boost_half < 0.80 * hf_boost_full,
+        "expected dip_fill=0.5 ({:.2} dB, sum={hf_boost_half:.2}) < dip_fill=1.0 ({peak_boost_p4:.2} dB, sum={hf_boost_full:.2}) at {:.1} Hz",
         d_half.left_correction.correction_db[i_peak_boost],
         grid.freqs_hz[i_peak_boost]
     );

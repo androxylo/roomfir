@@ -26,10 +26,14 @@ use crate::analysis::phase::{
     build_crossover_phase_correction, build_topology_phase_correction,
 };
 use crate::analysis::resonance::{BassResonance, Sub100ResonancePair};
-use crate::analysis::smoothing::{smooth_db_hann, smooth_fractional_octave};
+use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::analysis::{db_to_mag, find_direct_arrival};
 use crate::config::RoomfirConfig;
-use crate::design::kirkeby::CorrectionCurve;
+use crate::design::kirkeby::{
+    CorrectionCurve, SOFT_LIMIT_POWER, broadband_cut_offset_db, lipschitz_limit_signed,
+    max_boost_envelope_db, max_cut_envelope_db, slope_limit_db_per_oct, soft_limit,
+    soft_limit_with_broadband_cut,
+};
 use crate::design::synthesize::synthesize_stereo_filter_with_phase;
 use crate::design::{DesignResult, design_stereo_filters};
 use crate::io::MeasurementSet;
@@ -753,10 +757,18 @@ fn update_correction_curve_from_residual(
     let log2_lo = eff_low_hz.log2();
     let log2_hi = eff_high_hz.log2();
 
-    let mut raw_next_db = vec![0.0_f64; n];
+    let log2_f: Vec<f64> = freqs.iter().map(|&f| f.max(1e-6).log2()).collect();
+    let slope_lim: Vec<f64> = freqs.iter().map(|&f| slope_limit_db_per_oct(f)).collect();
+    let lf_ramp_hi = lf_rolloff_hz.max(1.0) * std::f64::consts::SQRT_2;
+    let bb_cut = broadband_cut_offset_db(freqs, target_db, measured_smooth_db, cfg.design.max_cut_db);
+    let remaining_cut_room = (cfg.design.max_cut_db.abs() - bb_cut).max(0.0);
+
+    let mut band_ws = vec![0.0_f64; n];
+    let mut boost_pre = vec![0.0_f64; n];
+    let mut cut_pre = vec![0.0_f64; n];
     for i in 0..n {
         let f = freqs[i];
-        let lf = f.log2();
+        let lf = log2_f[i];
         let band_w = if lf <= log2_lo || lf >= log2_hi {
             0.0
         } else {
@@ -774,16 +786,15 @@ fn update_correction_curve_from_residual(
             };
             lo_w * hi_w
         };
+        band_ws[i] = band_w;
 
+        let null_factor = 1.0 - null_guard.null_severity_01[i].clamp(0.0, 1.0);
         let mut step = opt_cfg.mag_damping
-            * smooth_err[i].clamp(-opt_cfg.max_residual_trim_db, opt_cfg.max_residual_trim_db);
+            * smooth_err[i].clamp(-opt_cfg.max_residual_trim_db, opt_cfg.max_residual_trim_db)
+            * null_factor;
 
-        // OPT4: Respect C4 null guard (block steps of EITHER sign at guarded nulls so nulls are
-        // neither boosted nor carved deeper toward -20 dB), C3 effective LF floor (blocking boost
-        // below `lf_rolloff_hz`), AND live H2/H3 excursion guard (< 80 Hz above -20 dBc = 10%).
-        let guarded = null_guard.is_non_min_phase_null[i]
-            || null_guard.is_position_null[i]
-            || null_guard.null_severity_01[i] > 0.1;
+        // OPT4 / FIR-5: Smoothly respect C4 null guard, C3 raised-cosine LF floor ramp,
+        // and live H2/H3 excursion guard (< 80 Hz above -20 dBc = 10%).
         let high_lf_distortion = f < 80.0
             && live_distortion.is_some_and(|d| {
                 if d.freqs_hz.is_empty() {
@@ -794,34 +805,44 @@ fn update_correction_curve_from_residual(
                 let h3 = d.harmonic_dbc(3, idx).unwrap_or(-120.0);
                 h2 > -20.0 || h3 > -20.0
             });
-        let cap = prev.effective_boost_cap_db[i].min(cfg.design.max_boost_db);
-        let updated = if guarded {
-            prev.correction_db[i].min(0.0).clamp(-cfg.design.max_cut_db, cap)
-        } else {
-            if (f < lf_rolloff_hz || high_lf_distortion) && step > 0.0 {
+        if step > 0.0 {
+            let lf_factor = if f <= lf_rolloff_hz {
+                0.0
+            } else if f >= lf_ramp_hi {
+                1.0
+            } else {
+                let t = ((f / lf_rolloff_hz.max(1.0)).log2() / 0.5).clamp(0.0, 1.0);
+                0.5 * (1.0 - (PI * t).cos())
+            };
+            step *= lf_factor;
+            if high_lf_distortion {
                 step = 0.0;
             }
-            (prev.correction_db[i] + step).clamp(-cfg.design.max_cut_db, cap)
-        };
-        raw_next_db[i] = updated * band_w;
+        }
+
+        let candidate = prev.correction_db[i] + step;
+        let eff_cap = prev.effective_boost_cap_db[i]
+            .min(max_boost_envelope_db(f, cfg.design.max_boost_db))
+            .max(0.0);
+        let spectral_cut_cap =
+            max_cut_envelope_db(f, cfg.design.max_cut_db).min(remaining_cut_room);
+        boost_pre[i] = soft_limit(candidate.max(0.0), eff_cap, SOFT_LIMIT_POWER);
+        cut_pre[i] = soft_limit_with_broadband_cut(
+            (-candidate).max(0.0),
+            bb_cut,
+            spectral_cut_cap,
+            SOFT_LIMIT_POWER,
+        );
     }
 
-    // Light 1/24-oct smoothing to keep updates C1-smooth, re-enforcing exact caps & band edges.
-    let smoothed = smooth_db_hann(freqs, &raw_next_db, 1.0 / 24.0);
+    let (boost, cut) = lipschitz_limit_signed(&boost_pre, &cut_pre, &log2_f, &slope_lim);
     let mut correction_db = vec![0.0_f64; n];
     let mut correction_linear = vec![1.0_f64; n];
     let mut predicted_db = vec![0.0_f64; n];
     let mut max_boost_db = 0.0_f64;
     let mut max_cut_db = 0.0_f64;
     for i in 0..n {
-        let f = freqs[i];
-        let mut g = if f <= eff_low_hz || f >= eff_high_hz {
-            0.0
-        } else {
-            smoothed[i]
-        };
-        let cap = prev.effective_boost_cap_db[i].min(cfg.design.max_boost_db);
-        g = g.clamp(-cfg.design.max_cut_db, cap);
+        let g = (boost[i] - cut[i]) * band_ws[i];
         correction_db[i] = g;
         correction_linear[i] = db_to_mag(g);
         predicted_db[i] = measured_smooth_db[i] + g;

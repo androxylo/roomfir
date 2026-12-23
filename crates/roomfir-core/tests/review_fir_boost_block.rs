@@ -12,6 +12,7 @@ use roomfir_core::analysis::harmonics::HarmonicAnalysis;
 use roomfir_core::analysis::resonance::{BassAnalysis, LfCornerSource};
 use roomfir_core::config::{AdaptiveTargetConfig, PenaltyConfig, RoomfirConfig};
 use roomfir_core::design::design_stereo_filters;
+use roomfir_core::design::kirkeby::max_boost_envelope_db;
 use roomfir_core::target::build_adaptive_target;
 
 fn flat_bass(base_db: f64) -> BassAnalysis {
@@ -285,18 +286,24 @@ fn boost_block_no_hf_dropouts_on_synth_dips_and_modes() {
                     "{scenario:?} {label}: expected peak boost in 2.4-3.8 kHz > 1.0 dB, got {peak_3k_band:.3} dB"
                 );
 
-                // No unguarded HF boost dropouts where null_guard is inactive and deficit > 1 dB.
+                // No unguarded HF boost dropouts where null_guard is inactive across ±1/12 oct
+                // (±8 bins) and deficit > 1 dB (excludes Lipschitz ramps climbing out of guarded nulls).
                 let unguarded_dropouts: Vec<(f64, f64, f64)> = (0..grid.len())
                     .filter(|&i| {
                         let f = grid.freqs_hz[i];
-                        let ng_inactive = !ch.null_guard.is_non_min_phase_null[i]
-                            && !ch.null_guard.is_position_null[i]
-                            && ch.null_guard.null_severity_01[i] < 0.05;
+                        let lo = i.saturating_sub(8);
+                        let hi = (i + 8).min(grid.len() - 1);
+                        let ng_inactive = (lo..=hi).all(|j| {
+                            !ch.null_guard.is_non_min_phase_null[j]
+                                && !ch.null_guard.is_position_null[j]
+                                && ch.null_guard.null_severity_01[j] < 0.05
+                        });
                         let deficit = target.target_db[i] - ch.envelope_mag_db[i];
                         (1_000.0..=18_000.0).contains(&f)
                             && ng_inactive
                             && deficit > 1.0
-                            && (corr.effective_boost_cap_db[i] <= 5.5
+                            && (corr.effective_boost_cap_db[i]
+                                < 0.85 * max_boost_envelope_db(f, cfg.design.max_boost_db)
                                 || corr.correction_db[i] <= 0.5)
                     })
                     .map(|i| {

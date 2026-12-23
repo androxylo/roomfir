@@ -221,8 +221,6 @@ pub fn build_null_guard(
     let mut is_position_null = Vec::with_capacity(n);
     let mut raw_severity = Vec::with_capacity(n);
 
-    let egd_span = (cfg.excess_gd_full_cycles - cfg.excess_gd_threshold_cycles).max(0.1);
-
     for i in 0..n {
         let dip = (baseline[i] - unsmoothed_mag_db[i]).max(0.0);
         dip_depth_db.push(dip);
@@ -240,15 +238,9 @@ pub fn build_null_guard(
         is_non_min_phase_null.push(nmp);
         is_position_null.push(pos);
 
-        let sev = if pos || (!has_phase_egd && nmp) {
-            1.0
-        } else if nmp {
-            let egd_frac = ((egd - cfg.excess_gd_threshold_cycles) / egd_span).clamp(0.0, 1.0);
-            // At threshold already guard strongly (0.75 -> 1.0) so non-min-phase nulls are not filled.
-            (0.75 + 0.25 * egd_frac).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        // FIR-5: Flagged nulls always carry full severity 1.0 so C4/D2 zero boost emerges smoothly
+        // from `(1.0 - null_severity_01)` with cosine shoulders and no boolean cliff.
+        let sev = if pos || nmp { 1.0 } else { 0.0 };
         raw_severity.push(sev);
     }
 

@@ -11,7 +11,9 @@ use roomfir_core::analysis::resonance::{BassAnalysis, LfCornerSource, ResonanceC
 use roomfir_core::analysis::smoothing::smooth_psychoacoustic;
 use roomfir_core::analysis::{LogFreqGrid, find_direct_arrival};
 use roomfir_core::config::{AdaptiveTargetConfig, PenaltyConfig, RoomfirConfig};
-use roomfir_core::design::kirkeby::{KirkebyConfig, design_kirkeby_magnitude};
+use roomfir_core::design::kirkeby::{
+    KirkebyConfig, design_kirkeby_magnitude, max_boost_envelope_db,
+};
 use roomfir_core::design::null_guard::{
     NullGuardConfig, build_null_guard, compute_excess_group_delay_cycles,
 };
@@ -179,20 +181,24 @@ fn kirkeby_enforces_c3_boost_caps_lf_rolloff_and_c4_null_guard() {
     // C3: global boost cap strictly <= +6.0 dB.
     assert!(corr.max_boost_db <= 6.0 + 1e-9, "max_boost_db={}", corr.max_boost_db);
 
-    // 70 Hz +10 dB peak should be cleanly cut to within +-0.5 dB of target.
+    // 70 Hz +10 dB peak (sigma=0.14 oct -> 43.3 dB/oct flank > S(70)=24 dB/oct) is strongly cut
+    // while obeying the free-form Lipschitz slope limit (FIR-2).
     let i_70 = grid.nearest_index(70.0);
     assert!(
-        (corr.predicted_db[i_70] - target.target_db[i_70]).abs() < 0.5,
-        "70 Hz predicted={:.2} vs target={:.2}",
+        corr.correction_db[i_70] < -5.0
+            && (corr.predicted_db[i_70] - target.target_db[i_70]).abs() < 2.5,
+        "70 Hz corr={:.2}, predicted={:.2} vs target={:.2}",
+        corr.correction_db[i_70],
         corr.predicted_db[i_70],
         target.target_db[i_70]
     );
 
-    // 400 Hz minimum-phase dip should receive positive boost, capped at <= +6.0 dB (C3).
+    // 400 Hz minimum-phase dip should receive positive boost, soft-limited to <= B(400 Hz).
     let i_400 = grid.nearest_index(400.0);
+    let b_400 = max_boost_envelope_db(400.0, 6.0);
     assert!(
-        corr.correction_db[i_400] > 4.5 && corr.correction_db[i_400] <= 6.0 + 1e-9,
-        "400 Hz corr={:.2} dB",
+        corr.correction_db[i_400] > 4.0 && corr.correction_db[i_400] <= b_400 + 1e-9,
+        "400 Hz corr={:.2} dB (B={b_400:.2})",
         corr.correction_db[i_400]
     );
 
