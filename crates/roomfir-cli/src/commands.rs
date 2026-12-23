@@ -12,7 +12,7 @@ use roomfir_core::analysis::db_to_mag;
 use roomfir_core::analysis::modes::{DEFAULT_MODAL_FMAX_HZ, predict_modes};
 use roomfir_core::analysis::phase::SpeakerTopology;
 use roomfir_core::analysis::resonance::{
-    BassResonance, Sub100ResonancePair, detect_room_resonances_with_geometry,
+    BassResonance, LfCornerSource, Sub100ResonancePair, detect_room_resonances_with_geometry,
 };
 use roomfir_core::config::{RoomGeometryConfig, RoomfirConfig, TargetAnchorMode};
 use roomfir_core::design::align::DelaySource;
@@ -167,6 +167,8 @@ pub struct ChannelInspectSummary {
     pub position_count: usize,
     pub midband_ref_db: f64,
     pub lf_rolloff_hz: f64,
+    #[serde(default)]
+    pub lf_corner_source: LfCornerSource,
     pub primary_bass_resonance_hz: Option<f64>,
     pub primary_bass_prominence_db: Option<f64>,
     pub primary_bass_q: Option<f64>,
@@ -585,7 +587,12 @@ pub fn format_inspect_human(out: &InspectOutput) -> String {
             "  {name} ('{}', {}, {} pos):",
             ch.primary_label, sr_str, ch.position_count
         );
-        let _ = writeln!(s, "    LF -6 dB rolloff:   {:.1} Hz", ch.lf_rolloff_hz);
+        let _ = writeln!(
+            s,
+            "    LF corner:          {:.1} Hz ({})",
+            ch.lf_rolloff_hz,
+            ch.lf_corner_source.label()
+        );
         if let Some(ref topo) = ch.topology {
             match topo {
                 SpeakerTopology::ThreeWay {
@@ -2078,6 +2085,7 @@ fn summarize_channel(ch: &ChannelAnalysis) -> ChannelInspectSummary {
         position_count: ch.spatial.position_count,
         midband_ref_db: ch.bass.midband_ref_db,
         lf_rolloff_hz: ch.bass.lf_rolloff_hz,
+        lf_corner_source: ch.bass.lf_corner_source,
         primary_bass_resonance_hz: ch.bass.primary_resonance.map(|r| r.freq_hz),
         primary_bass_prominence_db: ch.bass.primary_resonance.map(|r| r.prominence_db),
         primary_bass_q: ch.bass.primary_resonance.map(|r| r.q_factor),

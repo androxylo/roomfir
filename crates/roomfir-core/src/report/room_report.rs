@@ -18,7 +18,8 @@ use crate::analysis::decay::{DecayAnalysis, DecayConfig, WaterfallMatrix, analyz
 use crate::analysis::harmonics::{HarmonicAnalysis, HarmonicConfig, analyze_harmonics};
 use crate::analysis::phase::{PhaseAnalysis, SpeakerTopology, analyze_direct_phase};
 use crate::analysis::resonance::{
-    BassResonance, FusedRoomResonance, Sub100ResonancePair, detect_room_resonances_with_geometry,
+    BassResonance, FusedRoomResonance, LfCornerSource, Sub100ResonancePair,
+    detect_room_resonances_with_geometry,
 };
 use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::analysis::{LogFreqGrid, find_direct_arrival};
@@ -137,6 +138,10 @@ pub struct RoomReportData {
     pub left_eq_lf_floor_hz: f64,
     #[serde(default, with = "crate::report::json_f64")]
     pub right_eq_lf_floor_hz: f64,
+    #[serde(default, skip_serializing_if = "LfCornerSource::is_fallback")]
+    pub left_lf_corner_source: LfCornerSource,
+    #[serde(default, skip_serializing_if = "LfCornerSource::is_fallback")]
+    pub right_lf_corner_source: LfCornerSource,
     /// Per-band Left vs Right omnidirectional sub-100 Hz target & compensation summary.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sub100_target_profile: Vec<Sub100TargetPoint>,
@@ -624,6 +629,8 @@ pub fn generate_room_report(
         right_lf_rolloff_hz: input.inspection.right.bass.lf_rolloff_hz,
         left_eq_lf_floor_hz: input.inspection.left_target.lf_rolloff_hz,
         right_eq_lf_floor_hz: input.inspection.right_target.lf_rolloff_hz,
+        left_lf_corner_source: input.inspection.left_target.lf_corner_source,
+        right_lf_corner_source: input.inspection.right_target.lf_corner_source,
         sub100_target_profile,
         left_sub100_pair: input.inspection.left.bass.sub_100_pair,
         right_sub100_pair: input.inspection.right.bass.sub_100_pair,
@@ -686,12 +693,13 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
 
     // 1. Detected Speaker Architecture
     let _ = writeln!(md, "## 1. Detected Speaker Topology & Low-Frequency Capabilities\n");
-    for (name, topo, f6, eq_f6, pair, sub50) in [
+    for (name, topo, f6, eq_f6, corner_src, pair, sub50) in [
         (
             "Left",
             &r.left_topology,
             r.left_lf_rolloff_hz,
             r.left_eq_lf_floor_hz,
+            r.left_lf_corner_source,
             r.left_sub100_pair,
             r.left_sub50_resonance,
         ),
@@ -700,6 +708,7 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
             &r.right_topology,
             r.right_lf_rolloff_hz,
             r.right_eq_lf_floor_hz,
+            r.right_lf_corner_source,
             r.right_sub100_pair,
             r.right_sub50_resonance,
         ),
@@ -733,7 +742,8 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
         };
         let _ = writeln!(
             md,
-            "- **{name} Speaker:** {topo_str} · Natural `-6 dB` LF rolloff: **`{f6:.1} Hz`**{eq_note}"
+            "- **{name} Speaker:** {topo_str} · LF protection corner: **`{f6:.1} Hz`** (`{}`){eq_note}",
+            corner_src.label()
         );
         if let Some(p) = pair {
             let _ = writeln!(

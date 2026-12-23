@@ -841,6 +841,7 @@ fn update_correction_curve_from_residual(
         effective_boost_cap_db: prev.effective_boost_cap_db.clone(),
         max_boost_db,
         max_cut_db,
+        subsonic_hpf_hz: prev.subsonic_hpf_hz,
     })
 }
 

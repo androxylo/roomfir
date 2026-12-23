@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use roomfir_core::analysis::decay::{DecayConfig, analyze_decay};
 use roomfir_core::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
 use roomfir_core::analysis::harmonics::{HarmonicConfig, analyze_harmonics};
-use roomfir_core::analysis::resonance::{BassAnalysis, ResonanceConfig, analyze_bass};
+use roomfir_core::analysis::resonance::{BassAnalysis, LfCornerSource, ResonanceConfig, analyze_bass};
 use roomfir_core::analysis::smoothing::smooth_psychoacoustic;
 use roomfir_core::analysis::{LogFreqGrid, find_direct_arrival};
 use roomfir_core::config::{AdaptiveTargetConfig, PenaltyConfig, RoomfirConfig};
@@ -143,6 +143,7 @@ fn kirkeby_enforces_c3_boost_caps_lf_rolloff_and_c4_null_guard() {
     let bass = BassAnalysis {
         midband_ref_db: 75.0,
         lf_rolloff_hz: 40.0,
+        lf_corner_source: LfCornerSource::InRoomMinus6DbFallback,
         primary_resonance: None,
         resonances: Vec::new(),
         sub_100_resonances: Vec::new(),
@@ -322,6 +323,7 @@ fn review1_d2_d7_deep_min_phase_notch_not_guarded_and_nmp_null_strictly_zero_boo
     let bass = BassAnalysis {
         midband_ref_db: 75.0,
         lf_rolloff_hz: 30.0,
+        lf_corner_source: LfCornerSource::InRoomMinus6DbFallback,
         primary_resonance: None,
         resonances: Vec::new(),
         sub_100_resonances: Vec::new(),

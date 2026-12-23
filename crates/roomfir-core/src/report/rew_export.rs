@@ -14,7 +14,7 @@ use ap_dsp::convolution::{WavOutputFormat, measure_stereo_ir_gains, write_stereo
 use realfft::RealFftPlanner;
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::resonance::detect_room_resonances_with_geometry;
+use crate::analysis::resonance::{LfCornerSource, detect_room_resonances_with_geometry};
 use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::analysis::{LogFreqGrid, mag_to_db};
 use crate::config::RoomfirConfig;
@@ -57,6 +57,8 @@ pub struct ProfileChannelSummary {
     pub primary_label: String,
     pub position_count: usize,
     pub lf_rolloff_hz: f64,
+    #[serde(default)]
+    pub lf_corner_source: LfCornerSource,
     pub primary_bass_resonance_hz: Option<f64>,
     pub primary_bass_prominence_db: Option<f64>,
     pub top_decay_peaks_hz: Vec<f64>,
@@ -621,10 +623,11 @@ pub fn render_report_markdown(
     for (side, ch) in [("Left", &m.left), ("Right", &m.right)] {
         let _ = writeln!(
             s,
-            "- **{side} (`{}`):** {} pos, LF −6 dB rolloff `{:.1} Hz`, primary bass resonance `{:?} Hz` ({:?} dB), guarded null bins `{}`, top decay ridges `{:?}`, top harmonic peaks `{:?}`",
+            "- **{side} (`{}`):** {} pos, LF corner `{:.1} Hz` (`{}`), primary bass resonance `{:?} Hz` ({:?} dB), guarded null bins `{}`, top decay ridges `{:?}`, top harmonic peaks `{:?}`",
             sanitize_markdown_inline(&ch.primary_label),
             ch.position_count,
             ch.lf_rolloff_hz,
+            ch.lf_corner_source.label(),
             ch.primary_bass_resonance_hz.map(|f| (f * 10.0).round() / 10.0),
             ch.primary_bass_prominence_db.map(|d| (d * 10.0).round() / 10.0),
             ch.guarded_null_bins,
@@ -763,6 +766,7 @@ fn summarize_channel(ch: &crate::design::ChannelAnalysis) -> ProfileChannelSumma
         primary_label: ch.primary_label.clone(),
         position_count: ch.spatial.position_count,
         lf_rolloff_hz: ch.bass.lf_rolloff_hz,
+        lf_corner_source: ch.bass.lf_corner_source,
         primary_bass_resonance_hz: ch.bass.primary_resonance.map(|r| r.freq_hz),
         primary_bass_prominence_db: ch.bass.primary_resonance.map(|r| r.prominence_db),
         top_decay_peaks_hz,

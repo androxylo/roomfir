@@ -129,8 +129,17 @@ pub fn synthesize_channel_with_phase(
 
     for (k, slot) in mag.iter_mut().enumerate().take(spec_len) {
         let f = (k as f64) * bin_hz;
-        if f <= corr_f_min || f >= corr_f_max {
+        if f >= corr_f_max {
             *slot = base_gain_lin;
+            continue;
+        }
+        if f <= corr_f_min {
+            if let Some(f_sub) = corr.subsonic_hpf_hz {
+                let hpf_db = crate::design::kirkeby::subsonic_hpf4_db(f, f_sub);
+                *slot = db_to_mag(hpf_db + global_gain_db);
+            } else {
+                *slot = base_gain_lin;
+            }
             continue;
         }
         while src_idx + 1 < src_last && corr.freqs_hz[src_idx + 1] < f {

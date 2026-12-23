@@ -20,7 +20,7 @@ use std::path::Path;
 
 use crate::analysis::decay::DecayAnalysis;
 use crate::analysis::harmonics::HarmonicAnalysis;
-use crate::analysis::resonance::BassAnalysis;
+use crate::analysis::resonance::{BassAnalysis, LfCornerSource};
 use crate::analysis::smoothing::smooth_db_hann;
 use crate::config::{AdaptiveTargetConfig, PenaltyConfig};
 use crate::target::curves::{base_psychoacoustic_curve, load_rew_target_curve};
@@ -52,6 +52,7 @@ pub struct AdaptiveTarget {
     pub max_boost_cap_db: Vec<f64>,
     pub midband_ref_db: f64,
     pub lf_rolloff_hz: f64,
+    pub lf_corner_source: LfCornerSource,
 }
 
 /// Build an [`AdaptiveTarget`] from acoustic analysis results and configuration.
@@ -171,18 +172,17 @@ pub fn build_adaptive_target(
         target_db.push(base_curve_db[i] + sum_pen + inter_resonance_lift_db[i]);
 
         // Positive boost cap:
-        // - 0 dB at and below natural LF -6 dB rolloff (with a tiny 0.06-oct zero shoulder and
-        //   smooth 0.30-oct raised-cosine ramp to full boost by +0.36 oct, preventing finite-FIR
-        //   Gibbs leakage across the C3 LF rolloff floor even for +8 dB open-baffle dipole EQ).
+        // - 0 dB at and below speaker LF protection corner, ramping smoothly with a raised cosine
+        //   to full boost at +0.5 oct above the corner (FIR-3 / §5.7).
         // - 0 dB wherever resonance / decay / harmonic annoyance exceeds `block_boost_above_score`.
         let lf_factor = if target_cfg.respect_lf_rolloff {
             let oct_above = (freqs_hz[i] / bass.lf_rolloff_hz.max(1.0)).log2();
-            if oct_above <= 0.06 {
+            if oct_above <= 0.0 {
                 0.0
-            } else if oct_above >= 0.36 {
+            } else if oct_above >= 0.5 {
                 1.0
             } else {
-                0.5 * (1.0 - (PI * (oct_above - 0.06) / 0.30).cos())
+                0.5 * (1.0 - (PI * oct_above / 0.5).cos())
             }
         } else {
             1.0
@@ -215,6 +215,7 @@ pub fn build_adaptive_target(
         max_boost_cap_db,
         midband_ref_db: bass.midband_ref_db,
         lf_rolloff_hz: bass.lf_rolloff_hz,
+        lf_corner_source: bass.lf_corner_source,
     })
 }
 

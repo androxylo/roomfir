@@ -199,6 +199,27 @@ impl RoomfirConfig {
                 self.target.omni_bass_compensation_max_db
             ));
         }
+        if let Some(fc) = self.target.speaker_lf_corner_hz
+            && (!fc.is_finite() || !(15.0..=200.0).contains(&fc))
+        {
+            return Err(format!(
+                "target.speaker_lf_corner_hz must be in [15, 200] Hz, got {fc}"
+            ));
+        }
+        if let Some(fp) = self.target.port_tuning_hz
+            && (!fp.is_finite() || !(15.0..=120.0).contains(&fp))
+        {
+            return Err(format!(
+                "target.port_tuning_hz must be in [15, 120] Hz, got {fp}"
+            ));
+        }
+        if let Some(fh) = self.target.subsonic_hpf_hz
+            && (!fh.is_finite() || !(10.0..=100.0).contains(&fh))
+        {
+            return Err(format!(
+                "target.subsonic_hpf_hz must be in [10, 100] Hz, got {fh}"
+            ));
+        }
         for (name, v) in [
             ("penalties.max_bass_resonance_penalty_db", self.penalties.max_bass_resonance_penalty_db),
             ("penalties.max_decay_penalty_db", self.penalties.max_decay_penalty_db),
@@ -434,6 +455,18 @@ pub struct AdaptiveTargetConfig {
     /// `omni_bass_max_hz` when the opposite speaker rolls off (strictly bounded by C3 boost caps,
     /// LF rolloff, and resonance/distortion guards).
     pub omni_bass_compensation_max_db: f64,
+    /// Explicit speaker LF corner frequency (Hz) from near-field, quasi-anechoic, or datasheet
+    /// spec. Overrides the room-derived `-6 dB` point and disables open-baffle lowering (`FIR-3`).
+    pub speaker_lf_corner_hz: Option<f64>,
+    /// Vented enclosure port tuning frequency (Hz). Floors both LF boost protection and any
+    /// enabled subsonic HPF so the cone cannot unload below tuning (`FIR-3`).
+    pub port_tuning_hz: Option<f64>,
+    /// Enable an optional 4th-order Butterworth subsonic HPF when boosting below `2x` the LF
+    /// corner or when `subsonic_hpf_hz` / `port_tuning_hz` is specified (`FIR-3`).
+    pub subsonic_hpf_enabled: bool,
+    /// Optional explicit cutoff (Hz) for the 4th-order subsonic HPF (default: `0.7 * corner`,
+    /// floored by `port_tuning_hz` if set).
+    pub subsonic_hpf_hz: Option<f64>,
 }
 
 impl Default for AdaptiveTargetConfig {
@@ -453,6 +486,10 @@ impl Default for AdaptiveTargetConfig {
             asymmetric_sub100_target: true,
             omni_bass_max_hz: 100.0,
             omni_bass_compensation_max_db: 3.0,
+            speaker_lf_corner_hz: None,
+            port_tuning_hz: None,
+            subsonic_hpf_enabled: false,
+            subsonic_hpf_hz: None,
         }
     }
 }

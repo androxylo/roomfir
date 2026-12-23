@@ -474,6 +474,7 @@ pub fn design_pair_matching_fir(
         effective_boost_cap_db: vec![req.max_correction_db; n],
         max_boost_db: max_boost,
         max_cut_db: max_cut,
+        subsonic_hpf_hz: None,
     };
     let curve_r = CorrectionCurve {
         freqs_hz: freqs.clone(),
@@ -483,6 +484,7 @@ pub fn design_pair_matching_fir(
         effective_boost_cap_db: vec![req.max_correction_db; n],
         max_boost_db: max_boost,
         max_cut_db: max_cut,
+        subsonic_hpf_hz: None,
     };
 
     // Headroom normalization so neither channel exceeds 0.0 dB peak digital gain

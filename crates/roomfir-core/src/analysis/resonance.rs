@@ -75,6 +75,38 @@ pub struct Sub100ResonancePair {
     pub valley_depth_db: f64,
 }
 
+/// Provenance of the effective low-frequency speaker protection corner (`FIR-3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LfCornerSource {
+    /// Explicitly configured via `target.speaker_lf_corner_hz` or vented `target.port_tuning_hz`.
+    Config,
+    /// Estimated by fitting a 2nd-order Butterworth high-pass model to the bottom-edge rolloff
+    /// against the bass passband when room gain masks the in-room `-6 dB` drop.
+    FittedHpModel,
+    /// Lowered to `target.open_baffle_lf_floor_hz` for a detected 3-way open-baffle dipole.
+    OpenBaffleFloor,
+    /// Fallback: in-room `-6 dB` point relative to the `200–1000 Hz` midband reference.
+    #[default]
+    InRoomMinus6DbFallback,
+}
+
+impl LfCornerSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Config => "config",
+            Self::FittedHpModel => "fitted_hp_model",
+            Self::OpenBaffleFloor => "open_baffle_floor",
+            Self::InRoomMinus6DbFallback => "in_room_minus6db_fallback",
+        }
+    }
+
+    #[inline]
+    pub fn is_fallback(&self) -> bool {
+        matches!(self, Self::InRoomMinus6DbFallback)
+    }
+}
+
 /// Summary of low-frequency speaker behavior and detected boomy bass resonances.
 #[derive(Debug, Clone)]
 pub struct BassAnalysis {
@@ -82,6 +114,8 @@ pub struct BassAnalysis {
     pub midband_ref_db: f64,
     /// Estimated natural `-6 dB` low-frequency speaker rolloff corner (Hz).
     pub lf_rolloff_hz: f64,
+    /// Provenance of `lf_rolloff_hz` (explicit config, HP2 fit, OB floor, or in-room fallback).
+    pub lf_corner_source: LfCornerSource,
     /// Strongest detected bass resonance (if any).
     pub primary_resonance: Option<BassResonance>,
     /// All significant bass resonances in `[bass_min_hz, bass_max_hz]`, sorted by descending severity.
@@ -120,7 +154,8 @@ pub fn analyze_bass(
     // 2. Smooth at 1/6-octave so isolated narrow room nulls do not fool the LF -6 dB rolloff
     //    estimate (handled by `recovers_below`) while strong narrow bass modes (~50 Hz) do not
     //    smear +6 dB downward across a full 1/3 octave and mask a speaker's true rolloff.
-    let lf_rolloff_hz = estimate_lf_rolloff_hz_against_ref(freqs_hz, mag_db, midband_ref_db, cfg)?;
+    let (lf_rolloff_hz, lf_corner_source) =
+        estimate_lf_corner_with_source(freqs_hz, mag_db, midband_ref_db, cfg)?;
 
     // 3. Smooth at 1/12-octave to keep modal bass peaks sharp while suppressing bin noise,
     //    then compare against a broad 1.2-octave local median baseline.
@@ -259,6 +294,7 @@ pub fn analyze_bass(
     Ok(BassAnalysis {
         midband_ref_db,
         lf_rolloff_hz,
+        lf_corner_source,
         primary_resonance: primary_resonance.or_else(|| merged_resonances.first().copied()),
         resonances: merged_resonances,
         sub_100_resonances,
@@ -504,8 +540,96 @@ pub fn estimate_lf_rolloff_hz_against_ref(
     ref_db: f64,
     cfg: &ResonanceConfig,
 ) -> Result<f64, String> {
+    estimate_lf_corner_with_source(freqs_hz, mag_db, ref_db, cfg).map(|(f, _)| f)
+}
+
+/// Estimate the low-frequency speaker protection corner along with its [`LfCornerSource`].
+///
+/// When room gain keeps the in-room `-6 dB` crossing hidden (either the `60–180 Hz` bass passband
+/// sits more than `1.5 dB` above `midband_ref_db` or the crossing collapses to `freqs_hz[0]`),
+/// attempts to fit a 2nd-order Butterworth high-pass model to the bottom-edge rolloff below `80 Hz`.
+pub fn estimate_lf_corner_with_source(
+    freqs_hz: &[f64],
+    mag_db: &[f64],
+    midband_ref_db: f64,
+    cfg: &ResonanceConfig,
+) -> Result<(f64, LfCornerSource), String> {
     let smooth6 = smooth_fractional_octave(freqs_hz, mag_db, 1.0 / 6.0)?;
-    Ok(estimate_lf_rolloff_hz(freqs_hz, &smooth6, ref_db, cfg))
+    let in_room_hz = estimate_lf_rolloff_hz(freqs_hz, &smooth6, midband_ref_db, cfg);
+    let bass_ref_db = median_in_range(freqs_hz, &smooth6, 60.0, 180.0);
+    let fitted_fc = estimate_hp2_lf_corner_hz(freqs_hz, &smooth6, midband_ref_db, bass_ref_db);
+    let room_gain_masked =
+        bass_ref_db > midband_ref_db + 1.5 || in_room_hz <= freqs_hz[0] + 1.0;
+    if room_gain_masked
+        && let Some(fc) = fitted_fc
+        && fc > in_room_hz + 1.0
+    {
+        return Ok((fc, LfCornerSource::FittedHpModel));
+    }
+    Ok((in_room_hz, LfCornerSource::InRoomMinus6DbFallback))
+}
+
+fn estimate_hp2_lf_corner_hz(
+    freqs_hz: &[f64],
+    smooth6: &[f64],
+    midband_ref_db: f64,
+    bass_ref_db: f64,
+) -> Option<f64> {
+    let ref_db = midband_ref_db.max(bass_ref_db);
+    if freqs_hz.len() < 8 || smooth6[0] >= ref_db - 3.0 {
+        return None;
+    }
+    let target_hi = (freqs_hz[0] * 1.4).min(35.0);
+    let mut hi_slope_idx = 0usize;
+    let mut best_dist = f64::INFINITY;
+    for (i, &f) in freqs_hz.iter().enumerate() {
+        let d = (f - target_hi).abs();
+        if d < best_dist {
+            best_dist = d;
+            hi_slope_idx = i;
+        }
+    }
+    if freqs_hz[hi_slope_idx] <= freqs_hz[0] * 1.1 {
+        return None;
+    }
+    let oct_span = (freqs_hz[hi_slope_idx] / freqs_hz[0]).log2();
+    let slope_db_per_oct = (smooth6[hi_slope_idx] - smooth6[0]) / oct_span;
+    if slope_db_per_oct < 4.0 {
+        return None;
+    }
+
+    let fit_indices: Vec<usize> = freqs_hz
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &f)| (f <= 80.0 && smooth6[i] < ref_db - 1.5).then_some(i))
+        .collect();
+    if fit_indices.len() < 5 {
+        return None;
+    }
+
+    let mut best_fc = 15.0_f64;
+    let mut best_mse = f64::INFINITY;
+    for step in 0..=210 {
+        let fc = 15.0 + 0.5 * (step as f64);
+        let mut sse = 0.0_f64;
+        for &i in &fit_indices {
+            let ratio = fc / freqs_hz[i];
+            let pred = ref_db - 10.0 * (1.0 + ratio.powi(4)).log10();
+            let err = smooth6[i] - pred;
+            sse += err * err;
+        }
+        let mse = sse / (fit_indices.len() as f64);
+        if mse < best_mse {
+            best_mse = mse;
+            best_fc = fc;
+        }
+    }
+    let rmse = best_mse.sqrt();
+    if rmse <= 3.5 && best_fc > freqs_hz[0] + 1.0 {
+        Some(best_fc)
+    } else {
+        None
+    }
 }
 
 fn estimate_lf_rolloff_hz(

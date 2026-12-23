@@ -8,7 +8,7 @@ use roomfir_core::analysis::decay::{DecayAnalysis, DecayConfig, analyze_decay};
 use roomfir_core::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
 use roomfir_core::analysis::harmonics::{HarmonicAnalysis, HarmonicConfig, analyze_harmonics};
 use roomfir_core::analysis::resonance::{
-    BassAnalysis, BassResonance, ResonanceConfig, analyze_bass,
+    BassAnalysis, BassResonance, LfCornerSource, ResonanceConfig, analyze_bass,
 };
 use roomfir_core::analysis::{LogFreqGrid, db_to_power, find_direct_arrival, power_to_db};
 use roomfir_core::config::{AdaptiveTargetConfig, PenaltyConfig, RoomfirConfig};
@@ -96,6 +96,7 @@ fn adaptive_target_penalizes_bass_resonance_decay_and_harmonics_and_blocks_boost
     let bass = BassAnalysis {
         midband_ref_db: 75.0,
         lf_rolloff_hz: 38.0,
+        lf_corner_source: LfCornerSource::InRoomMinus6DbFallback,
         primary_resonance: Some(BassResonance {
             freq_hz: 58.0,
             prominence_db: 9.0,

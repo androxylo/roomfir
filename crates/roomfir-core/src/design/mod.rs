@@ -28,7 +28,7 @@ use crate::analysis::reflections::{
     predict_shoebox_reflections,
 };
 use crate::analysis::resonance::{
-    BassAnalysis, ResonanceConfig, analyze_bass, estimate_lf_rolloff_hz_against_ref,
+    BassAnalysis, LfCornerSource, ResonanceConfig, analyze_bass, estimate_lf_corner_with_source,
 };
 use crate::analysis::sbir::{
     DEFAULT_SBIR_FMAX_HZ, SbirPrediction, predict_sbir_for_channel, sbir_null_severity_on_grid,
@@ -38,7 +38,9 @@ use crate::analysis::spatial::{SpatialAverage, spatial_power_average, spatial_po
 use crate::analysis::{ArrivalInfo, LogFreqGrid, find_direct_arrival, interp_log_freq};
 use crate::config::{RoomfirConfig, TargetAnchorMode};
 use crate::design::align::{LrAlignment, compute_lr_alignment};
-use crate::design::kirkeby::{CorrectionCurve, KirkebyConfig, design_kirkeby_magnitude};
+use crate::design::kirkeby::{
+    CorrectionCurve, KirkebyConfig, apply_subsonic_hpf_4th_order, design_kirkeby_magnitude,
+};
 use crate::design::null_guard::{
     NullGuardConfig, NullGuardMap, build_null_guard, compute_excess_group_delay_cycles,
 };
@@ -152,18 +154,34 @@ pub fn inspect_measurement_set(
     left.bass.midband_ref_db = alignment.common_midband_ref_db;
     right.bass.midband_ref_db = alignment.common_midband_ref_db;
     let res_cfg = ResonanceConfig::default();
-    left.bass.lf_rolloff_hz = estimate_lf_rolloff_hz_against_ref(
+    let (lf_l, src_l) = estimate_lf_corner_with_source(
         &grid.freqs_hz,
         &left.spatial.power_avg_db,
         alignment.common_midband_ref_db,
         &res_cfg,
     )?;
-    right.bass.lf_rolloff_hz = estimate_lf_rolloff_hz_against_ref(
+    left.bass.lf_rolloff_hz = lf_l;
+    left.bass.lf_corner_source = src_l;
+    let (lf_r, src_r) = estimate_lf_corner_with_source(
         &grid.freqs_hz,
         &right.spatial.power_avg_db,
         alignment.common_midband_ref_db,
         &res_cfg,
     )?;
+    right.bass.lf_rolloff_hz = lf_r;
+    right.bass.lf_corner_source = src_r;
+
+    for bass in [&mut left.bass, &mut right.bass] {
+        if let Some(f_cfg) = cfg.target.speaker_lf_corner_hz {
+            bass.lf_rolloff_hz = f_cfg.max(cfg.target.port_tuning_hz.unwrap_or(0.0));
+            bass.lf_corner_source = LfCornerSource::Config;
+        } else if let Some(f_port) = cfg.target.port_tuning_hz
+            && f_port > bass.lf_rolloff_hz
+        {
+            bass.lf_rolloff_hz = f_port;
+            bass.lf_corner_source = LfCornerSource::Config;
+        }
+    }
 
     // Open-baffle / dipole 3-way bass capability: when a channel is automatically detected as a
     // 3-way speaker (dedicated bass woofer) with a gentle dipole rolloff slope (<= 20 dB/oct
@@ -269,7 +287,7 @@ pub fn design_stereo_filters(
         .or(inspection.right.sample_rate_hz)
         .unwrap_or(48_000);
 
-    let left_correction = design_kirkeby_magnitude(
+    let mut left_correction = design_kirkeby_magnitude(
         &inspection.grid.freqs_hz,
         &inspection.left.smoothed_mag_db,
         &inspection.left_target,
@@ -277,7 +295,7 @@ pub fn design_stereo_filters(
         meas_sr,
         &k_cfg,
     )?;
-    let right_correction = design_kirkeby_magnitude(
+    let mut right_correction = design_kirkeby_magnitude(
         &inspection.grid.freqs_hz,
         &inspection.right.smoothed_mag_db,
         &inspection.right_target,
@@ -285,6 +303,10 @@ pub fn design_stereo_filters(
         meas_sr,
         &k_cfg,
     )?;
+    if cfg.target.subsonic_hpf_enabled {
+        maybe_apply_subsonic_hpf(&mut left_correction, &inspection.left_target, &cfg.target);
+        maybe_apply_subsonic_hpf(&mut right_correction, &inspection.right_target, &cfg.target);
+    }
 
     // Optional smooth all-pass crossover phase linearization: uses explicit override if provided,
     // or per-channel auto-detected topology (linearizing BOTH crossovers on a 3-way speaker and
@@ -568,6 +590,26 @@ fn apply_sbir_boost_cap(
     guarded
 }
 
+fn maybe_apply_subsonic_hpf(
+    corr: &mut CorrectionCurve,
+    target: &AdaptiveTarget,
+    target_cfg: &crate::config::AdaptiveTargetConfig,
+) {
+    let has_boost_below_2x = corr
+        .freqs_hz
+        .iter()
+        .zip(corr.correction_db.iter())
+        .any(|(&f, &g)| f < 2.0 * target.lf_rolloff_hz && g > 1e-3);
+    if has_boost_below_2x || target_cfg.subsonic_hpf_hz.is_some() || target_cfg.port_tuning_hz.is_some() {
+        let f_sub = target_cfg
+            .subsonic_hpf_hz
+            .unwrap_or(0.7 * target.lf_rolloff_hz)
+            .max(target_cfg.port_tuning_hz.unwrap_or(0.0))
+            .clamp(10.0, 100.0);
+        apply_subsonic_hpf_4th_order(corr, f_sub);
+    }
+}
+
 /// Detect whether a channel is a 3-way speaker with an open-baffle / dipole woofer whose apparent
 /// `-6 dB` shelf (`~40–60 Hz`) is gentle dipole acoustic cancellation (`<= 22 dB/oct`) rather than
 /// a steep vented port cliff, and compute its safe effective EQ low-frequency floor above woofer `f_s`.
@@ -577,7 +619,10 @@ fn apply_open_baffle_lf_floor(
     target_cfg: &crate::config::AdaptiveTargetConfig,
 ) -> BassAnalysis {
     let mut bass = ch.bass.clone();
-    if !target_cfg.open_baffle_3way_eq {
+    if !target_cfg.open_baffle_3way_eq
+        || target_cfg.speaker_lf_corner_hz.is_some()
+        || target_cfg.port_tuning_hz.is_some()
+    {
         return bass;
     }
     let is_three_way = matches!(
@@ -625,6 +670,7 @@ fn apply_open_baffle_lf_floor(
             .max(fs_guard)
             .min(bass.lf_rolloff_hz);
         bass.lf_rolloff_hz = eff_floor;
+        bass.lf_corner_source = LfCornerSource::OpenBaffleFloor;
     }
     bass
 }

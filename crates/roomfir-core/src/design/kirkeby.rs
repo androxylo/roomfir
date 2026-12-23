@@ -78,6 +78,8 @@ pub struct CorrectionCurve {
     pub max_boost_db: f64,
     /// Deepest cut in the final curve (`<= 0.0` dB).
     pub max_cut_db: f64,
+    /// Optional 4th-order Butterworth subsonic high-pass cutoff applied to this curve (`FIR-3`).
+    pub subsonic_hpf_hz: Option<f64>,
 }
 
 /// Compute a Kirkeby-regularized magnitude correction curve `|C(f)|`:
@@ -199,7 +201,42 @@ pub fn design_kirkeby_magnitude(
         effective_boost_cap_db,
         max_boost_db: max_boost,
         max_cut_db: max_cut,
+        subsonic_hpf_hz: None,
     })
+}
+
+/// 4th-order Butterworth high-pass magnitude response in dB at frequency `f_hz` for cutoff `f_sub_hz`.
+#[inline]
+pub fn subsonic_hpf4_db(f_hz: f64, f_sub_hz: f64) -> f64 {
+    if f_hz <= 1e-9 || f_sub_hz <= 0.0 {
+        return -60.0;
+    }
+    let ratio = f_sub_hz / f_hz;
+    (-10.0 * (1.0 + ratio.powi(8)).log10()).max(-60.0)
+}
+
+/// Apply an optional 4th-order Butterworth subsonic high-pass filter (`f_sub_hz`) to a designed
+/// correction curve, updating `correction_db`, `correction_linear`, `predicted_db`, `max_boost_db`,
+/// `max_cut_db`, and `subsonic_hpf_hz`.
+pub fn apply_subsonic_hpf_4th_order(curve: &mut CorrectionCurve, f_sub_hz: f64) {
+    let mut max_boost = 0.0_f64;
+    let mut max_cut = 0.0_f64;
+    for i in 0..curve.freqs_hz.len() {
+        let hpf_db = subsonic_hpf4_db(curve.freqs_hz[i], f_sub_hz);
+        let g = curve.correction_db[i] + hpf_db;
+        curve.correction_db[i] = g;
+        curve.correction_linear[i] = db_to_mag(g);
+        curve.predicted_db[i] += hpf_db;
+        if g > max_boost {
+            max_boost = g;
+        }
+        if g < max_cut {
+            max_cut = g;
+        }
+    }
+    curve.max_boost_db = max_boost;
+    curve.max_cut_db = max_cut;
+    curve.subsonic_hpf_hz = Some(f_sub_hz);
 }
 
 /// Smooth raised-cosine passband window in log-frequency:
