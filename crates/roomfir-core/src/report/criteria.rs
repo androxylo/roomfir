@@ -220,7 +220,7 @@ pub fn evaluate_criteria(
                 &pos_preds_l,
                 &tgt_l_oct6,
                 real_l,
-                &design.inspection.left.smoothed_mag_db,
+                &design.inspection.left.envelope_mag_db,
                 &design.inspection.left_target.target_db,
                 &design.inspection.left.null_guard,
                 &design.left_correction,
@@ -232,7 +232,7 @@ pub fn evaluate_criteria(
                 &pos_preds_r,
                 &tgt_r_oct6,
                 real_r,
-                &design.inspection.right.smoothed_mag_db,
+                &design.inspection.right.envelope_mag_db,
                 &design.inspection.right_target.target_db,
                 &design.inspection.right.null_guard,
                 &design.right_correction,
@@ -276,7 +276,8 @@ pub fn evaluate_criteria(
 
                 let boost_limited = desired > corr.effective_boost_cap_db[i] - 0.25
                     || desired < -cfg.design.max_cut_db + 0.25
-                    || ng.null_severity_01[i] > 0.1;
+                    || ng.null_severity_01[i] > 0.1
+                    || (desired > 0.25 && cfg.design.dip_fill < 1.0 - 1e-6);
                 if f >= eff_lo && f <= eff_hi {
                     if boost_limited {
                         if rate_idx == 0 {
@@ -321,10 +322,10 @@ pub fn evaluate_criteria(
                 continue;
             }
             let capped_l = (design.inspection.left_target.target_db[i]
-                - design.inspection.left.smoothed_mag_db[i])
+                - design.inspection.left.envelope_mag_db[i])
                 > design.left_correction.effective_boost_cap_db[i] - 0.25;
             let capped_r = (design.inspection.right_target.target_db[i]
-                - design.inspection.right.smoothed_mag_db[i])
+                - design.inspection.right.envelope_mag_db[i])
                 > design.right_correction.effective_boost_cap_db[i] - 0.25;
             let either_null = design.inspection.left.null_guard.null_severity_01[i] > 0.1
                 || design.inspection.right.null_guard.null_severity_01[i] > 0.1;

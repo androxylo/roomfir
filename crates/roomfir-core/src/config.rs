@@ -269,6 +269,20 @@ impl RoomfirConfig {
                 self.design.max_cut_db
             ));
         }
+        if !self.design.envelope_power.is_finite()
+            || !(0.0..=12.0).contains(&self.design.envelope_power)
+        {
+            return Err(format!(
+                "design.envelope_power must be in [0, 12], got {}",
+                self.design.envelope_power
+            ));
+        }
+        if !self.design.dip_fill.is_finite() || !(0.0..=1.0).contains(&self.design.dip_fill) {
+            return Err(format!(
+                "design.dip_fill must be in [0, 1], got {}",
+                self.design.dip_fill
+            ));
+        }
         if !self.design.spatial_null_spread_db.is_finite()
             || !(0.5..=30.0).contains(&self.design.spatial_null_spread_db)
         {
@@ -554,6 +568,12 @@ pub struct FilterDesignConfig {
     pub crossover_phase_strength: f64,
     /// Shared causal bulk delay (ms) budgeted for smooth crossover phase alignment (default `4.0` ms).
     pub crossover_phase_bulk_delay_ms: f64,
+    /// Hölder-mean exponent for the dip-tolerant spectral envelope fed into magnitude inversion
+    /// (`0.0` = dB mean, `2.0` = power mean, `4.0` = default peak-following envelope, `FIR-14`).
+    pub envelope_power: f64,
+    /// Fraction in `[0.0, 1.0]` scaling positive dip boosts as an optional user preference
+    /// (`1.0` = full fill of the smoothed envelope deficit, `0.0` = cut-only, `FIR-14`).
+    pub dip_fill: f64,
 }
 
 impl Default for FilterDesignConfig {
@@ -571,6 +591,8 @@ impl Default for FilterDesignConfig {
             crossover_phase_window_oct: 2.5,
             crossover_phase_strength: 0.85,
             crossover_phase_bulk_delay_ms: 8.0,
+            envelope_power: 4.0,
+            dip_fill: 1.0,
         }
     }
 }

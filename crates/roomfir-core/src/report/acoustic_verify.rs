@@ -116,7 +116,7 @@ impl AcousticReference {
         let k_cfg = KirkebyConfig::from(&cfg.design);
         let left_corr = design_kirkeby_magnitude(
             &grid.freqs_hz,
-            &inspection.left.smoothed_mag_db,
+            &inspection.left.envelope_mag_db,
             &inspection.left_target,
             &inspection.left.null_guard,
             meas_sr,
@@ -124,7 +124,7 @@ impl AcousticReference {
         )?;
         let right_corr = design_kirkeby_magnitude(
             &grid.freqs_hz,
-            &inspection.right.smoothed_mag_db,
+            &inspection.right.envelope_mag_db,
             &inspection.right_target,
             &inspection.right.null_guard,
             meas_sr,
@@ -150,13 +150,13 @@ impl AcousticReference {
 
         let guarded_or_capped_left = build_guard_mask(
             &inspection.left_target.target_db,
-            &inspection.left.smoothed_mag_db,
+            &inspection.left.envelope_mag_db,
             &left_corr.effective_boost_cap_db,
             &inspection.left.null_guard,
         );
         let guarded_or_capped_right = build_guard_mask(
             &inspection.right_target.target_db,
-            &inspection.right.smoothed_mag_db,
+            &inspection.right.envelope_mag_db,
             &right_corr.effective_boost_cap_db,
             &inspection.right.null_guard,
         );

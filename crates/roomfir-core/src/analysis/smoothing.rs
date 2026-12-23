@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 androxylo
 
-//! Fractional-octave, ERB, and variable psychoacoustic smoothing in the power domain.
+//! Fractional-octave, ERB, and variable psychoacoustic smoothing in the power domain and via
+//! log-domain Hölder-mean spectral envelopes.
 
-use std::f64::consts::PI;
-
-use crate::analysis::{db_to_power, power_to_db};
+use std::f64::consts::{LN_10, PI};
 
 /// Equivalent Rectangular Bandwidth (ERB) of human hearing in Hz (Glasberg & Moore, 1990).
 #[inline]
@@ -39,6 +38,24 @@ pub fn smooth_fractional_octave(
     smooth_variable_octave(freqs_hz, mag_db, |_| oct_fraction)
 }
 
+/// Smooth a magnitude curve (in dB) using a constant fractional-octave raised-cosine (Hann)
+/// window and a Hölder (power) mean of exponent `p` in the log domain.
+///
+/// - `p = 0.0`: geometric mean (= averaging in dB)
+/// - `p = 2.0`: power mean (identical to [`smooth_fractional_octave`])
+/// - `p > 2.0`: peak-following envelope that suppresses narrow dips while preserving broad dips and peaks
+pub fn smooth_holder_fractional_octave(
+    freqs_hz: &[f64],
+    mag_db: &[f64],
+    oct_fraction: f64,
+    p: f64,
+) -> Result<Vec<f64>, String> {
+    if oct_fraction <= 0.0 || !oct_fraction.is_finite() {
+        return Err(format!("invalid oct_fraction={oct_fraction}"));
+    }
+    smooth_holder_variable_octave(freqs_hz, mag_db, |_| oct_fraction, p)
+}
+
 /// Smooth a magnitude curve (in dB) using REW-style variable psychoacoustic smoothing:
 /// - `1/12` octave below `100 Hz` (resolves narrow room modes)
 /// - smooth log-frequency transition from `1/12` to `1/6` octave across `100 Hz – 1,000 Hz`
@@ -46,6 +63,16 @@ pub fn smooth_fractional_octave(
 /// - `1/3` octave above `10,000 Hz`
 pub fn smooth_psychoacoustic(freqs_hz: &[f64], mag_db: &[f64]) -> Result<Vec<f64>, String> {
     smooth_variable_octave(freqs_hz, mag_db, psychoacoustic_oct_width)
+}
+
+/// Smooth a magnitude curve (in dB) using REW-style variable psychoacoustic bandwidths and a
+/// log-domain Hölder (power) mean of exponent `p` (`FIR-14`).
+pub fn smooth_psychoacoustic_holder(
+    freqs_hz: &[f64],
+    mag_db: &[f64],
+    p: f64,
+) -> Result<Vec<f64>, String> {
+    smooth_holder_variable_octave(freqs_hz, mag_db, psychoacoustic_oct_width, p)
 }
 
 /// Smooth a magnitude curve (in dB) using ERB-scaled smoothing (`erb_scale` × 1 ERB bandwidth).
@@ -82,12 +109,33 @@ pub fn smooth_variable_octave<F>(
 where
     F: Fn(f64) -> f64,
 {
+    smooth_holder_variable_octave(freqs_hz, mag_db, width_oct_fn, 2.0)
+}
+
+/// General variable-bandwidth Hölder-mean smoother with Hann weighting in `log2(f)`, evaluated in
+/// the log domain (log-sum-exp) so deep nulls and large exponents `p` never overflow or underflow.
+///
+/// For linear magnitude `m = 10^(db/20)`, computes:
+/// - `p = 0`: `20 * sum(wt * log10(m)) / sum(wt)` (= weighted dB mean)
+/// - `p > 0`: `max_db + (20 / (p * ln(10))) * ln(sum(wt * exp((p * ln(10) / 20) * (db - max_db))) / sum(wt))`
+pub fn smooth_holder_variable_octave<F>(
+    freqs_hz: &[f64],
+    mag_db: &[f64],
+    width_oct_fn: F,
+    p: f64,
+) -> Result<Vec<f64>, String>
+where
+    F: Fn(f64) -> f64,
+{
     if freqs_hz.len() != mag_db.len() {
         return Err(format!(
             "smoothing freqs/mag length mismatch ({} vs {})",
             freqs_hz.len(),
             mag_db.len()
         ));
+    }
+    if !p.is_finite() || p < 0.0 {
+        return Err(format!("invalid holder power p={p}"));
     }
     let n = freqs_hz.len();
     if n == 0 {
@@ -104,21 +152,27 @@ where
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let power: Vec<f64> = mag_db
-        .iter()
-        .map(|&db| {
-            if !db.is_finite() {
-                Err(format!("non-finite dB value {db} in smoothing"))
-            } else {
-                Ok(db_to_power(db))
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    for &db in mag_db {
+        if !db.is_finite() {
+            return Err(format!("non-finite dB value {db} in smoothing"));
+        }
+    }
 
-    let mut out = Vec::with_capacity(n);
+    let bin_df = |idx: usize| -> f64 {
+        if n == 1 {
+            1.0
+        } else if idx == 0 {
+            (log2_f[1] - log2_f[0]).abs().max(1e-9)
+        } else if idx + 1 == n {
+            (log2_f[n - 1] - log2_f[n - 2]).abs().max(1e-9)
+        } else {
+            0.5 * (log2_f[idx + 1] - log2_f[idx - 1]).abs().max(1e-9)
+        }
+    };
+
     let first_lf = log2_f[0];
     let last_lf = log2_f[n - 1];
-    for i in 0..n {
+    let visit_window = |i: usize, f: &mut dyn FnMut(f64, f64)| {
         let center_log2 = log2_f[i];
         // Hann window on [-half_width, +half_width] has FWHM and equivalent rectangular width
         // equal to `half_width`, so `half_width = width` gives true 1/N-octave smoothing (AN1/D10).
@@ -127,26 +181,13 @@ where
         let lo = log2_f.partition_point(|&lf| lf < center_log2 - half_width);
         let hi = log2_f.partition_point(|&lf| lf <= center_log2 + half_width);
 
-        let mut num = 0.0_f64;
-        let mut den = 0.0_f64;
-        let bin_df = |idx: usize| -> f64 {
-            if n == 1 {
-                1.0
-            } else if idx == 0 {
-                (log2_f[1] - log2_f[0]).abs().max(1e-9)
-            } else if idx + 1 == n {
-                (log2_f[n - 1] - log2_f[n - 2]).abs().max(1e-9)
-            } else {
-                0.5 * (log2_f[idx + 1] - log2_f[idx - 1]).abs().max(1e-9)
-            }
-        };
-
         for j in lo..hi {
             let d = ((log2_f[j] - center_log2) / half_width).clamp(-1.0, 1.0);
             let w = 0.5 * (1.0 + (PI * d).cos());
             let wt = w * bin_df(j);
-            num += wt * power[j];
-            den += wt;
+            if wt > 0.0 {
+                f(mag_db[j], wt);
+            }
         }
 
         // Mirror-reflect grid edges so steep roll-offs near 20 Hz / 20 kHz are not biased one-sided (AN1).
@@ -160,8 +201,9 @@ where
                 let d = ((lf_ref - center_log2) / half_width).clamp(-1.0, 1.0);
                 let w = 0.5 * (1.0 + (PI * d).cos());
                 let wt = w * bin_df(j);
-                num += wt * power[j];
-                den += wt;
+                if wt > 0.0 {
+                    f(mag_db[j], wt);
+                }
                 j += 1;
             }
         }
@@ -175,19 +217,52 @@ where
                 let d = ((lf_ref - center_log2) / half_width).clamp(-1.0, 1.0);
                 let w = 0.5 * (1.0 + (PI * d).cos());
                 let wt = w * bin_df(j);
-                num += wt * power[j];
-                den += wt;
+                if wt > 0.0 {
+                    f(mag_db[j], wt);
+                }
                 if j == 0 {
                     break;
                 }
                 j -= 1;
             }
         }
+    };
 
-        if den > 0.0 {
-            out.push(power_to_db(num / den));
-        } else {
-            out.push(mag_db[i]);
+    let mut out = Vec::with_capacity(n);
+    if p <= 1e-12 {
+        for i in 0..n {
+            let mut num = 0.0_f64;
+            let mut den = 0.0_f64;
+            visit_window(i, &mut |db, wt| {
+                num += wt * db;
+                den += wt;
+            });
+            out.push(if den > 0.0 { num / den } else { mag_db[i] });
+        }
+    } else {
+        let alpha = p * LN_10 / 20.0;
+        for i in 0..n {
+            let mut max_db = f64::NEG_INFINITY;
+            visit_window(i, &mut |db, _wt| {
+                if db > max_db {
+                    max_db = db;
+                }
+            });
+            if !max_db.is_finite() {
+                out.push(mag_db[i]);
+                continue;
+            }
+            let mut sum_exp = 0.0_f64;
+            let mut den = 0.0_f64;
+            visit_window(i, &mut |db, wt| {
+                sum_exp += wt * (alpha * (db - max_db)).exp();
+                den += wt;
+            });
+            if den > 0.0 && sum_exp > 0.0 {
+                out.push(max_db + (sum_exp / den).ln() / alpha);
+            } else {
+                out.push(mag_db[i]);
+            }
         }
     }
 

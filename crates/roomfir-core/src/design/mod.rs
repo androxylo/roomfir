@@ -33,7 +33,9 @@ use crate::analysis::resonance::{
 use crate::analysis::sbir::{
     DEFAULT_SBIR_FMAX_HZ, SbirPrediction, predict_sbir_for_channel, sbir_null_severity_on_grid,
 };
-use crate::analysis::smoothing::{smooth_fractional_octave, smooth_psychoacoustic};
+use crate::analysis::smoothing::{
+    smooth_fractional_octave, smooth_psychoacoustic, smooth_psychoacoustic_holder,
+};
 use crate::analysis::spatial::{SpatialAverage, spatial_power_average, spatial_power_average_weighted};
 use crate::analysis::{ArrivalInfo, LogFreqGrid, find_direct_arrival, interp_log_freq};
 use crate::config::{RoomfirConfig, TargetAnchorMode};
@@ -66,6 +68,9 @@ pub struct ChannelAnalysis {
     pub measurement_metas: Vec<MeasurementMeta>,
     pub spatial: SpatialAverage,
     pub smoothed_mag_db: Vec<f64>,
+    /// Dip-tolerant Hölder-mean spectral envelope (`p = cfg.design.envelope_power`) fed into
+    /// magnitude inversion (`FIR-14`). `smoothed_mag_db` remains the fine `p = 2.0` curve.
+    pub envelope_mag_db: Vec<f64>,
     pub decay: Option<DecayAnalysis>,
     pub harmonics: Option<HarmonicAnalysis>,
     pub phase: Option<PhaseAnalysis>,
@@ -289,7 +294,7 @@ pub fn design_stereo_filters(
 
     let mut left_correction = design_kirkeby_magnitude(
         &inspection.grid.freqs_hz,
-        &inspection.left.smoothed_mag_db,
+        &inspection.left.envelope_mag_db,
         &inspection.left_target,
         &inspection.left.null_guard,
         meas_sr,
@@ -297,7 +302,7 @@ pub fn design_stereo_filters(
     )?;
     let mut right_correction = design_kirkeby_magnitude(
         &inspection.grid.freqs_hz,
-        &inspection.right.smoothed_mag_db,
+        &inspection.right.envelope_mag_db,
         &inspection.right_target,
         &inspection.right.null_guard,
         meas_sr,
@@ -487,6 +492,8 @@ fn analyze_channel(
     spatial.position_dependent_mask = spatial_sm6.position_dependent_mask;
 
     let smoothed_mag_db = smooth_psychoacoustic(&grid.freqs_hz, &spatial.power_avg_db)?;
+    let envelope_mag_db =
+        smooth_psychoacoustic_holder(&grid.freqs_hz, &spatial.power_avg_db, cfg.design.envelope_power)?;
     let mut bass = analyze_bass(
         &grid.freqs_hz,
         &spatial.power_avg_db,
@@ -551,6 +558,7 @@ fn analyze_channel(
         measurement_metas,
         spatial,
         smoothed_mag_db,
+        envelope_mag_db,
         decay: primary_decay,
         harmonics,
         phase: primary_phase,

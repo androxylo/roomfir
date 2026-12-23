@@ -456,7 +456,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
         // Compute damped, C3/C4/C7-safe & distortion-guarded residual magnitude updates for L & R.
         let next_left_corr = update_correction_curve_from_residual(
             &current_design.left_correction,
-            &inspection.left.smoothed_mag_db,
+            &inspection.left.envelope_mag_db,
             &inspection.left_target.target_db,
             &aligned_l,
             &inspection.left.null_guard,
@@ -468,7 +468,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
         )?;
         let next_right_corr = update_correction_curve_from_residual(
             &current_design.right_correction,
-            &inspection.right.smoothed_mag_db,
+            &inspection.right.envelope_mag_db,
             &inspection.right_target.target_db,
             &aligned_r,
             &inspection.right.null_guard,

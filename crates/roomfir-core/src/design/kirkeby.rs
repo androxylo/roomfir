@@ -31,6 +31,8 @@ pub struct KirkebyConfig {
     pub corr_max_hz: f64,
     /// Light smoothing applied to the final dB correction curve (octaves, default `1/24`) to avoid sharp corners.
     pub gain_smoothing_oct: f64,
+    /// Fraction in `[0.0, 1.0]` scaling positive dip boosts (cuts are never scaled, `FIR-14`).
+    pub dip_fill: f64,
 }
 
 impl Default for KirkebyConfig {
@@ -46,6 +48,7 @@ impl Default for KirkebyConfig {
             corr_min_hz: 20.0,
             corr_max_hz: 20_000.0,
             gain_smoothing_oct: 1.0 / 24.0,
+            dip_fill: 1.0,
         }
     }
 }
@@ -57,6 +60,7 @@ impl From<&FilterDesignConfig> for KirkebyConfig {
             max_cut_db: d.max_cut_db,
             corr_min_hz: d.corr_min_hz,
             corr_max_hz: d.corr_max_hz,
+            dip_fill: d.dip_fill,
             ..Self::default()
         }
     }
@@ -111,6 +115,9 @@ pub fn design_kirkeby_magnitude(
     if meas_sample_rate_hz == 0 {
         return Err("meas_sample_rate_hz must be > 0".to_string());
     }
+    if !cfg.dip_fill.is_finite() || !(0.0..=1.0).contains(&cfg.dip_fill) {
+        return Err(format!("dip_fill must be in [0, 1], got {}", cfg.dip_fill));
+    }
 
     // Clamp effective correction edges strictly inside the log grid and <= 0.45 * meas_fs so the
     // raised-cosine band window always tapers smoothly to exact 0.0 dB at grid ends (C7 / DS5).
@@ -145,7 +152,7 @@ pub fn design_kirkeby_magnitude(
         if desired_db >= 0.0 {
             // D1 fix: at a dip (desired >= 0), regularization may ONLY back off positive boost
             // towards unity (0.0 dB), NEVER cut a guarded null deeper!
-            c_db = c_db.max(0.0);
+            c_db = c_db.max(0.0) * cfg.dip_fill;
         } else {
             // At a peak (desired < 0), apply exact cut without null-beta distortion.
             c_db = desired_db;
