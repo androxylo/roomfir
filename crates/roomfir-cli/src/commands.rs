@@ -1071,6 +1071,15 @@ pub fn format_verify_acoustic_human(out: &VerifyAcousticOutput) -> String {
 /// WASAPI Exclusive DAC + UMIK-1 (`[WASAPI Exclusive]`) in one continuous stream, saving
 /// `L_umik.wav`, `R_umik.wav`, and `capture_report.json` ready for `roomfir design --timing-ref`.
 pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
+    if !args.playback_gain_db.is_finite()
+        || args.playback_gain_db > 0.0
+        || args.playback_gain_db < -40.0
+    {
+        return Err(format!(
+            "invalid playback_gain_db={} (must be finite and in [-40, 0] dB)",
+            args.playback_gain_db
+        ));
+    }
     if !args.confirm_playback {
         return Err(
             "live capture seizes the DAC in WASAPI Exclusive mode and plays full-band sweeps; \

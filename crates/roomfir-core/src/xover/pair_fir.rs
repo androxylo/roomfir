@@ -21,7 +21,7 @@
 //!   `stereo_352800.f64.wav`, and `fir.yaml`, plus a predicted post-correction pair report and
 //!   before-vs-after verification for `fir: <id>` summed imports.
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, SQRT_2};
 use std::fs;
 
 use ap_dsp::convolution::{WavOutputFormat, measure_stereo_ir_gains, write_stereo_wav};
@@ -855,7 +855,7 @@ fn band_taper_window(f: f64, eff_lo: f64, eff_hi: f64) -> f64 {
     if f <= eff_lo || f >= eff_hi {
         return 0.0;
     }
-    let lo_full = (eff_lo * 1.414_213_56).min((eff_lo * eff_hi).sqrt());
+    let lo_full = (eff_lo * SQRT_2).min((eff_lo * eff_hi).sqrt());
     let hi_full = (eff_hi * 0.87).max(lo_full);
     let w_lo = if f < lo_full && lo_full > eff_lo {
         let t = ((f / eff_lo).ln() / (lo_full / eff_lo).ln()).clamp(0.0, 1.0);

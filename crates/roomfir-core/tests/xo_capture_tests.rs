@@ -1376,3 +1376,143 @@ fn r3_step8_pass2_offset_reject_status_and_nonlocked_drift_phase() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn review_live1_live6_tweeter_thermal_dwell_caps_pass1_and_multiway() {
+    let (root, store) = make_temp_project("live1_live6_dwell");
+    let proj = store.load_project().unwrap();
+    let st_valid_hp: XoState = serde_yaml::from_str(
+        r#"
+schema: roomfir.xo_state/1
+id: S0001
+side: left
+title: Valid 2nd-order HP
+created: "2026-01-01T00:00:00Z"
+author: cli
+kind: passive
+ways:
+  woofer:
+    driver: woofer
+    polarity: normal
+    network:
+      - block: lowpass
+        id: W_LP
+        order: 2
+        parts:
+          L1: { L: 1.0mH }
+          C1: { C: 10uF }
+  tweeter:
+    driver: tweeter
+    polarity: normal
+    network:
+      - block: highpass
+        id: T_HP
+        order: 2
+        parts:
+          C1: { C: 6.8uF }
+          L1: { L: 0.33mH }
+"#,
+    )
+    .unwrap();
+    let state_yaml = serde_yaml::to_string(&st_valid_hp).unwrap();
+    fs::write(store.root().join("states").join("S0001.yaml"), state_yaml).unwrap();
+
+    // 1. Tweeter-only naked and solo sweeps clamp both Pass 1 and Pass 2 to 8.0 s.
+    for (kind, st) in [
+        (MeasurementKind::DriverNaked, None),
+        (MeasurementKind::DriverSolo, Some(&st_valid_hp)),
+    ] {
+        let mut req = base_req(kind, &["tweeter"], st.map(|s| s.id.as_str()));
+        req.duration_s = 25.0;
+        req.xo_detail_sweep = true;
+        req.xo_detail_duration_s = 15.0;
+        let chk = validate_capture_request(&proj, st, &req).unwrap();
+        assert_eq!(chk.effective_duration_s, 8.0);
+        assert_eq!(chk.effective_xo_detail_duration_s, 8.0);
+        assert!(chk.tweeter_duration_clamped);
+        assert!(
+            chk.safety_note
+                .as_deref()
+                .is_some_and(|n| n.contains("D11 THERMAL DWELL CAP")),
+            "expected dwell cap note, got {:?}",
+            chk.safety_note
+        );
+    }
+
+    // 2. Multi-way networked capture including tweeter also clamps both passes to 8.0 s (LIVE-6).
+    let mut req_multi = base_req(
+        MeasurementKind::Summed,
+        &["woofer", "tweeter"],
+        Some("S0001"),
+    );
+    req_multi.duration_s = 20.0;
+    req_multi.xo_detail_sweep = true;
+    req_multi.xo_detail_duration_s = 14.0;
+    let chk_multi = validate_capture_request(&proj, Some(&st_valid_hp), &req_multi).unwrap();
+    assert_eq!(chk_multi.effective_duration_s, 8.0);
+    assert_eq!(chk_multi.effective_xo_detail_duration_s, 8.0);
+    assert!(chk_multi.tweeter_duration_clamped);
+    let (prompt, prompt_safety) =
+        build_capture_wiring_prompt(&proj, Some(&st_valid_hp), &req_multi);
+    assert!(
+        prompt.contains("8.0s") && !prompt.contains("20.0s") && !prompt.contains("14.0s"),
+        "wiring prompt must reflect clamped 8.0s durations: {prompt}"
+    );
+    assert!(
+        prompt_safety
+            .as_deref()
+            .is_some_and(|n| n.contains("D11 THERMAL DWELL CAP")),
+        "expected dwell cap safety notice, got {prompt_safety:?}"
+    );
+
+    // 3. Woofer-only capture is NOT duration-clamped.
+    let mut req_woof = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
+    req_woof.duration_s = 15.0;
+    req_woof.xo_detail_sweep = true;
+    req_woof.xo_detail_duration_s = 12.0;
+    let chk_woof = validate_capture_request(&proj, None, &req_woof).unwrap();
+    assert_eq!(chk_woof.effective_duration_s, 15.0);
+    assert_eq!(chk_woof.effective_xo_detail_duration_s, 12.0);
+    assert!(!chk_woof.tweeter_duration_clamped);
+
+    // 4. Live capture engine records clamped 8.0 s on both Pass 1 and Pass 2 + warnings.
+    let sr = 48_000u32;
+    let mut delta = vec![0.0_f64; 1024];
+    delta[64] = 0.25;
+    let mut tx = SimulatedRoomTransceiver::new(sr, delta.clone(), delta);
+    let stop = AtomicBool::new(false);
+    req_multi.duration_s = 12.0;
+    req_multi.xo_detail_duration_s = 12.0;
+    let res = capture_xo_measurement(
+        &store,
+        &req_multi,
+        &mut tx,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+    assert_eq!(res.measurement.sweep.unwrap().length_s, Some(8.0));
+    assert_eq!(res.capture.sweep_duration_s, 8.0);
+    assert_eq!(res.capture.xo_detail_duration_s, Some(8.0));
+    assert!(
+        res.measurement
+            .warnings
+            .iter()
+            .any(|w| w.contains("clamped Pass 1 duration_s from 12.0s to 8.0s")),
+        "expected Pass 1 dwell warning, got {:?}",
+        res.measurement.warnings
+    );
+    assert!(
+        res.measurement
+            .warnings
+            .iter()
+            .any(|w| w.contains("clamped Pass 2 xo_detail_duration_s from 12.0s to 8.0s")),
+        "expected Pass 2 dwell warning, got {:?}",
+        res.measurement.warnings
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

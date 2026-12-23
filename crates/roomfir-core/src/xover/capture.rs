@@ -63,6 +63,8 @@ pub const TWEETER_HP_MIN_ATTEN_DB: f64 = 12.0;
 pub const TWEETER_HP_MID_MIN_ATTEN_DB: f64 = 6.0;
 /// Maximum tweeter-only detail pass duration in seconds to cap thermal dwell (E2-8).
 pub const MAX_TWEETER_DETAIL_DURATION_S: f64 = 8.0;
+/// Maximum per-pass sweep duration in seconds whenever any active way is a tweeter (LIVE-1 / LIVE-6).
+pub const MAX_TWEETER_PASS_DURATION_S: f64 = MAX_TWEETER_DETAIL_DURATION_S;
 pub const DEFAULT_XO_PLAYBACK_GAIN_DB: f64 = -3.0;
 
 /// Parameters for one live or simulated crossover capture (`xo_measurement_capture`).
@@ -167,12 +169,15 @@ pub struct XoCaptureResult {
     pub wiring_prompt: String,
 }
 
-/// Outcome of [`validate_capture_request`] (D11 safety guard + effective sweep start).
+/// Outcome of [`validate_capture_request`] (D11 safety guard + effective sweep start/durations).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct XoCaptureSafetyCheck {
     pub tweeter_floor_required: bool,
     pub effective_start_hz: f64,
     pub tweeter_floor_clamped: bool,
+    pub effective_duration_s: f64,
+    pub effective_xo_detail_duration_s: f64,
+    pub tweeter_duration_clamped: bool,
     pub safety_note: Option<String>,
 }
 
@@ -182,13 +187,36 @@ pub fn build_capture_wiring_prompt(
     state: Option<&XoState>,
     req: &XoCaptureRequest,
 ) -> (String, Option<String>) {
+    let has_tw = request_includes_tweeter(req, project, state);
     let is_tw = is_request_tweeter_clamped(req, project, state);
-    let safety = if is_tw {
-        Some(format!(
-            "D11 HARD FLOOR: tweeter sweep automatically starts at >= {TWEETER_MIN_SWEEP_HZ:.0} Hz (no override)."
-        ))
+    let eff_dur = if has_tw {
+        req.duration_s.min(MAX_TWEETER_PASS_DURATION_S)
     } else {
+        req.duration_s
+    };
+    let eff_detail_dur = if has_tw {
+        req.xo_detail_duration_s.min(MAX_TWEETER_DETAIL_DURATION_S)
+    } else {
+        req.xo_detail_duration_s
+    };
+    let mut safety_parts = Vec::new();
+    if is_tw {
+        safety_parts.push(format!(
+            "D11 HARD FLOOR: tweeter sweep automatically starts at >= {TWEETER_MIN_SWEEP_HZ:.0} Hz (no override)."
+        ));
+    }
+    if has_tw
+        && (eff_dur < req.duration_s
+            || (req.xo_detail_sweep && eff_detail_dur < req.xo_detail_duration_s))
+    {
+        safety_parts.push(format!(
+            "D11 THERMAL DWELL CAP: active tweeter sweep duration capped at {MAX_TWEETER_PASS_DURATION_S:.1} s per pass."
+        ));
+    }
+    let safety = if safety_parts.is_empty() {
         None
+    } else {
+        Some(safety_parts.join(" "))
     };
     let side_str = req.side.as_str();
     let mut prompt = match req.kind {
@@ -270,23 +298,18 @@ pub fn build_capture_wiring_prompt(
         } else {
             req.start_hz
         };
-        let eff_detail_dur = if is_tw {
-            req.xo_detail_duration_s.min(MAX_TWEETER_DETAIL_DURATION_S)
-        } else {
-            req.xo_detail_duration_s
-        };
         let preview_end = req.end_hz.min(0.45 * 48_000.0);
         if let Some((xo_lo, xo_hi)) = compute_xo_detail_band_for_ways(
             project,
             &req.active_ways,
             eff_start,
             preview_end,
-            req.duration_s,
+            eff_dur,
             eff_detail_dur,
         ) {
             prompt.push_str(&format!(
                 " Two-pass capture: Pass 1 broadband ({:.0}-{:.0} Hz, {:.1}s) + Pass 2 detailed XO sweep ({:.0}-{:.0} Hz, {:.1}s).",
-                eff_start, preview_end, req.duration_s, xo_lo, xo_hi, eff_detail_dur
+                eff_start, preview_end, eff_dur, xo_lo, xo_hi, eff_detail_dur
             ));
         }
     }
@@ -375,11 +398,18 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
 
     let capture_rate_hz = transceiver.capture_rate_hz();
     let effective_end_hz = req.end_hz.min(0.45 * f64::from(capture_rate_hz));
+    let effective_duration_s = safety.effective_duration_s;
+    if effective_duration_s < req.duration_s {
+        warnings.push(format!(
+            "D11 THERMAL DWELL CAP: clamped Pass 1 duration_s from {:.1}s to {:.1}s (active tweeter present).",
+            req.duration_s, effective_duration_s
+        ));
+    }
     let sweep_cfg = SweepConfig {
         sample_rate_hz: capture_rate_hz,
         start_hz: effective_start_hz,
         end_hz: effective_end_hz,
-        duration_s: req.duration_s,
+        duration_s: effective_duration_s,
         level_dbfs: req.level_dbfs,
     };
     let meas_side = req.excitation_channel.unwrap_or(req.side);
@@ -428,16 +458,13 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
         recording_sha256: Option<String>,
     }
     let mut xo_detail_rec = XoDetailCaptureRecord::default();
-    let is_tw_clamped = is_request_tweeter_clamped(req, &project, state.as_ref());
-    let eff_detail_dur = if is_tw_clamped && req.xo_detail_duration_s > MAX_TWEETER_DETAIL_DURATION_S {
+    let eff_detail_dur = safety.effective_xo_detail_duration_s;
+    if req.xo_detail_sweep && eff_detail_dur < req.xo_detail_duration_s {
         warnings.push(format!(
-            "D11 THERMAL DWELL CAP: clamped tweeter-only xo_detail_duration_s from {:.1}s to {:.1}s.",
-            req.xo_detail_duration_s, MAX_TWEETER_DETAIL_DURATION_S
+            "D11 THERMAL DWELL CAP: clamped Pass 2 xo_detail_duration_s from {:.1}s to {:.1}s (active tweeter present).",
+            req.xo_detail_duration_s, eff_detail_dur
         ));
-        MAX_TWEETER_DETAIL_DURATION_S
-    } else {
-        req.xo_detail_duration_s
-    };
+    }
     let rep_sigma_db = project
         .measurement
         .repeatability
@@ -453,7 +480,7 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
             &req.active_ways,
             effective_start_hz,
             effective_end_hz,
-            req.duration_s,
+            effective_duration_s,
             eff_detail_dur,
         )
     {
@@ -774,6 +801,16 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
         commit,
         warnings,
     })
+}
+
+fn request_includes_tweeter(
+    req: &XoCaptureRequest,
+    project: &XoProject,
+    state: Option<&XoState>,
+) -> bool {
+    req.active_ways
+        .iter()
+        .any(|w| is_tweeter_way_in_state(project, state, w))
 }
 
 fn is_request_tweeter_clamped(
@@ -1135,6 +1172,9 @@ pub fn validate_capture_request_with_store(
     let mut effective_start_hz = req.start_hz;
     let mut tweeter_floor_required = false;
     let mut tweeter_floor_clamped = false;
+    let mut effective_duration_s = req.duration_s;
+    let mut effective_xo_detail_duration_s = req.xo_detail_duration_s;
+    let mut tweeter_duration_clamped = false;
     let mut safety_note = None;
 
     if !active_tweeters.is_empty() {
@@ -1167,6 +1207,24 @@ pub fn validate_capture_request_with_store(
                 }
             }
         }
+        // LIVE-1 / LIVE-6: cap both Pass 1 and Pass 2 duration whenever any active way is a tweeter.
+        if effective_duration_s > MAX_TWEETER_PASS_DURATION_S {
+            effective_duration_s = MAX_TWEETER_PASS_DURATION_S;
+            tweeter_duration_clamped = true;
+        }
+        if req.xo_detail_sweep && effective_xo_detail_duration_s > MAX_TWEETER_DETAIL_DURATION_S {
+            effective_xo_detail_duration_s = MAX_TWEETER_DETAIL_DURATION_S;
+            tweeter_duration_clamped = true;
+        }
+        if tweeter_duration_clamped {
+            let dwell_note = format!(
+                "D11 THERMAL DWELL CAP: active tweeter sweep duration capped at {MAX_TWEETER_PASS_DURATION_S:.1} s per pass."
+            );
+            safety_note = Some(match safety_note {
+                Some(existing) => format!("{existing} {dwell_note}"),
+                None => dwell_note,
+            });
+        }
     }
 
     if req.end_hz <= effective_start_hz {
@@ -1180,6 +1238,9 @@ pub fn validate_capture_request_with_store(
         tweeter_floor_required,
         effective_start_hz,
         tweeter_floor_clamped,
+        effective_duration_s,
+        effective_xo_detail_duration_s,
+        tweeter_duration_clamped,
         safety_note,
     })
 }

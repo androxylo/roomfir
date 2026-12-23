@@ -268,7 +268,7 @@ enum Commands {
         /// Sweep duration in seconds (default 3.5, shared with MCP capture_room).
         #[arg(long, default_value_t = DEFAULT_CAPTURE_DURATION_S)]
         duration: f64,
-        /// Headroom gain in dB <= 0.0 (default -3.0).
+        /// Headroom gain in dB in [-40.0, 0.0] (default -3.0).
         #[arg(long, allow_hyphen_values = true, default_value_t = DEFAULT_CAPTURE_PLAYBACK_GAIN_DB)]
         playback_gain_db: f64,
         /// Explicit safety confirmation required before seizing the DAC in WASAPI Exclusive mode.

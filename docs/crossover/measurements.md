@@ -79,10 +79,10 @@ roomfir xo capture --project my-2way --side left --state S0003 --kind null_rever
 | Setting | Default | Notes |
 |---|---|---|
 | Sweep range | 20 Hz - 20 kHz | `--start-hz`, `--end-hz`; tweeter-only sweeps are clamped to 800 Hz |
-| Broadband duration | 2.0 s | `--duration-s` (0.1-60 s) |
+| Broadband duration | 2.0 s | `--duration-s` (0.1-60 s; capped at 8 s per pass whenever a tweeter is active) |
 | Level | -12 dBFS | `--level-dbfs`; hard ceiling -6 dBFS, not overridable |
 | Playback gain | -3 dB | |
-| Two-pass crossover detail sweep | on | `--no-xo-detail` skips it; `--xo-detail-duration-s` default 4.0 s (0.2-60 s); tweeter-only detail passes are capped at 8 s to limit thermal dwell; combined passes may not exceed 60 s |
+| Two-pass crossover detail sweep | on | `--no-xo-detail` skips it; `--xo-detail-duration-s` default 4.0 s (0.2-60 s); capped at 8 s per pass whenever a tweeter is active to limit thermal dwell; combined passes may not exceed 60 s |
 | Acoustic timing reference | off | `--acoustic-timing-ref` plays a reference chirp from the opposite channel |
 
 The detail pass re-sweeps the crossover region for more SNR and is spliced into the broadband IR only when it agrees on 1/6-octave-smoothed, acoustically gated responses: it is rejected (and the clean broadband IR kept) if its median level offset exceeds `±0.5 dB` (or `±3σ` when project repeatability σ is known, capped at 1.0 dB), if its smoothed mismatch exceeds the gate, or if its SNR is more than 3 dB lower. In non-locked mode (`timing_basis: none`), Pass 2 blends magnitudes only while preserving Pass 1's continuous phase so independent DAC/mic clock drift produces zero phase step at the splice edges; in locked mode (`--acoustic-timing-ref`), full coherent complex blending is used. `capture.yaml` records `xo_detail_status` (`spliced`, `rejected: ...` or `failed: ...`), `xo_detail_median_offset_db`, `xo_detail_align_shift_samples` and the agreement figures.
@@ -99,7 +99,7 @@ A tweeter swept at low frequency can be destroyed. The rules are compile-time an
 - **Tweeter-only and networkless sweeps** (`driver_naked`, `naked_probe`, `driver_solo` of the tweeter way): the sweep starts at 800 Hz or above. A lower request is clamped, `capture.yaml` records `tweeter_floor_clamped`, and the response says so. A request whose end frequency is at or below 800 Hz is refused.
 - **Multi-way networked sweeps** (`summed`, `null_reverse`, ...) sweep the full range, but only if the tweeter's high-pass protection is verified from the state: at least 12 dB attenuation versus the passband at or below 400 Hz and at least 6 dB across 400-800 Hz. An empty, shorted or bypassed high-pass, or too gentle a filter, is refused with a `D11 SAFETY REFUSAL` message unless the requested start is 800 Hz or above.
 - Which way counts as the tweeter is decided conservatively: an explicit `role: tweeter`, a tweeter-like name, or a tweeter-like driver `fs` always wins; an ambiguous way in a multi-way speaker is treated as a tweeter. Mapping a tweeter driver into a way named `woofer` does not bypass the rule.
-- Level ceiling is -6 dBFS and the tweeter detail pass is capped at 8 s.
+- Level ceiling is -6 dBFS, and any capture with an active tweeter (tweeter-only, networkless, or multi-way) caps both Pass 1 (`--duration-s`) and Pass 2 (`--xo-detail-duration-s`) at 8 s to limit thermal dwell.
 - **Import:** bins below 800 Hz of tweeter-only measurements are marked `invalid_data` (never judged, never used by fits). A file whose sweep energy extends well below 800 Hz still imports, with a `data_quality` warning ("tweeter swept below the 800 Hz floor").
 - **Consequence:** the tweeter's `fs` (often 500-900 Hz) is mostly below the observed range, so the [impedance fit](simulation.md#impedance-estimation) leans on the datasheet prior and reports `fs: prior_dominated` when the data cannot move it.
 
