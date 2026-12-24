@@ -24,22 +24,18 @@ Measurement-driven **room-correction FIR filter generator** and **passive loudsp
 
 ## Quick start
 
-Install the latest release from crates.io (Rust 1.88+), no repository checkout needed:
+Needs Rust 1.88+ (on Windows, the MSVC build tools). No checkout required:
 
 ```bash
 cargo install roomfir --locked
-roomfir config-init --out roomfir.toml   # optional: editable config with all defaults
+roomfir config-init --out roomfir.toml                 # optional: editable config with all defaults
+roomfir inspect path/to/measurement.mdat               # what does the room look like?
+roomfir design path/to/measurement.mdat                # writes ./filters/ir_352800.f64.wav and ir_384000.f64.wav
+roomfir verify-acoustic --profile ./filters --simulate-seed --json   # hardware-free closed-loop check
+roomfir xo --help                                      # passive crossover suite
 ```
 
-Or build from a clone (the `audiophile-player-*` crates are fetched from crates.io). Details are in [Getting started](docs/getting-started.md).
-
-```bash
-cargo build --release
-cargo run --release -- inspect path/to/measurement.mdat          # what does the room look like?
-cargo run --release -- design path/to/measurement.mdat           # writes ./filters/ir_352800.f64.wav and ir_384000.f64.wav
-cargo run --release -- verify-acoustic --profile ./filters --simulate-seed --json   # hardware-free closed-loop check
-cargo run --release -- xo --help                                  # passive crossover suite
-```
+Building from a clone, live capture, the Audiophile Player hookup and AI-agent setup are covered in [Getting started](docs/getting-started.md) and the [MCP reference](docs/mcp-reference.md). Quick MCP registration: `claude mcp add roomfir -- roomfir mcp`.
 
 ## Documentation
 
@@ -56,6 +52,10 @@ Start at the [documentation index](docs/index.md). Highlights:
 
 A generated example report lives in [`samples/room_report/speakers_room_report.md`](samples/room_report/speakers_room_report.md).
 
+## License
+
+GPL-3.0-or-later (see [LICENSE](LICENSE)).
+
 ## Community and discussion
 
 Audiophile and DIY speaker threads covering **roomfir**, passive crossover design, and **[Audiophile Player](https://github.com/androxylo/audiophile_player)**:
@@ -63,7 +63,3 @@ Audiophile and DIY speaker threads covering **roomfir**, passive crossover desig
 - **DIYaudio (coaxial crossover build with `roomfir xo`):** [TB new line of coax drivers - `roomfir xo` build post](https://www.diyaudio.com/community/threads/tb-new-line-of-coax-drivers.324159/post-8441076)
 - **Super Best Audio Friends (SBAF):** [Opensource Audiophile Player](https://www.superbestaudiofriends.org/index.php?threads/opensource-audiophile-player.15837/)
 - **Head-Fi:** [Free Audiophile Player - Headless Windows WDM-KS Player, Pure f64 8fS, Up to 4M Taps, UPnP](https://www.head-fi.org/threads/free-audiophile-player-%E2%80%94-headless-windows-wdm-ks-player-pure-f64-8fs-up-to-4m-taps-upnp.982084/)
-
-## License
-
-GPL-3.0-or-later (see [LICENSE](LICENSE)).

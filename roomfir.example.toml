@@ -1,6 +1,7 @@
 # roomfir example configuration (conservative adaptive defaults + UMIK-1 calibration)
 
 [calibration]
+# The sample files below are not shipped in the crate: replace the paths with your own mic calibration files.
 # 0-degree (direct on-axis) and 90-degree (vertical listening-position) mic calibration files.
 # Relative paths are resolved against this config file's directory.
 direct_path = "samples/calibration/umik1/7211809.txt"

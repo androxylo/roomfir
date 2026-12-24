@@ -31,5 +31,5 @@ roomfir has two halves that share one binary, one config format and one MCP serv
 ## Conventions
 
 - Commands are shown as `roomfir <command>`; from a source checkout use `cargo run --release -- <command>`.
-- Crossover shell examples use PowerShell paths because the projects repo defaults to Windows.
+- Crossover shell examples use PowerShell paths because the projects repo defaults to Windows. On other platforms there is no default projects root: pass `--xo-root <path>` (or `roomfir mcp --xo-root <path>`) or set `ROOMFIR_XO_ROOT`.
 - "State" means an immutable crossover circuit snapshot (`S0001`), "measurement" means `M0001`, "problem" means `P001`, "FIR" means `F0001`.

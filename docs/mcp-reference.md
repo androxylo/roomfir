@@ -4,20 +4,44 @@
 
 ## Setup
 
-Build the release binary (`cargo build --release`) or download a Windows x64 archive from [GitHub Releases](https://github.com/androxylo/roomfir/releases), then add it to your MCP client configuration:
+Install the binary with `cargo install roomfir --locked` (or download a Windows x64 archive from [GitHub Releases](https://github.com/androxylo/roomfir/releases)), then register it with your MCP client.
+
+Claude Code:
+
+```sh
+claude mcp add roomfir -- roomfir mcp
+```
+
+Claude Desktop, Cursor and other clients using `mcpServers`:
 
 ```json
 {
   "mcpServers": {
     "roomfir": {
-      "command": "/path/to/roomfir/target/release/roomfir",
+      "command": "roomfir",
       "args": ["mcp", "--xo-root", "/path/to/xo-projects"]
     }
   }
 }
 ```
 
-`--xo-root` is optional; it sets the default crossover projects repo so tool calls can use bare project names. Resolution order and the Windows-only default are in the [user guide](crossover/user-guide.md#how-roomfir-finds-the-projects-repo). For the MCP surface, the order is: tool argument `xo_root`, server `--xo-root`, `ROOMFIR_XO_ROOT`, `[xo] projects_root` in `./roomfir.toml`, then the Windows default.
+VS Code (`.vscode/mcp.json`; note the `servers` key and `"type"`):
+
+```json
+{
+  "servers": {
+    "roomfir": {
+      "type": "stdio",
+      "command": "roomfir",
+      "args": ["mcp", "--xo-root", "/path/to/xo-projects"]
+    }
+  }
+}
+```
+
+From a source build, use `target/release/roomfir` as the command instead of `roomfir`.
+
+`--xo-root` is optional (drop it from the examples above if you do not use crossover tools); it sets the default crossover projects repo so tool calls can use bare project names. Resolution order and the Windows-only default are in the [user guide](crossover/user-guide.md#how-roomfir-finds-the-projects-repo). For the MCP surface, the order is: tool argument `xo_root`, server `--xo-root`, `ROOMFIR_XO_ROOT`, `[xo] projects_root` in `./roomfir.toml`, then the Windows default.
 
 Supported JSON-RPC methods: `initialize`, `ping`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`, `resources/list`, `resources/read`. Any other method returns error `-32601`. Start a session by reading the `agent_guide` tool or the `roomfir://guide/agent-playbook` resource.
 
