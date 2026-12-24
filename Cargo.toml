@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.88"
 authors = ["androxylo"]
@@ -27,7 +27,7 @@ audiophile-player-dsp = "0.5.0"
 audiophile-player-output-win = "0.5.0"
 audiophile-player-capture = "0.5.0"
 audiophile-player-verify = "0.5.0"
-roomfir-core = { version = "0.3.1", path = "crates/roomfir-core" }
+roomfir-core = { version = "0.3.2", path = "crates/roomfir-core" }
 realfft = "3.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

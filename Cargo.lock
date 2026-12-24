@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "roomfir"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "clap",
  "roomfir-core",
@@ -336,7 +336,7 @@ dependencies = [
 
 [[package]]
 name = "roomfir-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "audiophile-player-capture",
  "audiophile-player-core",
