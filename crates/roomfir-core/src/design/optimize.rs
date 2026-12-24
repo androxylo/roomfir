@@ -793,8 +793,8 @@ fn update_correction_curve_from_residual(
             * smooth_err[i].clamp(-opt_cfg.max_residual_trim_db, opt_cfg.max_residual_trim_db)
             * null_factor;
 
-        // OPT4 / FIR-5: Smoothly respect C4 null guard, C3 raised-cosine LF floor ramp,
-        // and live H2/H3 excursion guard (< 80 Hz above -20 dBc = 10%).
+        // OPT4 / FIR-5 / FIR-8: Smoothly respect C4 null guard, C3 raised-cosine LF floor ramp,
+        // and live H2/H3 excursion guard (< 80 Hz above -30 dBc ≈ 3.2%, FIR-8).
         let high_lf_distortion = f < 80.0
             && live_distortion.is_some_and(|d| {
                 if d.freqs_hz.is_empty() {
@@ -803,7 +803,7 @@ fn update_correction_curve_from_residual(
                 let idx = d.freqs_hz.partition_point(|&df| df < f).min(d.freqs_hz.len() - 1);
                 let h2 = d.harmonic_dbc(2, idx).unwrap_or(-120.0);
                 let h3 = d.harmonic_dbc(3, idx).unwrap_or(-120.0);
-                h2 > -20.0 || h3 > -20.0
+                h2 > -30.0 || h3 > -30.0
             });
         if step > 0.0 {
             let lf_factor = if f <= lf_rolloff_hz {

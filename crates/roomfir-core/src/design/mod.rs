@@ -7,6 +7,7 @@
 //! `ap-dsp` `G_c` / `L1` verification.
 
 pub mod align;
+pub mod distortion_budget;
 pub mod kirkeby;
 pub mod modal;
 pub mod null_guard;
@@ -16,7 +17,9 @@ pub mod synthesize;
 use crate::TARGET_RATES_HZ;
 use crate::analysis::decay::{DecayAnalysis, DecayConfig, analyze_decay};
 use crate::analysis::fdw::compute_fdw_spectrum;
-use crate::analysis::harmonics::{HarmonicAnalysis, HarmonicConfig, analyze_harmonics};
+use crate::analysis::harmonics::{
+    HarmonicAnalysis, HarmonicConfig, analyze_harmonics, merge_worst_seat,
+};
 use crate::analysis::modes::{
     DEFAULT_MODAL_FMAX_HZ, ModalPrediction, match_nearest_mode, predict_modes,
 };
@@ -41,6 +44,10 @@ use crate::analysis::spatial::{SpatialAverage, spatial_power_average, spatial_po
 use crate::analysis::{ArrivalInfo, LogFreqGrid, find_direct_arrival, interp_log_freq};
 use crate::config::{RoomfirConfig, TargetAnchorMode};
 use crate::design::align::{LrAlignment, compute_lr_alignment};
+use crate::design::distortion_budget::{
+    WorstSeatDistortion, apply_distortion_boost_cap, apply_excursion_boost_cap,
+    worst_seat_distortion,
+};
 use crate::design::kirkeby::{
     CorrectionCurve, KirkebyConfig, apply_subsonic_hpf_4th_order,
     design_kirkeby_magnitude_with_modal, soft_min_nonneg,
@@ -89,6 +96,12 @@ pub struct ChannelAnalysis {
     pub envelope_mag_db: Vec<f64>,
     pub decay: Option<DecayAnalysis>,
     pub harmonics: Option<HarmonicAnalysis>,
+    /// Worst-seat, optionally level-scaled per-order harmonic distortion curves (`FIR-8`).
+    pub distortion: Option<WorstSeatDistortion>,
+    /// Number of bins whose boost cap was reduced by `> 0.05 dB` due to `B_dist(f)` (`FIR-8`).
+    pub distortion_capped_bins: usize,
+    /// Number of bins whose boost cap was reduced by `> 0.05 dB` due to `B_exc(f)` (`FIR-8`).
+    pub excursion_capped_bins: usize,
     pub phase: Option<PhaseAnalysis>,
     pub etc: Option<EtcAnalysis>,
     pub bass: BassAnalysis,
@@ -244,6 +257,26 @@ pub fn inspect_measurement_set(
     // first-null dips ("fix deep SBIR cancellations by moving the speaker, not by boosting").
     left.sbir_guarded_bins = apply_sbir_boost_cap(&grid.freqs_hz, &left, &mut left_target);
     right.sbir_guarded_bins = apply_sbir_boost_cap(&grid.freqs_hz, &right, &mut right_target);
+
+    // FIR-8: level-aware worst-seat distortion boost budget `B_dist(f)` and LF excursion proxy `B_exc(f)`.
+    if cfg.design.distortion_boost_budget {
+        let dl = left
+            .distortion
+            .as_ref()
+            .map_or(0, |w| apply_distortion_boost_cap(&grid.freqs_hz, w, &mut left_target));
+        let dr = right
+            .distortion
+            .as_ref()
+            .map_or(0, |w| apply_distortion_boost_cap(&grid.freqs_hz, w, &mut right_target));
+        left.distortion_capped_bins = dl;
+        right.distortion_capped_bins = dr;
+        if cfg.target.respect_lf_rolloff {
+            left.excursion_capped_bins =
+                apply_excursion_boost_cap(&grid.freqs_hz, &mut left_target, cfg.target.port_tuning_hz);
+            right.excursion_capped_bins =
+                apply_excursion_boost_cap(&grid.freqs_hz, &mut right_target, cfg.target.port_tuning_hz);
+        }
+    }
 
     // DS1 + AN6: In PreferCuts mode, shift ONLY the in-band target curves down by the actual peak
     // above common_midband_ref_db (works for both parametric bass shelves AND custom house curves),
@@ -507,13 +540,13 @@ fn analyze_channel(
     let mut primary_phase = None;
     let mut primary_etc = None;
     let mut primary_egd = None;
-    let mut primary_distortion = None;
+    let mut dists = Vec::new();
     let measurement_metas: Vec<MeasurementMeta> = active_measurements.iter().map(|m| m.meta()).collect();
     let positions_m: Vec<Option<[f64; 3]>> = active_measurements.iter().map(|m| m.position_m).collect();
 
     for m in &active_measurements {
-        if primary_distortion.is_none() && m.distortion.is_some() {
-            primary_distortion = m.distortion.as_ref();
+        if let Some(d) = m.distortion.as_ref() {
+            dists.push(d);
         }
         if let Some(ir) = m.ir.as_deref() {
             let sr = m.sample_rate_hz.ok_or_else(|| {
@@ -639,9 +672,13 @@ fn analyze_channel(
             (Vec::new(), Vec::new(), Vec::new())
         };
 
-    let harmonics = primary_distortion
-        .map(|d| analyze_harmonics(d, grid, &HarmonicConfig::default()))
-        .transpose()?;
+    let harm_cfg = HarmonicConfig::default();
+    let mut per_seat_harm = Vec::with_capacity(dists.len());
+    for d in &dists {
+        per_seat_harm.push(analyze_harmonics(d, grid, &harm_cfg)?);
+    }
+    let harmonics = merge_worst_seat(&per_seat_harm);
+    let distortion = worst_seat_distortion(&dists, grid, &harm_cfg, cfg.design.listening_level_db_spl)?;
     let null_guard = build_null_guard(
         &grid.freqs_hz,
         &spatial.power_avg_db,
@@ -664,6 +701,9 @@ fn analyze_channel(
         envelope_mag_db,
         decay: primary_decay,
         harmonics,
+        distortion,
+        distortion_capped_bins: 0,
+        excursion_capped_bins: 0,
         phase: primary_phase,
         etc: primary_etc,
         bass,

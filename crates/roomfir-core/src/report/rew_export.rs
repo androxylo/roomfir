@@ -619,6 +619,51 @@ pub fn render_report_markdown(
     }
     let _ = writeln!(s);
 
+    if let Some(ref hr) = m.criteria.headroom {
+        let _ = writeln!(s, "## Headroom & Distortion Budget (FIR-8)");
+        let _ = writeln!(s, "| Metric | Value |");
+        let _ = writeln!(s, "|---|---|");
+        let _ = writeln!(
+            s,
+            "| Dynamic-range cost `max(G_c, 0)` (L / R / realized) | {:.2} dB / {:.2} dB / {:.2} dB |",
+            hr.left_cost_db, hr.right_cost_db, hr.realized_cost_db
+        );
+        let lvl = hr
+            .listening_level_db_spl
+            .map_or_else(|| "sweep level".to_string(), |v| format!("{v:.1} dB SPL"));
+        let ref_l = hr
+            .left_sweep_ref_spl_db
+            .map_or_else(|| "n/a".to_string(), |v| format!("{v:.1} dB SPL"));
+        let ref_r = hr
+            .right_sweep_ref_spl_db
+            .map_or_else(|| "n/a".to_string(), |v| format!("{v:.1} dB SPL"));
+        let _ = writeln!(
+            s,
+            "| Listening level / sweep ref (L / R) / scaling | {} / {} / {} / {} |",
+            sanitize_markdown_inline(&lvl),
+            sanitize_markdown_inline(&ref_l),
+            sanitize_markdown_inline(&ref_r),
+            if hr.level_scaling_applied { "on" } else { "off" }
+        );
+        let margin = hr
+            .worst_predicted_margin_db
+            .map_or_else(|| "n/a".to_string(), |v| format!("{v:+.1} dB"));
+        let _ = writeln!(
+            s,
+            "| Distortion seats (L / R) / capped bins / excursion bins | {} / {} / {} / {} |",
+            hr.distortion_seats_left,
+            hr.distortion_seats_right,
+            hr.distortion_capped_bins,
+            hr.excursion_capped_bins
+        );
+        let _ = writeln!(
+            s,
+            "| Worst predicted `Hn_dBc' - L_n` margin | {} |",
+            sanitize_markdown_inline(&margin)
+        );
+        let _ = writeln!(s);
+    }
+
     let _ = writeln!(s, "## Channel Diagnostics");
     for (side, ch) in [("Left", &m.left), ("Right", &m.right)] {
         let _ = writeln!(

@@ -313,6 +313,13 @@ impl RoomfirConfig {
                 self.design.modal_max_q
             ));
         }
+        if let Some(level) = self.design.listening_level_db_spl
+            && (!level.is_finite() || !(50.0..=120.0).contains(&level))
+        {
+            return Err(format!(
+                "design.listening_level_db_spl must be in [50, 120], got {level}"
+            ));
+        }
         if !self.design.spatial_null_spread_db.is_finite()
             || !(0.5..=30.0).contains(&self.design.spatial_null_spread_db)
         {
@@ -616,6 +623,13 @@ pub struct FilterDesignConfig {
     pub modal_max_cut_db: f64,
     /// Maximum estimated modal `Q` factor for Q-matched pole-cancelling notches (default `40.0`).
     pub modal_max_q: f64,
+    /// Intended playback listening level in dB SPL (`None` = use sweep level as measured).
+    /// When set and calibrated sweep SPL is available, harmonic dBc curves scale as `Hn ∝ L^n`,
+    /// i.e. `+(n - 1)` dB per dB of level difference (`FIR-8`).
+    pub listening_level_db_spl: Option<f64>,
+    /// Enable the FIR-8 distortion boost budget `B_dist(f)` and LF excursion proxy `B_exc(f)`
+    /// (default `true`).
+    pub distortion_boost_budget: bool,
 }
 
 impl Default for FilterDesignConfig {
@@ -640,6 +654,8 @@ impl Default for FilterDesignConfig {
             modal_t60_target_s: 0.35,
             modal_max_cut_db: 18.0,
             modal_max_q: 40.0,
+            listening_level_db_spl: None,
+            distortion_boost_budget: true,
         }
     }
 }

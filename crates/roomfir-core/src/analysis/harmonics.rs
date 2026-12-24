@@ -264,6 +264,155 @@ fn extract_harmonic_peaks(
     merged
 }
 
+/// Sentinel value (dBc) marking missing, sub-noise, ultrasonic, or out-of-range harmonic bins.
+pub const HARMONIC_SENTINEL_DBC: f64 = -120.0;
+
+/// Compute per-order harmonic distortion curves in dBc interpolated onto `grid` using the same
+/// noise-floor SNR and ultrasonic gating as [`analyze_harmonics`].
+///
+/// Returns one vector per slot of `dist.harmonics_spl_db` (index `0` = H2, `1` = H3, ...).
+/// Untrusted bins or frequencies outside `[dist.freqs_hz[0], dist.freqs_hz[last]]` receive
+/// [`HARMONIC_SENTINEL_DBC`] so no distortion is fabricated via extrapolation.
+pub fn per_order_dbc_on_grid(
+    dist: &HarmonicDistortion,
+    grid: &LogFreqGrid,
+    cfg: &HarmonicConfig,
+) -> Result<Vec<Vec<f64>>, String> {
+    if dist.freqs_hz.len() < 2 {
+        return Err("harmonic analysis requires at least 2 frequency bins".to_string());
+    }
+    let m = dist.freqs_hz.len();
+    let f_min = dist.freqs_hz[0];
+    let f_max = dist.freqs_hz[m - 1];
+    let mut trusted_src = vec![false; m];
+    for i in 0..m {
+        let fund = *dist.fundamental_spl_db.get(i).unwrap_or(&f64::NAN);
+        let Some(&nf) = dist.noise_floor_spl_db.get(i) else {
+            continue;
+        };
+        if fund.is_finite() && nf.is_finite() {
+            trusted_src[i] = true;
+        }
+    }
+    let grid_trusted = interp_trusted_mask(&dist.freqs_hz, &trusted_src, &grid.freqs_hz);
+
+    let mut out = Vec::with_capacity(dist.harmonics_spl_db.len());
+    for (slot_idx, h_curve) in dist.harmonics_spl_db.iter().enumerate() {
+        let order = slot_idx + 2;
+        let mut raw_dbc = vec![HARMONIC_SENTINEL_DBC; m];
+        for i in 0..m {
+            if !trusted_src[i] {
+                continue;
+            }
+            let f_hz = dist.freqs_hz[i];
+            let fund = dist.fundamental_spl_db[i];
+            let Some(&h_spl) = h_curve.get(i) else {
+                continue;
+            };
+            if !h_spl.is_finite() || h_spl <= -200.0 {
+                continue;
+            }
+            if h_spl < dist.noise_floor_spl_db[i] + cfg.min_snr_above_noise_db {
+                continue;
+            }
+            if f_hz * (order as f64) > 20_500.0 {
+                continue;
+            }
+            raw_dbc[i] = h_spl - fund;
+        }
+        let mut on_grid = interp_harmonic_db_power(&dist.freqs_hz, &raw_dbc, &grid.freqs_hz);
+        for (i, v) in on_grid.iter_mut().enumerate() {
+            let f = grid.freqs_hz[i];
+            if !grid_trusted[i] || f < f_min || f > f_max {
+                *v = HARMONIC_SENTINEL_DBC;
+            }
+        }
+        out.push(on_grid);
+    }
+    Ok(out)
+}
+
+/// Estimate the calibrated sweep reference SPL (dB SPL) from the median fundamental level across
+/// `200..=2_000 Hz`. Returns `Some` only when the median lies in `[40, 130]` dB SPL, filtering
+/// out dBFS-referenced captures and uncalibrated measurements.
+pub fn sweep_reference_spl_db(dist: &HarmonicDistortion) -> Option<f64> {
+    let mut vals: Vec<f64> = dist
+        .freqs_hz
+        .iter()
+        .zip(dist.fundamental_spl_db.iter())
+        .filter_map(|(&f, &spl)| {
+            if (200.0..=2_000.0).contains(&f) && spl.is_finite() {
+                Some(spl)
+            } else {
+                None
+            }
+        })
+        .collect();
+    if vals.is_empty() {
+        return None;
+    }
+    vals.sort_by(f64::total_cmp);
+    let mid = vals.len() / 2;
+    let med = if vals.len() % 2 == 1 {
+        vals[mid]
+    } else {
+        0.5 * (vals[mid - 1] + vals[mid])
+    };
+    if (40.0..=130.0).contains(&med) {
+        Some(med)
+    } else {
+        None
+    }
+}
+
+/// Combine per-seat [`HarmonicAnalysis`] results by taking the element-wise worst seat (max)
+/// across all matching-grid entries and re-extracting harmonic peaks (`FIR-8`).
+pub fn merge_worst_seat(analyses: &[HarmonicAnalysis]) -> Option<HarmonicAnalysis> {
+    if analyses.is_empty() {
+        return None;
+    }
+    if analyses.len() == 1 {
+        return Some(analyses[0].clone());
+    }
+    let mut merged = analyses[0].clone();
+    let n = merged.freqs_hz.len();
+    let max_into = |dst: &mut [f64], src: &[f64]| {
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            if s.is_finite() && (!d.is_finite() || s > *d) {
+                *d = s;
+            }
+        }
+    };
+    for a in &analyses[1..] {
+        if a.freqs_hz.len() != n
+            || a.thd_dbc.len() != n
+            || a.h2_dbc.len() != n
+            || a.h3_dbc.len() != n
+            || a.weighted_dbc.len() != n
+            || a.local_excess_db.len() != n
+            || a.annoyance_score_01.len() != n
+        {
+            continue;
+        }
+        max_into(&mut merged.thd_dbc, &a.thd_dbc);
+        max_into(&mut merged.h2_dbc, &a.h2_dbc);
+        max_into(&mut merged.h3_dbc, &a.h3_dbc);
+        max_into(&mut merged.weighted_dbc, &a.weighted_dbc);
+        max_into(&mut merged.local_excess_db, &a.local_excess_db);
+        max_into(&mut merged.annoyance_score_01, &a.annoyance_score_01);
+    }
+    merged.peaks = extract_harmonic_peaks(
+        &merged.freqs_hz,
+        &merged.thd_dbc,
+        &merged.h2_dbc,
+        &merged.h3_dbc,
+        &merged.weighted_dbc,
+        &merged.local_excess_db,
+        &merged.annoyance_score_01,
+    );
+    Some(merged)
+}
+
 /// Interpolate harmonic dBc curves onto `target_freqs` in linear power domain so `-120 dB`
 /// sentinel bins map cleanly to `0.0` power instead of pulling adjacent valid bins down by
 /// artificial log-domain ramps.

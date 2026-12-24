@@ -773,6 +773,28 @@ pub fn format_design_human(out: &DesignOutput) -> String {
         out.peak_expansion.overall_worst_db,
         out.peak_expansion.rows.len()
     );
+    if let Some(ref hr) = out.manifest.criteria.headroom {
+        let margin_txt = hr
+            .worst_predicted_margin_db
+            .map_or_else(|| "n/a".to_string(), |m| format!("{m:+.1} dB"));
+        let lvl_txt = hr
+            .listening_level_db_spl
+            .map_or_else(|| "sweep".to_string(), |l| format!("{l:.1} dB SPL"));
+        let _ = writeln!(
+            s,
+            "  headroom cost max(G_c,0): L={:.2} dB, R={:.2} dB, realized={:.2} dB; distortion budget: {} capped bins (+{} excursion), seats {}/{}, worst predicted Hn margin {}; level scaling {} (listening {})",
+            hr.left_cost_db,
+            hr.right_cost_db,
+            hr.realized_cost_db,
+            hr.distortion_capped_bins,
+            hr.excursion_capped_bins,
+            hr.distortion_seats_left,
+            hr.distortion_seats_right,
+            margin_txt,
+            if hr.level_scaling_applied { "on" } else { "off" },
+            lvl_txt
+        );
+    }
     let _ = writeln!(s, "  criteria:");
     for c in &out.manifest.criteria.checks {
         let _ = writeln!(

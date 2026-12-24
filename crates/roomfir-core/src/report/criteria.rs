@@ -12,6 +12,7 @@ use crate::analysis::mag_to_db;
 use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::config::RoomfirConfig;
 use crate::design::align::DelaySource;
+use crate::design::distortion_budget::{distortion_order_limit_dbc, predicted_harmonic_dbc};
 use crate::design::kirkeby::{broadband_cut_offset_db, max_cut_envelope_db};
 use crate::design::synthesize::SynthesizedStereoFilter;
 use crate::design::{DesignResult, SeatIr};
@@ -72,6 +73,24 @@ pub struct PreRingingGateSummary {
     pub seats_evaluated: usize,
 }
 
+/// Dynamic-range headroom cost `max(G_c, 0)` and distortion budget summary (`FIR-8`, §8.6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeadroomReport {
+    pub left_cost_db: f64,
+    pub right_cost_db: f64,
+    pub realized_cost_db: f64,
+    pub listening_level_db_spl: Option<f64>,
+    pub left_sweep_ref_spl_db: Option<f64>,
+    pub right_sweep_ref_spl_db: Option<f64>,
+    pub level_scaling_applied: bool,
+    pub distortion_seats_left: usize,
+    pub distortion_seats_right: usize,
+    pub distortion_capped_bins: usize,
+    pub excursion_capped_bins: usize,
+    /// Worst predicted `Hn_dBc'(f) - L_n` across channels, bins, and valid orders (`None` if no data).
+    pub worst_predicted_margin_db: Option<f64>,
+}
+
 /// Complete C1–C7 evaluation report computed on BOTH realized 352.8 kHz & 384 kHz FIRs (RC2/RC5/RC6/RC13/RC14).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CriteriaReport {
@@ -90,6 +109,9 @@ pub struct CriteriaReport {
     /// Detailed per-1/3-octave pre-ringing gate summary over realized FIRs and `filter ⊗ seat IR` (`FIR-9`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub c5_prering_gate: Option<PreRingingGateSummary>,
+    /// Dynamic-range headroom cost `max(G_c, 0)` and distortion budget summary (`FIR-8`, §8.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headroom: Option<HeadroomReport>,
     pub c6_lr_max_diff_db: f64,
     /// Realized L/R peak arrival error in samples at 8fS relative to target folded delay (RC6).
     pub c6_delay_err_samples: f64,
@@ -716,6 +738,7 @@ pub fn evaluate_criteria(
     let all_passed = checks.iter().all(|c| c.passed);
 
     let boost_map = build_boost_map(f384)?;
+    let headroom = build_headroom_report(design, cfg, c3_realized_max_boost_db);
 
     Ok(CriteriaReport {
         c1_above_schroeder_max_err_db: c1_above,
@@ -728,6 +751,7 @@ pub fn evaluate_criteria(
         c4_null_worst_extra_cut_db: c4_null_extra_cut,
         c5_pre_ringing_db,
         c5_prering_gate: Some(c5_prering_gate),
+        headroom: Some(headroom),
         c6_lr_max_diff_db,
         c6_delay_err_samples,
         c6_delay_source,
@@ -739,6 +763,62 @@ pub fn evaluate_criteria(
         boost_map,
         acoustic_verification: None,
     })
+}
+
+fn build_headroom_report(
+    design: &DesignResult,
+    cfg: &RoomfirConfig,
+    c3_realized_max_boost_db: f64,
+) -> HeadroomReport {
+    let mut worst_margin: Option<f64> = None;
+    for (ch, corr) in [
+        (&design.inspection.left, &design.left_correction),
+        (&design.inspection.right, &design.right_correction),
+    ] {
+        let Some(ref w) = ch.distortion else {
+            continue;
+        };
+        let n = w.freqs_hz.len().min(corr.correction_db.len());
+        for (slot, curve) in w.orders_dbc.iter().enumerate() {
+            let order = slot + 2;
+            let limit = distortion_order_limit_dbc(order);
+            for (i, &dbc) in curve.iter().take(n).enumerate() {
+                if !dbc.is_finite() || dbc <= -119.5 {
+                    continue;
+                }
+                let g = corr.correction_db[i];
+                if !g.is_finite() {
+                    continue;
+                }
+                let margin = predicted_harmonic_dbc(dbc, order, g) - limit;
+                worst_margin = Some(match worst_margin {
+                    Some(prev) => prev.max(margin),
+                    None => margin,
+                });
+            }
+        }
+    }
+
+    let ld = design.inspection.left.distortion.as_ref();
+    let rd = design.inspection.right.distortion.as_ref();
+
+    HeadroomReport {
+        left_cost_db: design.left_correction.max_boost_db.max(0.0),
+        right_cost_db: design.right_correction.max_boost_db.max(0.0),
+        realized_cost_db: c3_realized_max_boost_db.max(0.0),
+        listening_level_db_spl: cfg.design.listening_level_db_spl,
+        left_sweep_ref_spl_db: ld.and_then(|w| w.sweep_ref_spl_db),
+        right_sweep_ref_spl_db: rd.and_then(|w| w.sweep_ref_spl_db),
+        level_scaling_applied: ld.is_some_and(|w| w.level_scaling_applied)
+            || rd.is_some_and(|w| w.level_scaling_applied),
+        distortion_seats_left: ld.map_or(0, |w| w.seats),
+        distortion_seats_right: rd.map_or(0, |w| w.seats),
+        distortion_capped_bins: design.inspection.left.distortion_capped_bins
+            + design.inspection.right.distortion_capped_bins,
+        excursion_capped_bins: design.inspection.left.excursion_capped_bins
+            + design.inspection.right.excursion_capped_bins,
+        worst_predicted_margin_db: worst_margin,
+    }
 }
 
 /// Backward-masking limit `M(|t|)` (dB) for pre-onset time `pre_time_ms >= 0.0` (`FIR-9`, §7.3):
