@@ -57,6 +57,15 @@ use crate::design::synthesize::{
 use crate::io::{Channel, Measurement, MeasurementMeta, MeasurementSet};
 use crate::target::{AdaptiveTarget, apply_asymmetric_sub100_targets, build_adaptive_target};
 
+/// Compact time-domain seat impulse response retained on [`ChannelAnalysis`] for full-window
+/// `filter ⊗ measured IR` pre-ringing verification across all seats (`FIR-9`).
+#[derive(Debug, Clone)]
+pub struct SeatIr {
+    pub label: String,
+    pub ir: Vec<f64>,
+    pub peak_index: usize,
+}
+
 /// Complete acoustic analysis snapshot for one channel (Left or Right).
 #[derive(Debug, Clone)]
 pub struct ChannelAnalysis {
@@ -67,6 +76,8 @@ pub struct ChannelAnalysis {
     pub primary_arrival: Option<ArrivalInfo>,
     /// Unsmoothed per-position magnitude curves (dB) for non-tautological C1/C2 evaluation (RC2/RC5).
     pub per_position_raw_db: Vec<Vec<f64>>,
+    /// Compact time-domain per-position impulse responses for full-window C5 pre-ringing checks (`FIR-9`).
+    pub per_position_irs: Vec<SeatIr>,
     /// Distinct mic angles (degrees) present in the input set for evidence-step tracking (AN3/RC17).
     pub mic_angles_deg: Vec<i32>,
     /// Serializable metadata (including 3D coordinates when supplied) of all input measurements.
@@ -490,6 +501,7 @@ fn analyze_channel(
 
     let mut pos_raw_curves: Vec<Vec<f64>> = Vec::with_capacity(active_measurements.len());
     let mut pos_smooth6_curves: Vec<Vec<f64>> = Vec::with_capacity(active_measurements.len());
+    let mut pos_irs: Vec<SeatIr> = Vec::with_capacity(active_measurements.len());
     let mut primary_arrival = None;
     let mut primary_decay = None;
     let mut primary_phase = None;
@@ -518,6 +530,16 @@ fn analyze_channel(
                 channel_ir_sr = Some(sr);
             }
             let arr = find_direct_arrival(ir, m.ir_peak_index)?;
+            let fs = f64::from(sr);
+            let pre_keep = (0.5 * fs).round() as usize;
+            let post_keep = (0.25 * fs).round() as usize;
+            let start = arr.peak_index.saturating_sub(pre_keep);
+            let end = (arr.peak_index + post_keep).min(ir.len());
+            pos_irs.push(SeatIr {
+                label: m.label.clone(),
+                ir: ir[start..end].to_vec(),
+                peak_index: arr.peak_index - start,
+            });
             let fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, grid, &fdw_cfg)?;
             let sm6 = smooth_fractional_octave(&grid.freqs_hz, &fdw.mag_db, 1.0 / 6.0)?;
             pos_raw_curves.push(fdw.mag_db);
@@ -634,6 +656,7 @@ fn analyze_channel(
         primary_label: primary.label.clone(),
         primary_arrival,
         per_position_raw_db: pos_raw_curves,
+        per_position_irs: pos_irs,
         mic_angles_deg,
         measurement_metas,
         spatial,

@@ -448,23 +448,30 @@ pub fn build_topology_phase_correction(
                 bulk_delay_s: bulk_delay_s * 0.45,
                 max_corr_hz,
             };
-            let hi_corr = build_crossover_phase_correction(phase, &hi_cfg)?;
+            let hi_corr = build_crossover_phase_correction_raw(phase, &hi_cfg)?;
 
             let mut lm_phase = phase.clone();
             lm_phase.excess_gd_ms = phase.low_mid_excess_gd_ms.clone();
             let lm_cfg = CrossoverPhaseConfig {
                 crossover_hz: *low_mid_crossover_hz,
-                window_oct: (window_oct * 0.65).clamp(1.0, 2.0),
-                strength: (strength * 0.70).clamp(0.0, 1.0),
+                window_oct: (window_oct * 0.85).clamp(1.5, 2.25),
+                strength: (strength * 0.75).clamp(0.0, 1.0),
                 bulk_delay_s: bulk_delay_s * 0.45,
                 max_corr_hz: (*mid_high_crossover_hz * 0.75).min(max_corr_hz),
             };
-            let lm_corr = build_crossover_phase_correction(&lm_phase, &lm_cfg)?;
-            Ok(hi_corr
+            let lm_corr = build_crossover_phase_correction_raw(&lm_phase, &lm_cfg)?;
+            let mut combined: Vec<f64> = hi_corr
                 .iter()
                 .zip(lm_corr.iter())
                 .map(|(&a, &b)| a + b)
-                .collect())
+                .collect();
+            align_dc_phase_to_pi(
+                &phase.freqs_hz,
+                &mut combined,
+                *low_mid_crossover_hz,
+                0.5 * lm_cfg.window_oct,
+            );
+            Ok(combined)
         }
         SpeakerTopology::TwoWay { crossover_hz, .. } => {
             let cfg = CrossoverPhaseConfig {
@@ -590,6 +597,20 @@ pub fn build_crossover_phase_correction(
     phase: &PhaseAnalysis,
     cfg: &CrossoverPhaseConfig,
 ) -> Result<Vec<f64>, String> {
+    let mut phase_corr_rad = build_crossover_phase_correction_raw(phase, cfg)?;
+    align_dc_phase_to_pi(
+        &phase.freqs_hz,
+        &mut phase_corr_rad,
+        cfg.crossover_hz,
+        0.5 * cfg.window_oct,
+    );
+    Ok(phase_corr_rad)
+}
+
+fn build_crossover_phase_correction_raw(
+    phase: &PhaseAnalysis,
+    cfg: &CrossoverPhaseConfig,
+) -> Result<Vec<f64>, String> {
     if !cfg.crossover_hz.is_finite() || cfg.crossover_hz <= 20.0 {
         return Err(format!("invalid crossover_hz={}", cfg.crossover_hz));
     }
@@ -652,20 +673,37 @@ pub fn build_crossover_phase_correction(
         phase_corr_rad[i] = phase_corr_rad[i + 1] + avg_gd_s * d_omega;
     }
 
-    // 4. Gently taper residual DC constant phase offset below the crossover window back to 0 rad
-    //    over a wide 1.5-octave sub-band only if needed? Wait: leaving the constant phase offset
-    //    below the crossover intact IS the exact inverse of an all-pass crossover (an LR2/LR4 all-pass
-    //    rotates phase by 180°/360° from DC to ∞, so its inverse MUST hold that constant phase offset
-    //    below the crossover and 0 rad above — zero group delay everywhere outside the crossover!).
-    //    Only wrap/anchor so DC phase doesn't exceed a clean constant!
-    //    Wait: check DC (k=0) real-signal constraint: at f=0, an FFT bin MUST be real (phase = 0 or pi).
-    //    So gently ramp any non-multiple-of-pi offset to the nearest multiple of `pi` below `f_xo / 4`
-    //    (takes < 0.2 ms group delay at 100 Hz, completely inaudible, keeps DC strictly real)!
+    Ok(phase_corr_rad)
+}
+
+fn align_dc_phase_to_pi(
+    freqs: &[f64],
+    phase_corr_rad: &mut [f64],
+    min_crossover_hz: f64,
+    half_window_oct: f64,
+) {
+    // Keep DC (k=0) strictly real (phase = integer multiple of pi). When low_phase is already
+    // within ±30% of a non-zero multiple of pi, gently scale the whole phase curve to hit it
+    // cleanly without introducing a localized LF cosine ramp (which would inject pre-ringing).
     let low_phase = phase_corr_rad[0];
     let nearest_pi = (low_phase / PI).round() * PI;
+    if low_phase.abs() > 1e-6 {
+        let candidates = [nearest_pi, (low_phase / PI).trunc() * PI];
+        for target_pi in candidates {
+            if target_pi.abs() >= PI - 1e-6 {
+                let scale = target_pi / low_phase;
+                if (0.60..=1.25).contains(&scale) {
+                    for p in phase_corr_rad.iter_mut() {
+                        *p *= scale;
+                    }
+                    return;
+                }
+            }
+        }
+    }
     let dc_residual = low_phase - nearest_pi;
     if dc_residual.abs() > 1e-6 {
-        let ramp_hi = (cfg.crossover_hz / 2.0_f64.powf(half_w)).max(120.0);
+        let ramp_hi = (min_crossover_hz / 2.0_f64.powf(half_window_oct)).max(120.0);
         let ramp_lo = (ramp_hi * 0.25).max(60.0);
         let log_span = (ramp_hi / ramp_lo).ln().max(1e-6);
         for (i, &f) in freqs.iter().enumerate() {
@@ -678,8 +716,6 @@ pub fn build_crossover_phase_correction(
             }
         }
     }
-
-    Ok(phase_corr_rad)
 }
 
 /// Unwrap a phase sequence in radians so consecutive jumps lie within `[-pi, +pi]`.
