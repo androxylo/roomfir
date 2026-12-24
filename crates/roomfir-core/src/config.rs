@@ -401,6 +401,23 @@ impl RoomfirConfig {
                 self.design.crossover_phase_bulk_delay_ms
             ));
         }
+        if !self.design.crossover_phase_min_coherence.is_finite()
+            || self.design.crossover_phase_min_coherence <= 0.0
+            || self.design.crossover_phase_min_coherence > 1.0
+        {
+            return Err(format!(
+                "design.crossover_phase_min_coherence must be in (0.0, 1.0], got {}",
+                self.design.crossover_phase_min_coherence
+            ));
+        }
+        if !self.design.crossover_phase_window_cycles.is_finite()
+            || !(2.0..=12.0).contains(&self.design.crossover_phase_window_cycles)
+        {
+            return Err(format!(
+                "design.crossover_phase_window_cycles must be in [2.0, 12.0], got {}",
+                self.design.crossover_phase_window_cycles
+            ));
+        }
         self.calibration.validate()?;
         self.verify.validate()?;
         if let Some(ref geom) = self.geometry {
@@ -655,6 +672,15 @@ pub struct FilterDesignConfig {
     /// Enable the FIR-8 distortion boost budget `B_dist(f)` and LF excursion proxy `B_exc(f)`
     /// (default `true`).
     pub distortion_boost_budget: bool,
+    /// Skip excess-phase correction where smoothed excess group delay is below Blauert–Laws /
+    /// Lipshitz audibility thresholds (`FIR-10`, §7.2; default `true`).
+    pub crossover_phase_audibility_gate: bool,
+    /// Minimum cross-seat circular phase coherence `rho(f)` required to apply excess-phase
+    /// correction (`FIR-10`, §7.2; default `0.8`).
+    pub crossover_phase_min_coherence: f64,
+    /// DRC-style frequency-dependent excess-phase pre-response window length `N` in cycles
+    /// (`4.0..=6.0` recommended, capped at `2 ms` above `2 kHz` and `5 ms` below `500 Hz`, `FIR-10`).
+    pub crossover_phase_window_cycles: f64,
 }
 
 impl Default for FilterDesignConfig {
@@ -681,6 +707,9 @@ impl Default for FilterDesignConfig {
             modal_max_q: 40.0,
             listening_level_db_spl: None,
             distortion_boost_budget: true,
+            crossover_phase_audibility_gate: true,
+            crossover_phase_min_coherence: 0.8,
+            crossover_phase_window_cycles: 5.0,
         }
     }
 }

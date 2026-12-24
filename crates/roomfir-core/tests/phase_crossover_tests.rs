@@ -78,6 +78,9 @@ fn detects_2500hz_lr4_crossover_and_linearizes_excess_group_delay_smoothly() {
         strength: 0.9,
         bulk_delay_s: 0.004,
         max_corr_hz: 18_000.0,
+        min_coherence: 0.8,
+        audibility_gate: false,
+        window_cycles: 5.0,
     };
     let pc = build_crossover_phase_correction(&phase, &xo_cfg).expect("phase corr");
     assert!(
@@ -119,6 +122,7 @@ fn detects_2500hz_lr4_crossover_and_linearizes_excess_group_delay_smoothly() {
     cfg.design.corr_min_hz = 40.0;
     cfg.design.crossover_phase_linearize = true;
     cfg.design.crossover_phase_strength = 0.9;
+    cfg.design.crossover_phase_audibility_gate = false;
     cfg.target.bass_bump_db = 0.0;
     cfg.target.respect_lf_rolloff = false;
     cfg.target.anchor_mode = TargetAnchorMode::Midband;
@@ -236,6 +240,7 @@ fn asymmetric_three_way_left_and_two_way_right_topology_detected_and_linearized(
     cfg.design.crossover_phase_linearize = true;
     cfg.design.crossover_phase_strength = 0.85;
     cfg.design.crossover_phase_bulk_delay_ms = 8.0;
+    cfg.design.crossover_phase_audibility_gate = false;
     cfg.target.bass_bump_db = 0.0;
     cfg.target.respect_lf_rolloff = false;
     cfg.target.anchor_mode = TargetAnchorMode::Midband;
@@ -394,6 +399,7 @@ fn recursive_self_improving_experiment_reduces_error_on_perturbed_room() {
     cfg.design.crossover_phase_linearize = true;
     cfg.design.crossover_phase_strength = 0.85;
     cfg.design.crossover_phase_bulk_delay_ms = 8.0;
+    cfg.design.crossover_phase_audibility_gate = false;
     cfg.target.bass_bump_db = 0.0;
     cfg.target.respect_lf_rolloff = false;
     cfg.target.anchor_mode = TargetAnchorMode::Midband;

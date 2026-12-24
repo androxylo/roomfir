@@ -9,7 +9,9 @@ use std::process::Command;
 fn main() {
     let git_dir = Path::new("../../.git");
     let head_path = git_dir.join("HEAD");
-    println!("cargo:rerun-if-changed={}", head_path.display());
+    if head_path.exists() {
+        println!("cargo:rerun-if-changed={}", head_path.display());
+    }
     println!("cargo:rerun-if-env-changed=ROOMFIR_GIT_SHA");
 
     // Track the concrete branch ref and packed-refs so ROOMFIR_GIT_SHA updates on every commit (B-11).

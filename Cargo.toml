@@ -17,14 +17,16 @@ rust-version = "1.88"
 authors = ["androxylo"]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/androxylo/roomfir"
+readme = "README.md"
+keywords = ["audio", "dsp", "fir", "room-correction", "loudspeaker"]
 
 [workspace.dependencies]
-ap-core = { path = "../audiophile_player/crates/ap-core" }
-ap-dsp = { path = "../audiophile_player/crates/ap-dsp" }
-ap-output-win = { path = "../audiophile_player/crates/ap-output-win" }
-ap-capture = { path = "../audiophile_player/crates/ap-capture" }
+ap-core = { version = "0.4.0", path = "../audiophile_player/crates/ap-core" }
+ap-dsp = { version = "0.4.0", path = "../audiophile_player/crates/ap-dsp" }
+ap-output-win = { version = "0.4.0", path = "../audiophile_player/crates/ap-output-win" }
+ap-capture = { version = "0.4.0", path = "../audiophile_player/crates/ap-capture" }
 ap-verify = { path = "../audiophile_player/crates/ap-verify" }
-roomfir-core = { path = "crates/roomfir-core" }
+roomfir-core = { version = "0.2.1", path = "crates/roomfir-core" }
 realfft = "3.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

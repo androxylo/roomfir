@@ -14,9 +14,159 @@ use std::f64::consts::PI;
 use ap_dsp::convolution::{StereoIrGainMetrics, measure_stereo_ir_gains};
 use ap_dsp::phase::{MAX_CEPSTRUM_K, min_phase_spectrum_from_mag};
 use realfft::RealFftPlanner;
+use realfft::num_complex::Complex;
 
+use crate::analysis::phase::{DEFAULT_EXCESS_PHASE_WINDOW_CYCLES, excess_phase_pre_window_s};
 use crate::analysis::{db_to_mag, mag_to_db};
 use crate::design::kirkeby::CorrectionCurve;
+
+const FDW_EP_FFT_LEN: usize = 16_384;
+const FDW_EP_BANK_WINDOWS: usize = 16;
+
+fn build_fdw_excess_phase_spectrum(
+    freqs_hz: &[f64],
+    phase_corr_rad: &[f64],
+    bulk_delay_s: f64,
+    meas_sample_rate_hz: u32,
+    corr_f_min: f64,
+    corr_f_max: f64,
+    window_cycles: f64,
+) -> Result<Option<(Vec<Complex<f64>>, f64)>, String> {
+    if phase_corr_rad.iter().all(|p| p.abs() < 1e-9) {
+        return Ok(None);
+    }
+    let fs_ep = f64::from(meas_sample_rate_hz.max(48_000));
+    let n_ep = FDW_EP_FFT_LEN;
+    let half_ep = n_ep / 2;
+    let bin_hz_ep = fs_ep / (n_ep as f64);
+    let src_last = freqs_hz.len() - 1;
+
+    // Construct unwindowed unit-magnitude excess-phase spectrum E_raw[0..=half_ep].
+    let mut e_raw_spec = vec![Complex::new(1.0_f64, 0.0_f64); half_ep + 1];
+    let mut p_idx = 0usize;
+    for (k, slot) in e_raw_spec.iter_mut().enumerate().take(half_ep + 1) {
+        let f = (k as f64) * bin_hz_ep;
+        if k == 0 {
+            let dc_ph = (phase_corr_rad[0] / PI).round() * PI;
+            *slot = Complex::new(dc_ph.cos(), 0.0);
+        } else if k == half_ep || f >= corr_f_max {
+            *slot = Complex::new(1.0, 0.0);
+        } else {
+            let ph = if f <= corr_f_min {
+                phase_corr_rad[0]
+            } else {
+                while p_idx + 1 < src_last && freqs_hz[p_idx + 1] < f {
+                    p_idx += 1;
+                }
+                let f0 = freqs_hz[p_idx];
+                let f1 = freqs_hz[p_idx + 1];
+                let denom = (f1 / f0).ln();
+                let t = if denom.abs() < 1e-12 {
+                    0.0
+                } else {
+                    ((f / f0).ln() / denom).clamp(0.0, 1.0)
+                };
+                phase_corr_rad[p_idx] + t * (phase_corr_rad[p_idx + 1] - phase_corr_rad[p_idx])
+            };
+            *slot = Complex::new(ph.cos(), ph.sin());
+        }
+    }
+
+    let mut planner = RealFftPlanner::<f64>::new();
+    let c2r = planner.plan_fft_inverse(n_ep);
+    let r2c = planner.plan_fft_forward(n_ep);
+    let mut inv_scratch = c2r.make_scratch_vec();
+    let mut fwd_scratch = r2c.make_scratch_vec();
+    let mut e_raw = vec![0.0_f64; n_ep];
+    c2r.process_with_scratch(&mut e_raw_spec, &mut e_raw, &mut inv_scratch)
+        .map_err(|e| format!("excess-phase window inverse FFT failed: {e}"))?;
+    let inv_n = 1.0 / (n_ep as f64);
+    for v in &mut e_raw {
+        *v *= inv_n;
+    }
+
+    let w_cap = (bulk_delay_s * 0.95).max(1.0 / fs_ep);
+    let w_lo = excess_phase_pre_window_s(corr_f_max, window_cycles).min(w_cap);
+    let w_hi = excess_phase_pre_window_s(corr_f_min, window_cycles)
+        .min(w_cap)
+        .max(w_lo);
+    let ln_w_lo = w_lo.ln();
+    let ln_span = (w_hi / w_lo).ln();
+
+    let mut bank_specs = Vec::with_capacity(FDW_EP_BANK_WINDOWS);
+    let mut e_b = vec![0.0_f64; n_ep];
+    for b in 0..FDW_EP_BANK_WINDOWS {
+        let frac = (b as f64) / ((FDW_EP_BANK_WINDOWS - 1) as f64);
+        let w_b = (ln_w_lo + frac * ln_span).exp();
+
+        e_b.fill(0.0);
+        e_b[0] = e_raw[0];
+        // Causal post-response: flat 0..40 ms, half-Hann taper 40..65 ms, zero beyond.
+        for n in 1..half_ep {
+            let t = (n as f64) / fs_ep;
+            let w = if t <= 0.040 {
+                1.0
+            } else if t < 0.065 {
+                0.5 * (1.0 + (PI * (t - 0.040) / 0.025).cos())
+            } else {
+                0.0
+            };
+            e_b[n] = e_raw[n] * w;
+        }
+        // Acausal pre-response: Tukey flat-top over [0, 0.65 * W_b], half-Hann taper to W_b,
+        // exact zero beyond W_b so valid inverse wavepackets sit unattenuated inside the flat top.
+        let flat_pre = 0.65 * w_b;
+        let taper_pre = (w_b - flat_pre).max(1.0 / fs_ep);
+        for m in 1..half_ep {
+            let dt = (m as f64) / fs_ep;
+            if dt <= flat_pre {
+                e_b[n_ep - m] = e_raw[n_ep - m];
+            } else if dt < w_b {
+                let w = 0.5 * (1.0 + (PI * (dt - flat_pre) / taper_pre).cos());
+                e_b[n_ep - m] = e_raw[n_ep - m] * w;
+            }
+        }
+        let mut spec_b = r2c.make_output_vec();
+        r2c.process_with_scratch(&mut e_b, &mut spec_b, &mut fwd_scratch)
+            .map_err(|e| format!("excess-phase window forward FFT failed: {e}"))?;
+        bank_specs.push(spec_b);
+    }
+
+    let mut e_win = vec![Complex::new(1.0_f64, 0.0_f64); half_ep + 1];
+    e_win[0] = Complex::new(
+        bank_specs[FDW_EP_BANK_WINDOWS - 1][0].re.clamp(-1.0, 1.0),
+        0.0,
+    );
+    e_win[half_ep] = Complex::new(1.0, 0.0);
+    for (k, slot) in e_win.iter_mut().enumerate().take(half_ep).skip(1) {
+        let f = (k as f64) * bin_hz_ep;
+        if f >= corr_f_max {
+            *slot = Complex::new(1.0, 0.0);
+            continue;
+        }
+        let w_target = excess_phase_pre_window_s(f, window_cycles)
+            .min(w_cap)
+            .clamp(w_lo, w_hi);
+        let pos = if ln_span.abs() < 1e-12 {
+            0.0
+        } else {
+            ((w_target.ln() - ln_w_lo) / ln_span * ((FDW_EP_BANK_WINDOWS - 1) as f64))
+                .clamp(0.0, (FDW_EP_BANK_WINDOWS - 1) as f64)
+        };
+        let b0 = pos.floor() as usize;
+        let b1 = (b0 + 1).min(FDW_EP_BANK_WINDOWS - 1);
+        let frac = pos - (b0 as f64);
+        let mut c = bank_specs[b0][k] * (1.0 - frac) + bank_specs[b1][k] * frac;
+        if f > corr_f_max * 0.90 {
+            let t = ((f - corr_f_max * 0.90) / (corr_f_max * 0.10)).clamp(0.0, 1.0);
+            let blend = 0.5 * (1.0 - (PI * t).cos());
+            c = c * (1.0 - blend) + Complex::new(blend, 0.0);
+        }
+        *slot = c;
+    }
+
+    Ok(Some((e_win, bin_hz_ep)))
+}
 
 /// Synthesized stereo FIR filter at one target `8fS` rate (`352,800` or `384,000` Hz).
 #[derive(Debug, Clone)]
@@ -74,6 +224,33 @@ pub fn synthesize_channel_with_phase(
     taps: usize,
     delay_s: f64,
     global_gain_db: f64,
+) -> Result<(Vec<f64>, f64, f64), String> {
+    synthesize_channel_with_phase_cycles(
+        corr,
+        phase_corr_rad,
+        bulk_delay_s,
+        meas_sample_rate_hz,
+        target_rate_hz,
+        taps,
+        delay_s,
+        global_gain_db,
+        DEFAULT_EXCESS_PHASE_WINDOW_CYCLES,
+    )
+}
+
+/// Synthesize one channel's FIR directly at `target_rate_hz` with DRC-style frequency-dependent
+/// excess-phase pre-response windowing (`phase_window_cycles`, `FIR-10`, §7.2).
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_channel_with_phase_cycles(
+    corr: &CorrectionCurve,
+    phase_corr_rad: Option<&[f64]>,
+    bulk_delay_s: f64,
+    meas_sample_rate_hz: u32,
+    target_rate_hz: u32,
+    taps: usize,
+    delay_s: f64,
+    global_gain_db: f64,
+    phase_window_cycles: f64,
 ) -> Result<(Vec<f64>, f64, f64), String> {
     if corr.freqs_hz.len() != corr.correction_db.len() || corr.freqs_hz.len() < 2 {
         return Err(format!(
@@ -161,46 +338,51 @@ pub fn synthesize_channel_with_phase(
     // 2. Causal minimum-phase spectrum via ap-dsp's audited cepstrum!
     let mut spec = min_phase_spectrum_from_mag(&mag)?;
 
-    // 2b. Optional smooth all-pass crossover phase linearization (exact unit magnitude!).
+    // 2b. Optional smooth all-pass crossover phase linearization with DRC-style frequency-dependent
+    //     pre-response windowing (exact 0.0000 dB ultrasonic unity C7).
     let bulk_int = if phase_corr_rad.is_some() {
         (bulk_delay_s * fs_out).round() as usize
     } else {
         0usize
     };
     if let Some(pc) = phase_corr_rad {
-        let mut p_idx = 0usize;
+        let fdw_ep = build_fdw_excess_phase_spectrum(
+            &corr.freqs_hz,
+            pc,
+            bulk_delay_s,
+            meas_sample_rate_hz,
+            corr_f_min,
+            corr_f_max,
+            phase_window_cycles,
+        )?;
         let bulk_s_exact = (bulk_int as f64) / fs_out;
         for (k, slot) in spec.iter_mut().enumerate().take(spec_len) {
             let f = (k as f64) * bin_hz;
-            let ph_corr = if k == 0 {
-                // DC bin must stay purely real (nearest multiple of pi).
-                (pc[0] / PI).round() * PI
-            } else if k == half_k || f >= corr_f_max {
-                0.0
-            } else if f <= corr_f_min {
-                pc[0]
+            if k == 0 {
+                let ep0 = fdw_ep
+                    .as_ref()
+                    .map(|(e, _)| e[0].re)
+                    .unwrap_or_else(|| ((pc[0] / PI).round() * PI).cos());
+                *slot *= Complex::new(ep0, 0.0);
+                slot.im = 0.0;
+            } else if k == half_k {
+                slot.im = 0.0;
             } else {
-                while p_idx + 1 < src_last && corr.freqs_hz[p_idx + 1] < f {
-                    p_idx += 1;
-                }
-                let f0 = corr.freqs_hz[p_idx];
-                let f1 = corr.freqs_hz[p_idx + 1];
-                let denom = (f1 / f0).ln();
-                let t = if denom.abs() < 1e-12 {
-                    0.0
-                } else {
-                    ((f / f0).ln() / denom).clamp(0.0, 1.0)
+                let ep = match fdw_ep.as_ref() {
+                    Some((e_win, bin_hz_ep)) if f < corr_f_max => {
+                        let max_idx = e_win.len() - 1;
+                        let bf = (f / *bin_hz_ep).clamp(0.0, max_idx as f64);
+                        let i0 = (bf.floor() as usize).min(max_idx);
+                        let i1 = (i0 + 1).min(max_idx);
+                        let frac = bf - (i0 as f64);
+                        e_win[i0] * (1.0 - frac) + e_win[i1] * frac
+                    }
+                    _ => Complex::new(1.0, 0.0),
                 };
-                pc[p_idx] + t * (pc[p_idx + 1] - pc[p_idx])
-            };
-            let total_angle = if k == 0 || k == half_k {
-                // Keep DC & Nyquist strictly real.
-                if k == 0 { ph_corr } else { 0.0 }
-            } else {
-                ph_corr - 2.0 * PI * f * bulk_s_exact
-            };
-            let rot = realfft::num_complex::Complex::new(total_angle.cos(), total_angle.sin());
-            *slot *= rot;
+                let delay_angle = -2.0 * PI * f * bulk_s_exact;
+                let rot = Complex::new(delay_angle.cos(), delay_angle.sin());
+                *slot *= ep * rot;
+            }
         }
         spec[0].im = 0.0;
         spec[half_k].im = 0.0;
@@ -326,6 +508,39 @@ pub fn synthesize_stereo_filter_with_phase(
     right_delay_s: f64,
     max_boost_cap_db: f64,
 ) -> Result<SynthesizedStereoFilter, String> {
+    synthesize_stereo_filter_with_phase_cycles(
+        left_corr,
+        right_corr,
+        left_phase_corr_rad,
+        right_phase_corr_rad,
+        bulk_delay_s,
+        meas_sample_rate_hz,
+        target_rate_hz,
+        taps,
+        left_delay_s,
+        right_delay_s,
+        max_boost_cap_db,
+        DEFAULT_EXCESS_PHASE_WINDOW_CYCLES,
+    )
+}
+
+/// Synthesize a paired stereo FIR at `target_rate_hz` with DRC-style frequency-dependent
+/// excess-phase pre-response windowing (`phase_window_cycles`, `FIR-10`, §7.2).
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_stereo_filter_with_phase_cycles(
+    left_corr: &CorrectionCurve,
+    right_corr: &CorrectionCurve,
+    left_phase_corr_rad: Option<&[f64]>,
+    right_phase_corr_rad: Option<&[f64]>,
+    bulk_delay_s: f64,
+    meas_sample_rate_hz: u32,
+    target_rate_hz: u32,
+    taps: usize,
+    left_delay_s: f64,
+    right_delay_s: f64,
+    max_boost_cap_db: f64,
+    phase_window_cycles: f64,
+) -> Result<SynthesizedStereoFilter, String> {
     let mut cur_l = left_corr.clone();
     let mut cur_r = right_corr.clone();
     let fs = f64::from(target_rate_hz);
@@ -337,7 +552,7 @@ pub fn synthesize_stereo_filter_with_phase(
 
     let mut last_result = None;
     for pass in 0..4 {
-        let (left, trunc_l, ultra_l) = synthesize_channel_with_phase(
+        let (left, trunc_l, ultra_l) = synthesize_channel_with_phase_cycles(
             &cur_l,
             left_phase_corr_rad,
             eff_bulk_s,
@@ -346,8 +561,9 @@ pub fn synthesize_stereo_filter_with_phase(
             taps,
             left_delay_s,
             0.0,
+            phase_window_cycles,
         )?;
-        let (right, trunc_r, ultra_r) = synthesize_channel_with_phase(
+        let (right, trunc_r, ultra_r) = synthesize_channel_with_phase_cycles(
             &cur_r,
             right_phase_corr_rad,
             eff_bulk_s,
@@ -356,6 +572,7 @@ pub fn synthesize_stereo_filter_with_phase(
             taps,
             right_delay_s,
             0.0,
+            phase_window_cycles,
         )?;
 
         let realized_gains = measure_stereo_ir_gains(&left, &right)?;

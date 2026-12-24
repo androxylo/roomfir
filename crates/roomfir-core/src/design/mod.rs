@@ -24,8 +24,9 @@ use crate::analysis::modes::{
     DEFAULT_MODAL_FMAX_HZ, ModalPrediction, match_nearest_mode, predict_modes,
 };
 use crate::analysis::phase::{
-    CrossoverPhaseConfig, PhaseAnalysis, analyze_direct_phase, build_crossover_phase_correction,
-    build_topology_phase_correction, detect_shared_crossover_hz,
+    CrossoverPhaseConfig, PhaseAnalysis, aggregate_seat_phase_analyses, analyze_direct_phase,
+    build_crossover_phase_correction, build_topology_phase_correction_with_options,
+    detect_shared_crossover_hz,
 };
 use crate::analysis::reflections::{
     EtcAnalysis, GeometryReflectionMatch, analyze_reflections, compare_etc_to_geometry,
@@ -60,8 +61,11 @@ use crate::design::modal::{
 use crate::design::null_guard::{
     NullGuardConfig, NullGuardMap, build_null_guard, compute_excess_group_delay_cycles,
 };
-use crate::design::synthesize::{SynthesizedStereoFilter, synthesize_stereo_filter_with_phase};
+use crate::design::synthesize::{
+    SynthesizedStereoFilter, synthesize_stereo_filter_with_phase_cycles,
+};
 use crate::io::{Channel, Measurement, MeasurementMeta, MeasurementSet};
+use crate::report::criteria::realized_response_db_on_grid;
 use crate::target::{AdaptiveTarget, apply_asymmetric_sub100_targets, build_adaptive_target};
 
 /// Compact time-domain seat impulse response retained on [`ChannelAnalysis`] for full-window
@@ -447,16 +451,22 @@ pub fn design_stereo_filters(
                     strength: cfg.design.crossover_phase_strength,
                     bulk_delay_s: bulk_s,
                     max_corr_hz,
+                    min_coherence: cfg.design.crossover_phase_min_coherence,
+                    audibility_gate: cfg.design.crossover_phase_audibility_gate,
+                    window_cycles: cfg.design.crossover_phase_window_cycles,
                 };
                 build_crossover_phase_correction(phase, &xo_cfg)
             } else {
-                build_topology_phase_correction(
+                build_topology_phase_correction_with_options(
                     phase,
                     fallback_xo,
                     cfg.design.crossover_phase_window_oct,
                     cfg.design.crossover_phase_strength,
                     bulk_s,
                     max_corr_hz,
+                    cfg.design.crossover_phase_min_coherence,
+                    cfg.design.crossover_phase_audibility_gate,
+                    cfg.design.crossover_phase_window_cycles,
                 )
             }
         };
@@ -467,7 +477,7 @@ pub fn design_stereo_filters(
         (None, None, 0.0)
     };
 
-    let filter_352800 = synthesize_stereo_filter_with_phase(
+    let filter_352800 = synthesize_stereo_filter_with_phase_cycles(
         &left_correction,
         &right_correction,
         left_phase_corr.as_deref(),
@@ -479,8 +489,9 @@ pub fn design_stereo_filters(
         inspection.alignment.left_delay_s,
         inspection.alignment.right_delay_s,
         cfg.design.max_boost_db,
+        cfg.design.crossover_phase_window_cycles,
     )?;
-    let filter_384000 = synthesize_stereo_filter_with_phase(
+    let filter_384000 = synthesize_stereo_filter_with_phase_cycles(
         &left_correction,
         &right_correction,
         left_phase_corr.as_deref(),
@@ -492,7 +503,25 @@ pub fn design_stereo_filters(
         inspection.alignment.left_delay_s,
         inspection.alignment.right_delay_s,
         cfg.design.max_boost_db,
+        cfg.design.crossover_phase_window_cycles,
     )?;
+
+    // FIR-10 (§7.2(4)): feed realized post-window/post-taper/post-truncation magnitude back
+    // into predicted_db so predictions track the synthesized filter accurately.
+    let real_l_db = realized_response_db_on_grid(
+        &filter_384000.left,
+        filter_384000.sample_rate_hz,
+        &inspection.grid.freqs_hz,
+    )?;
+    let real_r_db = realized_response_db_on_grid(
+        &filter_384000.right,
+        filter_384000.sample_rate_hz,
+        &inspection.grid.freqs_hz,
+    )?;
+    for i in 0..inspection.grid.freqs_hz.len() {
+        left_correction.predicted_db[i] = inspection.left.envelope_mag_db[i] + real_l_db[i];
+        right_correction.predicted_db[i] = inspection.right.envelope_mag_db[i] + real_r_db[i];
+    }
 
     Ok(DesignResult {
         inspection,
@@ -540,9 +569,9 @@ fn analyze_channel(
     let mut pos_raw_curves: Vec<Vec<f64>> = Vec::with_capacity(active_measurements.len());
     let mut pos_smooth6_curves: Vec<Vec<f64>> = Vec::with_capacity(active_measurements.len());
     let mut pos_irs: Vec<SeatIr> = Vec::with_capacity(active_measurements.len());
+    let mut per_seat_phases: Vec<PhaseAnalysis> = Vec::with_capacity(active_measurements.len());
     let mut primary_arrival = None;
     let mut primary_decay = None;
-    let mut primary_phase = None;
     let mut primary_etc = None;
     let mut primary_egd = None;
     let mut dists = Vec::new();
@@ -585,12 +614,15 @@ fn analyze_channel(
             pos_raw_curves.push(fdw.mag_db);
             pos_smooth6_curves.push(sm6);
 
-            // DS4: take arrival, decay, phase, ETC, and EGD from the first measurement that carries an IR.
+            if let Ok(seat_phase) = analyze_direct_phase(ir, sr, arr, grid) {
+                per_seat_phases.push(seat_phase);
+            }
+
+            // DS4: take arrival, decay, ETC, and EGD from the first measurement that carries an IR.
             if primary_arrival.is_none() {
                 primary_arrival = Some(arr);
                 primary_decay =
                     analyze_decay(ir, sr, arr.peak_index, grid, &DecayConfig::default()).ok();
-                primary_phase = analyze_direct_phase(ir, sr, arr, grid).ok();
                 primary_etc = analyze_reflections(ir, sr).ok();
                 primary_egd = Some(compute_excess_group_delay_cycles(
                     ir,
@@ -698,6 +730,7 @@ fn analyze_channel(
     let harmonics = merge_worst_seat(&per_seat_harm);
     let distortion =
         worst_seat_distortion(&dists, grid, &harm_cfg, cfg.design.listening_level_db_spl)?;
+    let aggregated_phase = aggregate_seat_phase_analyses(&per_seat_phases).ok();
     let null_guard = build_null_guard(
         &grid.freqs_hz,
         &spatial.power_avg_db,
@@ -723,7 +756,7 @@ fn analyze_channel(
         distortion,
         distortion_capped_bins: 0,
         excursion_capped_bins: 0,
-        phase: primary_phase,
+        phase: aggregated_phase,
         etc: primary_etc,
         bass,
         modal_candidates,

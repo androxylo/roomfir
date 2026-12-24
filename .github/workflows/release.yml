@@ -18,6 +18,11 @@ on:
         required: false
         type: boolean
         default: false
+      publish_crates:
+        description: 'Publish roomfir-core and roomfir-cli to crates.io (requires CARGO_REGISTRY_TOKEN secret)'
+        required: false
+        type: boolean
+        default: false
 
 # Least-privilege split: read-only build/test job with persist-credentials: false separated from
 # the privileged publish-release job; all tag/ref inputs passed via env: (zero interpolation).
@@ -68,6 +73,13 @@ jobs:
           $toml = Get-Content -LiteralPath Cargo.toml -Raw
           if ($toml -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw "Missing version in Cargo.toml" }
           $ver = $Matches[1]
+          if ($toml -notmatch '(?m)^roomfir-core\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"') {
+            throw "Missing roomfir-core version in [workspace.dependencies] in Cargo.toml"
+          }
+          $coreDepVer = $Matches[1]
+          if ($coreDepVer -ne $ver) {
+            throw "roomfir-core dependency version '$coreDepVer' does not match [workspace.package] version '$ver'"
+          }
           $tag = if ($env:REF_TYPE -eq "tag") { $env:REF_NAME }
                  elseif ($env:INPUT_TAG) { $env:INPUT_TAG.Trim() }
                  else { "v$ver" }
@@ -248,4 +260,80 @@ jobs:
           } else {
             gh release create $tag --repo $repo --target $env:GITHUB_SHA @assets --title "RoomFIR $tag" --notes-file $notesFile @prereleaseArgs
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed with $LASTEXITCODE" }
+          }
+
+  publish-crates:
+    needs: [build-and-test, publish-release]
+    if: ${{ needs.build-and-test.outputs.prerelease != 'true' && (github.event_name == 'push' || inputs.publish_crates) }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout roomfir
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: roomfir
+          persist-credentials: false
+
+      - name: Checkout sibling audiophile_player
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: androxylo/audiophile_player
+          ref: 1f8ef90f16159a80e57d1c7f165c273d6f201240
+          path: audiophile_player
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Publish roomfir-core and roomfir-cli to crates.io
+        working-directory: roomfir
+        shell: pwsh
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          REL_VER: ${{ needs.build-and-test.outputs.version }}
+        run: |
+          if (-not $env:CARGO_REGISTRY_TOKEN) {
+            throw "Missing CARGO_REGISTRY_TOKEN secret required to publish crates to crates.io"
+          }
+          $ver = $env:REL_VER
+          $headers = @{ 'User-Agent' = 'roomfir-release-ci (https://github.com/androxylo/roomfir)' }
+
+          function Test-CrateVersionPublished([string]$name, [string]$version) {
+            try {
+              $resp = Invoke-RestMethod -Uri "https://crates.io/api/v1/crates/$name/$version" -Headers $headers -ErrorAction Stop
+              return ($null -ne $resp.version)
+            } catch {
+              if ($_.Exception.Response -and $_.Exception.Response.StatusCode.value__ -eq 404) {
+                return $false
+              }
+              throw
+            }
+          }
+
+          if (-not (Test-CrateVersionPublished -name 'roomfir-core' -version $ver)) {
+            cargo publish -p roomfir-core --locked
+            if ($LASTEXITCODE -ne 0) { throw "cargo publish -p roomfir-core failed with $LASTEXITCODE" }
+          } else {
+            Write-Host "roomfir-core $ver is already published on crates.io; skipping."
+          }
+
+          $coreReady = $false
+          for ($attempt = 0; $attempt -lt 12; $attempt++) {
+            if (Test-CrateVersionPublished -name 'roomfir-core' -version $ver) {
+              $coreReady = $true
+              break
+            }
+            Start-Sleep -Seconds 10
+          }
+          if (-not $coreReady) {
+            throw "Timed out waiting for roomfir-core $ver to appear on crates.io"
+          }
+
+          if (-not (Test-CrateVersionPublished -name 'roomfir-cli' -version $ver)) {
+            cargo publish -p roomfir-cli --locked
+            if ($LASTEXITCODE -ne 0) { throw "cargo publish -p roomfir-cli failed with $LASTEXITCODE" }
+          } else {
+            Write-Host "roomfir-cli $ver is already published on crates.io; skipping."
           }

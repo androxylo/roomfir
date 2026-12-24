@@ -179,3 +179,68 @@ fn review_ply3_ci_uses_locked_and_tests_all_consumed_ap_crates() {
         );
     }
 }
+
+#[test]
+fn crates_io_publishing_config_is_consistent_and_guarded() {
+    let root = repo_root();
+    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let ws_ver = cargo_toml
+        .lines()
+        .find_map(|l| {
+            let t = l.trim();
+            t.strip_prefix("version = \"")
+                .and_then(|s| s.strip_suffix('"'))
+        })
+        .expect("[workspace.package] version missing in Cargo.toml");
+
+    for dep in [
+        "roomfir-core",
+        "ap-core",
+        "ap-dsp",
+        "ap-output-win",
+        "ap-capture",
+    ] {
+        let line = cargo_toml
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("{dep} = {{")))
+            .unwrap_or_else(|| panic!("missing workspace dependency '{dep}' in Cargo.toml"));
+        assert!(
+            line.contains("version = \""),
+            "workspace dependency '{dep}' must specify version alongside path: {line}"
+        );
+        assert!(
+            line.contains("path = \""),
+            "workspace dependency '{dep}' must keep local path: {line}"
+        );
+        if dep == "roomfir-core" {
+            assert!(
+                line.contains(&format!("version = \"{ws_ver}\"")),
+                "roomfir-core dependency version must match workspace version '{ws_ver}': {line}"
+            );
+        }
+    }
+
+    let rel = release_yml();
+    assert!(
+        rel.contains("publish-crates:"),
+        "release.yml must define publish-crates job"
+    );
+    assert!(
+        rel.contains("prerelease != 'true'"),
+        "release.yml publish-crates must skip prereleases"
+    );
+    assert!(
+        rel.contains("secrets.CARGO_REGISTRY_TOKEN"),
+        "release.yml publish-crates must read secrets.CARGO_REGISTRY_TOKEN"
+    );
+    let idx_core = rel
+        .find("cargo publish -p roomfir-core --locked")
+        .expect("missing cargo publish -p roomfir-core --locked");
+    let idx_cli = rel
+        .find("cargo publish -p roomfir-cli --locked")
+        .expect("missing cargo publish -p roomfir-cli --locked");
+    assert!(
+        idx_core < idx_cli,
+        "roomfir-core must be published before roomfir-cli"
+    );
+}

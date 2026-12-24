@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::TARGET_RATES_HZ;
 use crate::analysis::phase::{
     CrossoverPhaseConfig, PhaseAnalysis, SpeakerTopology, analyze_direct_phase,
-    build_crossover_phase_correction, build_topology_phase_correction,
+    build_crossover_phase_correction, build_topology_phase_correction_with_options,
 };
 use crate::analysis::resonance::{BassResonance, Sub100ResonancePair};
 use crate::analysis::smoothing::smooth_fractional_octave;
@@ -34,7 +34,7 @@ use crate::design::kirkeby::{
     max_boost_envelope_db, max_cut_envelope_db, slope_limit_db_per_oct, soft_limit,
     soft_limit_with_broadband_cut,
 };
-use crate::design::synthesize::synthesize_stereo_filter_with_phase;
+use crate::design::synthesize::synthesize_stereo_filter_with_phase_cycles;
 use crate::design::{DesignResult, design_stereo_filters};
 use crate::io::MeasurementSet;
 use crate::io::cal::DualMicCalibration;
@@ -44,6 +44,7 @@ use crate::measure::session::{
 use crate::report::acoustic_verify::{
     AcousticReference, AcousticVerificationReport, evaluate_acoustic_verification,
 };
+use crate::report::criteria::realized_response_db_on_grid;
 use crate::report::rew_export::stereo_ir_fingerprint;
 
 /// Hyperparameters for the recursive self-improving closed-loop optimizer.
@@ -261,16 +262,22 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
                         strength: cfg.design.crossover_phase_strength,
                         bulk_delay_s,
                         max_corr_hz: max_phase_hz,
+                        min_coherence: cfg.design.crossover_phase_min_coherence,
+                        audibility_gate: cfg.design.crossover_phase_audibility_gate,
+                        window_cycles: cfg.design.crossover_phase_window_cycles,
                     },
                 )
             } else {
-                build_topology_phase_correction(
+                build_topology_phase_correction_with_options(
                     phase,
                     fallback_xo,
                     cfg.design.crossover_phase_window_oct,
                     cfg.design.crossover_phase_strength,
                     bulk_delay_s,
                     max_phase_hz,
+                    cfg.design.crossover_phase_min_coherence,
+                    cfg.design.crossover_phase_audibility_gate,
+                    cfg.design.crossover_phase_window_cycles,
                 )
             }
         };
@@ -462,7 +469,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
         }
 
         // Compute damped, C3/C4/C7-safe & distortion-guarded residual magnitude updates for L & R.
-        let next_left_corr = update_correction_curve_from_residual(
+        let mut next_left_corr = update_correction_curve_from_residual(
             &current_design.left_correction,
             &inspection.left.envelope_mag_db,
             &inspection.left_target.target_db,
@@ -474,7 +481,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             cfg,
             opt_cfg,
         )?;
-        let next_right_corr = update_correction_curve_from_residual(
+        let mut next_right_corr = update_correction_curve_from_residual(
             &current_design.right_correction,
             &inspection.right.envelope_mag_db,
             &inspection.right_target.target_db,
@@ -503,6 +510,9 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
                     res_strength,
                     bulk_delay_s * 0.5,
                     max_phase_hz,
+                    cfg.design.crossover_phase_min_coherence,
+                    cfg.design.crossover_phase_audibility_gate,
+                    cfg.design.crossover_phase_window_cycles,
                 )?;
                 for (b, d) in base_l.iter_mut().zip(delta_l.iter()) {
                     *b += *d;
@@ -520,6 +530,9 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
                     res_strength,
                     bulk_delay_s * 0.5,
                     max_phase_hz,
+                    cfg.design.crossover_phase_min_coherence,
+                    cfg.design.crossover_phase_audibility_gate,
+                    cfg.design.crossover_phase_window_cycles,
                 )?;
                 for (b, d) in base_r.iter_mut().zip(delta_r.iter()) {
                     *b += *d;
@@ -528,7 +541,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
         }
 
         // Re-synthesize both 352.8 kHz and 384 kHz stereo FIRs cleanly.
-        let filter_352800 = synthesize_stereo_filter_with_phase(
+        let filter_352800 = synthesize_stereo_filter_with_phase_cycles(
             &next_left_corr,
             &next_right_corr,
             left_phase_corr.as_deref(),
@@ -540,8 +553,9 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             inspection.alignment.left_delay_s,
             inspection.alignment.right_delay_s,
             cfg.design.max_boost_db,
+            cfg.design.crossover_phase_window_cycles,
         )?;
-        let filter_384000 = synthesize_stereo_filter_with_phase(
+        let filter_384000 = synthesize_stereo_filter_with_phase_cycles(
             &next_left_corr,
             &next_right_corr,
             left_phase_corr.as_deref(),
@@ -553,7 +567,23 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             inspection.alignment.left_delay_s,
             inspection.alignment.right_delay_s,
             cfg.design.max_boost_db,
+            cfg.design.crossover_phase_window_cycles,
         )?;
+
+        let real_l_db = realized_response_db_on_grid(
+            &filter_384000.left,
+            filter_384000.sample_rate_hz,
+            &grid.freqs_hz,
+        )?;
+        let real_r_db = realized_response_db_on_grid(
+            &filter_384000.right,
+            filter_384000.sample_rate_hz,
+            &grid.freqs_hz,
+        )?;
+        for i in 0..grid.freqs_hz.len() {
+            next_left_corr.predicted_db[i] = inspection.left.envelope_mag_db[i] + real_l_db[i];
+            next_right_corr.predicted_db[i] = inspection.right.envelope_mag_db[i] + real_r_db[i];
+        }
 
         current_design = DesignResult {
             inspection: inspection.clone(),
@@ -623,6 +653,7 @@ fn measure_topology_xo_gd_ms(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_residual_phase_delta(
     active_phase: &PhaseAnalysis,
     seed_topo: Option<&SpeakerTopology>,
@@ -632,6 +663,9 @@ fn build_residual_phase_delta(
     strength: f64,
     bulk_delay_s: f64,
     max_corr_hz: f64,
+    min_coherence: f64,
+    audibility_gate: bool,
+    window_cycles: f64,
 ) -> Result<Vec<f64>, String> {
     if let Some(f_xo) = xo_override {
         return build_crossover_phase_correction(
@@ -642,6 +676,9 @@ fn build_residual_phase_delta(
                 strength,
                 bulk_delay_s,
                 max_corr_hz,
+                min_coherence,
+                audibility_gate,
+                window_cycles,
             },
         );
     }
@@ -651,13 +688,16 @@ fn build_residual_phase_delta(
     if let Some(topo) = seed_topo {
         anchored.topology = topo.clone();
     }
-    build_topology_phase_correction(
+    build_topology_phase_correction_with_options(
         &anchored,
         fallback_xo_hz,
         window_oct,
         strength,
         bulk_delay_s,
         max_corr_hz,
+        min_coherence,
+        audibility_gate,
+        window_cycles,
     )
 }
 
