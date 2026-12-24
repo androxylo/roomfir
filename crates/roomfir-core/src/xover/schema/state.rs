@@ -34,17 +34,12 @@ impl Side {
 }
 
 /// Driver terminal polarity relative to network output (§4.6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Polarity {
+    #[default]
     Normal,
     Inverted,
-}
-
-impl Default for Polarity {
-    fn default() -> Self {
-        Self::Normal
-    }
 }
 
 impl Polarity {
@@ -64,17 +59,12 @@ impl Polarity {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StateKind {
+    #[default]
     Passive,
     Active,
-}
-
-impl Default for StateKind {
-    fn default() -> Self {
-        Self::Passive
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -85,17 +75,12 @@ pub enum AuthorKind {
     Human,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StateStatus {
+    #[default]
     Active,
     Abandoned,
-}
-
-impl Default for StateStatus {
-    fn default() -> Self {
-        Self::Active
-    }
 }
 
 /// Top-level `states/Sxxxx.yaml` snapshot (`roomfir.xo_state/1`).
@@ -413,6 +398,7 @@ impl<'de> serde::Deserialize<'de> for NetlistPart {
 }
 
 /// Composite two-terminal impedance expression (§4.2).
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ImpedanceExpr {

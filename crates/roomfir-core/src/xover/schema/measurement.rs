@@ -46,32 +46,22 @@ impl MeasurementKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InactiveHandling {
+    #[default]
     Disconnected,
     Shorted,
 }
 
-impl Default for InactiveHandling {
-    fn default() -> Self {
-        Self::Disconnected
-    }
-}
-
 /// Physical mounting context for `driver_naked` / `naked_probe` measurements (§6.7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DriverMounting {
+    #[default]
     InCabinet,
     Baffle,
     Bench,
-}
-
-impl Default for DriverMounting {
-    fn default() -> Self {
-        Self::InCabinet
-    }
 }
 
 /// Series resistor specification for `naked_probe` (§6.7).

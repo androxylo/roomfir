@@ -371,9 +371,8 @@ pub(crate) fn parse_numeric_columns(
             .any(|p| p.ends_with(',') || p.starts_with(','))
         {
             csv_comma_votes += 1;
-        } else if ws_parts.len() >= 2 && ws_parts.iter().any(|p| looks_like_decimal_comma(p)) {
-            decimal_comma_votes += 1;
-        } else if line.contains(';') && line.split(';').any(|p| looks_like_decimal_comma(p.trim()))
+        } else if (ws_parts.len() >= 2 && ws_parts.iter().any(|p| looks_like_decimal_comma(p)))
+            || (line.contains(';') && line.split(';').any(|p| looks_like_decimal_comma(p.trim())))
         {
             decimal_comma_votes += 1;
         } else if ws_parts.len() == 1 && line.contains(',') {

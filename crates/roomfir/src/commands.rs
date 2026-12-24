@@ -1453,27 +1453,24 @@ fn write_mono_f32_wav(path: &Path, sample_rate_hz: u32, samples: &[f64]) -> Resu
     let riff_size = 4 + 24 + 8 + data_bytes;
     let mut f = fs::File::create(path)
         .map_err(|e| format!("failed to create '{}': {e}", path.display()))?;
-    let mut write_err = |e: std::io::Error| format!("failed writing '{}': {e}", path.display());
-    f.write_all(b"RIFF").map_err(&mut write_err)?;
-    f.write_all(&riff_size.to_le_bytes())
-        .map_err(&mut write_err)?;
-    f.write_all(b"WAVE").map_err(&mut write_err)?;
-    f.write_all(b"fmt ").map_err(&mut write_err)?;
-    f.write_all(&16u32.to_le_bytes()).map_err(&mut write_err)?;
-    f.write_all(&3u16.to_le_bytes()).map_err(&mut write_err)?; // IEEE float
-    f.write_all(&1u16.to_le_bytes()).map_err(&mut write_err)?; // mono
+    let write_err = |e: std::io::Error| format!("failed writing '{}': {e}", path.display());
+    f.write_all(b"RIFF").map_err(write_err)?;
+    f.write_all(&riff_size.to_le_bytes()).map_err(write_err)?;
+    f.write_all(b"WAVE").map_err(write_err)?;
+    f.write_all(b"fmt ").map_err(write_err)?;
+    f.write_all(&16u32.to_le_bytes()).map_err(write_err)?;
+    f.write_all(&3u16.to_le_bytes()).map_err(write_err)?; // IEEE float
+    f.write_all(&1u16.to_le_bytes()).map_err(write_err)?; // mono
     f.write_all(&sample_rate_hz.to_le_bytes())
-        .map_err(&mut write_err)?;
+        .map_err(write_err)?;
     f.write_all(&(sample_rate_hz * 4).to_le_bytes())
-        .map_err(&mut write_err)?;
-    f.write_all(&4u16.to_le_bytes()).map_err(&mut write_err)?;
-    f.write_all(&32u16.to_le_bytes()).map_err(&mut write_err)?;
-    f.write_all(b"data").map_err(&mut write_err)?;
-    f.write_all(&data_bytes.to_le_bytes())
-        .map_err(&mut write_err)?;
+        .map_err(write_err)?;
+    f.write_all(&4u16.to_le_bytes()).map_err(write_err)?;
+    f.write_all(&32u16.to_le_bytes()).map_err(write_err)?;
+    f.write_all(b"data").map_err(write_err)?;
+    f.write_all(&data_bytes.to_le_bytes()).map_err(write_err)?;
     for &s in samples {
-        f.write_all(&(s as f32).to_le_bytes())
-            .map_err(&mut write_err)?;
+        f.write_all(&(s as f32).to_le_bytes()).map_err(write_err)?;
     }
     f.sync_all().map_err(write_err)?;
     Ok(())

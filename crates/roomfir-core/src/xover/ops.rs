@@ -301,16 +301,14 @@ fn diff_way_network(
             Some(id) => child_id_set.iter().any(|cid| cid == id),
             None => false,
         };
-        if !keep {
-            if let Some(id) = pid {
-                ops.push(ChangeOp::RemoveBlock {
-                    way: way_id.to_string(),
-                    block_id: id.clone(),
-                });
-                summary.push(format!("removed {way_id}.{id}"));
-                sim_net.remove(i);
-                continue;
-            }
+        if !keep && let Some(id) = pid {
+            ops.push(ChangeOp::RemoveBlock {
+                way: way_id.to_string(),
+                block_id: id.clone(),
+            });
+            summary.push(format!("removed {way_id}.{id}"));
+            sim_net.remove(i);
+            continue;
         }
         i += 1;
     }

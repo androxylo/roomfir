@@ -1122,10 +1122,10 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
         }
         Commands::ConfigInit { out, force } => {
             let text = run_config_init(out.as_deref(), force)?;
-            if out.is_none() {
-                print!("{text}");
+            if let Some(path) = out {
+                println!("wrote default config to {}", path.display());
             } else {
-                println!("wrote default config to {}", out.unwrap().display());
+                print!("{text}");
             }
             Ok(ExitCode::SUCCESS)
         }

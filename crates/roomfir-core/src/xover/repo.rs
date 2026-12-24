@@ -32,18 +32,13 @@ pub const GIT_TIMEOUT_SECS: u64 = 30;
 pub const GIT_NETWORK_TIMEOUT_SECS: u64 = 300;
 
 /// Git LFS enforcement policy for a projects repo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LfsPolicy {
+    #[default]
     Required,
     Preferred,
     Off,
-}
-
-impl Default for LfsPolicy {
-    fn default() -> Self {
-        Self::Required
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

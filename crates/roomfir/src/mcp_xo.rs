@@ -462,11 +462,13 @@ fn call_xo_repo_init(args: &Value) -> Result<Value, String> {
         }
     };
     let auto_commit = opt_bool(args, "auto_commit")?.unwrap_or(true);
-    let mut cfg = XoRepoConfig::default();
-    cfg.git = RepoGitConfig {
-        auto_commit,
-        auto_push: false,
-        lfs,
+    let cfg = XoRepoConfig {
+        git: RepoGitConfig {
+            auto_commit,
+            auto_push: false,
+            lfs,
+        },
+        ..XoRepoConfig::default()
     };
     let res = init_projects_repo(&path, Some(cfg))?;
     let summary = format!(
@@ -2105,10 +2107,12 @@ fn call_xo_pair_fir(args: &Value, default_xo_root: Option<&Path>) -> Result<Valu
         }));
     }
 
-    let mut req = PairFirRequest::default();
-    req.left_state = opt_str(args, "left_state")?.map(str::to_string);
-    req.right_state = opt_str(args, "right_state")?.map(str::to_string);
-    req.position = opt_str(args, "position")?.map(str::to_string);
+    let mut req = PairFirRequest {
+        left_state: opt_str(args, "left_state")?.map(str::to_string),
+        right_state: opt_str(args, "right_state")?.map(str::to_string),
+        position: opt_str(args, "position")?.map(str::to_string),
+        ..PairFirRequest::default()
+    };
     if let Some(v) = args.get("band_hz")
         && !v.is_null()
     {

@@ -90,6 +90,7 @@ pub struct XoCliArgs {
     pub command: XoCommands,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum XoCommands {
     /// Initialize (or adopt) a dedicated crossover projects git repository (§3.1–3.2).
@@ -732,11 +733,13 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             no_auto_commit,
             json,
         } => {
-            let mut cfg = XoRepoConfig::default();
-            cfg.git = RepoGitConfig {
-                auto_commit: !no_auto_commit,
-                auto_push: false,
-                lfs: lfs.into(),
+            let cfg = XoRepoConfig {
+                git: RepoGitConfig {
+                    auto_commit: !no_auto_commit,
+                    auto_push: false,
+                    lfs: lfs.into(),
+                },
+                ..XoRepoConfig::default()
             };
             let res = init_projects_repo(&path, Some(cfg))?;
             if json {
@@ -1800,23 +1803,25 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            let mut req = PairFirRequest::default();
-            req.left_state = left_state;
-            req.right_state = right_state;
-            req.position = position;
-            req.max_correction_db = max_correction_db;
-            req.target_mode = match target_mode.as_str() {
-                "average" => PairFirTargetMode::Average,
-                "left" => PairFirTargetMode::Left,
-                "right" => PairFirTargetMode::Right,
-                other => {
-                    return Err(format!(
-                        "invalid --target-mode '{other}' (expected average|left|right)"
-                    ));
-                }
+            let req = PairFirRequest {
+                left_state,
+                right_state,
+                position,
+                max_correction_db,
+                target_mode: match target_mode.as_str() {
+                    "average" => PairFirTargetMode::Average,
+                    "left" => PairFirTargetMode::Left,
+                    "right" => PairFirTargetMode::Right,
+                    other => {
+                        return Err(format!(
+                            "invalid --target-mode '{other}' (expected average|left|right)"
+                        ));
+                    }
+                },
+                linear_phase,
+                force_ignore_network_fault,
+                ..PairFirRequest::default()
             };
-            req.linear_phase = linear_phase;
-            req.force_ignore_network_fault = force_ignore_network_fault;
             let res = design_pair_matching_fir(&store, &req, AuthorKind::Cli)?;
             if json {
                 println!(

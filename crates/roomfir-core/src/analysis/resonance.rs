@@ -139,13 +139,12 @@ pub fn analyze_bass(
         );
     }
     // Guard mismatched decay grid instead of silently mispairing bins (D8).
-    if let Some(d) = decay {
-        if d.freqs_hz.len() != freqs_hz.len()
+    if let Some(d) = decay
+        && (d.freqs_hz.len() != freqs_hz.len()
             || (d.freqs_hz[0] - freqs_hz[0]).abs() > 1e-3
-            || (d.freqs_hz[d.freqs_hz.len() - 1] - freqs_hz[freqs_hz.len() - 1]).abs() > 1e-1
-        {
-            return Err("bass analysis decay grid does not match freqs_hz".to_string());
-        }
+            || (d.freqs_hz[d.freqs_hz.len() - 1] - freqs_hz[freqs_hz.len() - 1]).abs() > 1e-1)
+    {
+        return Err("bass analysis decay grid does not match freqs_hz".to_string());
     }
 
     // 1. Midband reference SPL (median over [200, 1000] Hz).
@@ -669,7 +668,7 @@ fn estimate_lf_rolloff_hz(
             let recovers_below = (0..i).any(|j| broad_smooth_db[j] >= threshold + 1.5);
             if !recovers_below {
                 // Interpolate crossing between i and i+1 if possible.
-                if i + 1 <= start_idx && broad_smooth_db[i + 1] >= threshold {
+                if i < start_idx && broad_smooth_db[i + 1] >= threshold {
                     let y0 = broad_smooth_db[i];
                     let y1 = broad_smooth_db[i + 1];
                     let t = ((threshold - y0) / (y1 - y0).max(1e-9)).clamp(0.0, 1.0);

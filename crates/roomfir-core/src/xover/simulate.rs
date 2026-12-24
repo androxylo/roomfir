@@ -34,6 +34,14 @@ use crate::xover::timing_fit::{
 };
 use crate::xover::units::QuantityKind;
 
+type CompareStateResult = (
+    Vec<Complex64>,
+    Vec<Complex64>,
+    Option<Vec<Complex64>>,
+    Option<f64>,
+    Vec<String>,
+);
+
 /// Complex 2-port ABCD chain matrix: `[V_in; I_in] = [[a, b], [c, d]] * [V_out; I_out]`.
 #[derive(Debug, Clone, Copy)]
 pub struct AbcdMatrix {
@@ -76,6 +84,7 @@ impl AbcdMatrix {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn mul(self, rhs: Self) -> Self {
         Self {
             a: self.a * rhs.a + self.b * rhs.c,
@@ -1336,16 +1345,7 @@ fn predict_acoustic_pair_cached(
     timing_fits: &StoredTimingFits,
     cache: &DriverCache,
     grid: &LogFreqGrid,
-) -> Result<
-    (
-        Vec<Complex64>,
-        Vec<Complex64>,
-        Option<Vec<Complex64>>,
-        Option<f64>,
-        Vec<String>,
-    ),
-    String,
-> {
+) -> Result<CompareStateResult, String> {
     let warnings = cache.warnings.clone();
     let mut way_parent_resp: BTreeMap<String, Vec<Complex64>> = BTreeMap::new();
     let mut way_cand_resp: BTreeMap<String, Vec<Complex64>> = BTreeMap::new();

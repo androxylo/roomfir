@@ -44,6 +44,7 @@ pub struct LrAlignment {
 
 /// Compute L/R shared level anchor (cutting the louder channel rather than boosting the quieter)
 /// and conditional inter-channel delay folding.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_lr_alignment(
     left_ref_db: f64,
     right_ref_db: f64,

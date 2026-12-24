@@ -24,6 +24,8 @@ use crate::design::kirkeby::CorrectionCurve;
 const FDW_EP_FFT_LEN: usize = 16_384;
 const FDW_EP_BANK_WINDOWS: usize = 16;
 
+type ExcessPhaseSpec = (Vec<Complex<f64>>, f64);
+
 fn build_fdw_excess_phase_spectrum(
     freqs_hz: &[f64],
     phase_corr_rad: &[f64],
@@ -32,7 +34,7 @@ fn build_fdw_excess_phase_spectrum(
     corr_f_min: f64,
     corr_f_max: f64,
     window_cycles: f64,
-) -> Result<Option<(Vec<Complex<f64>>, f64)>, String> {
+) -> Result<Option<ExcessPhaseSpec>, String> {
     if phase_corr_rad.iter().all(|p| p.abs() < 1e-9) {
         return Ok(None);
     }
@@ -467,6 +469,7 @@ pub fn synthesize_channel_with_phase_cycles(
 }
 
 /// Synthesize a paired stereo FIR at `target_rate_hz` (pure minimum-phase).
+#[allow(clippy::too_many_arguments)]
 pub fn synthesize_stereo_filter(
     left_corr: &CorrectionCurve,
     right_corr: &CorrectionCurve,

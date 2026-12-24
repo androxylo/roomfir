@@ -629,10 +629,10 @@ impl AcousticTransceiver for SimulatedRoomTransceiver {
         let yr = linear_convolve_f64(&r_cap, &self.room_ir_right)?;
         let sum_len = yl.len().max(yr.len());
         let mut mono = vec![0.0_f64; sum_len];
-        for i in 0..sum_len {
+        for (i, slot) in mono.iter_mut().enumerate() {
             let s = yl.get(i).copied().unwrap_or(0.0) + yr.get(i).copied().unwrap_or(0.0);
             let nl = s + self.h2_coeff * s * s + self.h3_coeff * s * s * s;
-            mono[i] = nl * self.capture_gain;
+            *slot = nl * self.capture_gain;
         }
 
         if let Some(ref mic_err) = self.mic_error_cal {

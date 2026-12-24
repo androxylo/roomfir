@@ -586,8 +586,7 @@ fn classify_null_shape(
     }
     // Find distinct local minima <= -10 dB separated by a ridge >= 4 dB higher
     let mut minima = Vec::new();
-    for k in 1..idxs.len().saturating_sub(1) {
-        let i = idxs[k];
+    for &i in idxs.get(1..idxs.len().saturating_sub(1)).unwrap_or(&[]) {
         if diff_db[i] <= -10.0 && diff_db[i] <= diff_db[i - 1] && diff_db[i] <= diff_db[i + 1] {
             minima.push(i);
         }

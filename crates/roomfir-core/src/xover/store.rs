@@ -1120,6 +1120,7 @@ impl XoProjectStore {
     /// and `ops = diff(to_side.active, mirrored)`. When `copy_measured == false` (the default),
     /// keeps `to_side`'s existing `measured` and `inventory_id` on parts whose nominal value is
     /// unchanged.
+    #[allow(clippy::too_many_arguments)]
     pub fn mirror_state(
         &self,
         from_state_id: &str,
@@ -2154,9 +2155,5 @@ fn find_last_doc_separator_before(text: &str, err_offset: usize) -> usize {
         pos += line.len();
     }
     // Strip a blank newline immediately before the separator if present
-    if last_sep > 0 && text.as_bytes()[last_sep - 1] == b'\n' {
-        last_sep
-    } else {
-        last_sep
-    }
+    last_sep
 }

@@ -442,7 +442,7 @@ pub fn suggest_next_steps(
                 )
         })
         .collect();
-    open_probs.sort_by(|a, b| b.severity.cmp(&a.severity));
+    open_probs.sort_by_key(|p| std::cmp::Reverse(p.severity));
 
     for prob in open_probs.into_iter().take(3) {
         let lever = match prob.kind {
@@ -492,16 +492,17 @@ pub fn suggest_next_steps(
         .champion_state
         .get(&Side::Right)
         .and_then(|o| o.as_deref());
-    if left_champ.is_some() && right_champ.is_none() {
+    if let Some(left_id) = left_champ
+        && right_champ.is_none()
+    {
         suggestions.push(NextStepItem {
             rank,
             category: "mirror".to_string(),
-            title: format!("Mirror champion {} to right speaker", left_champ.unwrap()),
+            title: format!("Mirror champion {left_id} to right speaker"),
             rationale: "Left speaker has a champion state; mirror its circuit to right preserving right-side LCR values (§5.7).".to_string(),
             problem_id: None,
             suggested_action: format!(
-                "Run xo_state_mirror(from={}, to_side=right), measure right plan, then run informational xo_pair_match.",
-                left_champ.unwrap()
+                "Run xo_state_mirror(from={left_id}, to_side=right), measure right plan, then run informational xo_pair_match."
             ),
         });
     } else if left_champ.is_some() && right_champ.is_some() && suggestions.is_empty() {

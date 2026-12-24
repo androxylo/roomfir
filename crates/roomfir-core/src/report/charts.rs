@@ -58,6 +58,7 @@ fn lin_y(val: f64, y_min: f64, y_max: f64, y0: f64, h: f64) -> f64 {
     y0 + h * (1.0 - t)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn polyline_points(
     freqs: &[f64],
     vals: &[f64],
@@ -87,6 +88,7 @@ fn polyline_points(
     pts
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_log_freq_grid(
     svg: &mut String,
     f_min: f64,
@@ -115,6 +117,7 @@ fn draw_log_freq_grid(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_y_grid(
     svg: &mut String,
     y_min: f64,
@@ -806,6 +809,7 @@ pub fn render_distortion_h2_h3_svg(
 }
 
 /// 4. 3D Isometric Cumulative Spectral Decay (CSD) Room Waterfall Plot.
+///
 /// Supports 2-panel (Left vs Right) or 4-panel 2×2 (Raw Bypass vs Corrected for both L & R!).
 #[allow(clippy::too_many_arguments)]
 pub fn render_csd_waterfall_svg(

@@ -28,6 +28,13 @@ use crate::xover::units::QuantityKind;
 use crate::xover::validate::validate_state;
 use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way};
 
+type ValidatedImport<'a> = (
+    &'a ImportMappingItem,
+    &'a (usize, String, Option<String>, LoadedMeasurementData),
+    BTreeMap<String, Polarity>,
+    Vec<String>,
+);
+
 /// Heuristic mapping suggestion parsed from a measurement name (§6.2).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposedMapping {
@@ -418,12 +425,7 @@ pub fn import_measurements_with_commit(
     };
 
     // Validate EVERY mapping item upfront (atomic batch behavior)
-    let mut validated: Vec<(
-        &ImportMappingItem,
-        &(usize, String, Option<String>, LoadedMeasurementData),
-        BTreeMap<String, Polarity>,
-        Vec<String>,
-    )> = Vec::with_capacity(mappings.len());
+    let mut validated: Vec<ValidatedImport<'_>> = Vec::with_capacity(mappings.len());
 
     for (m_idx, item) in mappings.iter().enumerate() {
         let entry = parsed_entries
@@ -534,12 +536,10 @@ pub fn import_measurements_with_commit(
             crossover: item.crossover.clone(),
             position: item.position.clone(),
             angle: item.angle,
-            drive: item.drive.clone().or_else(|| {
-                Some(DriveSpec {
-                    vrms: Some(project.measurement.reference_drive_vrms),
-                    sweep_dbfs: None,
-                })
-            }),
+            drive: item.drive.clone().or(Some(DriveSpec {
+                vrms: Some(project.measurement.reference_drive_vrms),
+                sweep_dbfs: None,
+            })),
             timing: item.timing.clone().unwrap_or(default_timing),
             gating: item.gating.clone(),
             sweep: sweep_meta,

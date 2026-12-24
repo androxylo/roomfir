@@ -284,13 +284,13 @@ pub fn per_order_dbc_on_grid(
     let f_min = dist.freqs_hz[0];
     let f_max = dist.freqs_hz[m - 1];
     let mut trusted_src = vec![false; m];
-    for i in 0..m {
+    for (i, slot) in trusted_src.iter_mut().enumerate() {
         let fund = *dist.fundamental_spl_db.get(i).unwrap_or(&f64::NAN);
         let Some(&nf) = dist.noise_floor_spl_db.get(i) else {
             continue;
         };
         if fund.is_finite() && nf.is_finite() {
-            trusted_src[i] = true;
+            *slot = true;
         }
     }
     let grid_trusted = interp_trusted_mask(&dist.freqs_hz, &trusted_src, &grid.freqs_hz);

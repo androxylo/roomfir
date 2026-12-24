@@ -16,6 +16,8 @@ use crate::analysis::sbir::predict_sbir_for_channel;
 use crate::config::RoomGeometryConfig;
 use crate::io::Channel;
 
+type TrackedMode = ((u32, u32, u32), ModeKind, f64, f64, Option<Channel>);
+
 /// Explicit honesty disclaimer attached to every [`RoomAdvice`] block.
 pub const ADVICE_PREDICTED_DISCLAIMER: &str = "All position-move and acoustic-treatment effects below are physics-based predictions \
      (unverified) from approximate room geometry. Confirm improvements with a follow-up sweep.";
@@ -364,7 +366,7 @@ fn search_bounded_moves(
 ) -> Result<Vec<MoveSuggestion>, String> {
     let base_modes = predict_modes(geom, DEFAULT_MODAL_FMAX_HZ)?;
     // Collect active modal orders to optimize (from attributed problems, or top axial modes).
-    let mut tracked_modes: Vec<((u32, u32, u32), ModeKind, f64, f64, Option<Channel>)> = Vec::new();
+    let mut tracked_modes: Vec<TrackedMode> = Vec::new();
     for p in problems {
         if let ResonanceCause::Modal {
             order,

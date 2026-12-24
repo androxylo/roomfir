@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::modes::{DEFAULT_MODAL_FMAX_HZ, ModalPrediction, predict_modes};
 use crate::config::RoomGeometryConfig;
 
+type PushPointFn<'a> = dyn FnMut([f64; 3], &str, String, MeasurementPurpose) + 'a;
+
 /// Purpose of a single planned microphone measurement step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -134,7 +136,7 @@ pub fn build_measurement_plan(
         MeasurementPurpose::SpatialAverage,
     );
 
-    let add_spatial_cluster = |push: &mut dyn FnMut([f64; 3], &str, String, MeasurementPurpose)| {
+    let add_spatial_cluster = |push: &mut PushPointFn<'_>| {
         push(
             place(-0.28, 0.0, 0.0),
             "left_28cm",
@@ -162,12 +164,7 @@ pub fn build_measurement_plan(
         );
     };
 
-    let add_null_localization = |push: &mut dyn FnMut(
-        [f64; 3],
-        &str,
-        String,
-        MeasurementPurpose,
-    )| {
+    let add_null_localization = |push: &mut PushPointFn<'_>| {
         // Choose axis based on strongest flagged mode or lowest flagged null frequency.
         let axis = flagged_modes
             .iter()
@@ -206,7 +203,7 @@ pub fn build_measurement_plan(
         );
     };
 
-    let add_modal_mapping = |push: &mut dyn FnMut([f64; 3], &str, String, MeasurementPurpose)| {
+    let add_modal_mapping = |push: &mut PushPointFn<'_>| {
         if let Some(g) = geom {
             let modes = if flagged_modes.is_empty() {
                 predict_modes(g, DEFAULT_MODAL_FMAX_HZ).unwrap_or_default()
@@ -253,12 +250,7 @@ pub fn build_measurement_plan(
         }
     };
 
-    let add_reflection_check = |push: &mut dyn FnMut(
-        [f64; 3],
-        &str,
-        String,
-        MeasurementPurpose,
-    )| {
+    let add_reflection_check = |push: &mut PushPointFn<'_>| {
         if let Some(g) = geom {
             // Probe closer to nearer side wall so side-wall ETC peak shifts cleanly earlier in time.
             let nearer_left = g.listener_m[0] <= g.dims_m[0] * 0.5;

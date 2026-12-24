@@ -13,18 +13,13 @@ pub const XO_DIGEST_SCHEMA: &str = "roomfir.xo_digest/1";
 pub const DIGEST_VERSION: u32 = 2;
 
 /// Response compactness control for MCP/CLI views (Goal G9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DetailLevel {
     Brief,
+    #[default]
     Normal,
     Full,
-}
-
-impl Default for DetailLevel {
-    fn default() -> Self {
-        Self::Normal
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1069,7 +1069,7 @@ pub fn phase_to_group_delay_ms(freqs_hz: &[f64], unwrapped_phase_rad: &[f64]) ->
         return vec![0.0; n];
     }
     let mut gd_ms = vec![0.0_f64; n];
-    for i in 0..n {
+    for (i, slot) in gd_ms.iter_mut().enumerate() {
         let (i0, i1) = if i == 0 {
             (0, 1)
         } else if i == n - 1 {
@@ -1081,7 +1081,7 @@ pub fn phase_to_group_delay_ms(freqs_hz: &[f64], unwrapped_phase_rad: &[f64]) ->
         if d_omega.abs() > 1e-12 {
             let d_phi = unwrapped_phase_rad[i1] - unwrapped_phase_rad[i0];
             let gd_s = -d_phi / d_omega;
-            gd_ms[i] = if gd_s.is_finite() {
+            *slot = if gd_s.is_finite() {
                 gd_s * 1_000.0
             } else {
                 0.0

@@ -238,16 +238,11 @@ pub struct PairMatchConfig {
 }
 
 /// Band plan configuration: either `"auto"` or an explicit list of frequency bands (§5.6).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum BandPlanSpec {
+    #[default]
     Auto,
     Explicit(Vec<BandSpec>),
-}
-
-impl Default for BandPlanSpec {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -287,18 +282,13 @@ impl<'de> Deserialize<'de> for BandPlanSpec {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TimingBasis {
+    #[default]
     None,
     Estimated,
     Acoustic,
-}
-
-impl Default for TimingBasis {
-    fn default() -> Self {
-        Self::None
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

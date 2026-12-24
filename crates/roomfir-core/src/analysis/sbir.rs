@@ -107,12 +107,12 @@ pub fn predict_sbir(
 
 /// Find the strongest SBIR boundary matching either a quarter-wave null (`match_null = true`) or
 /// half-wave reinforcement peak (`match_null = false`) within relative tolerance `rel_tol`.
-pub fn match_sbir<'a>(
-    preds: &'a [SbirPrediction],
+pub fn match_sbir(
+    preds: &[SbirPrediction],
     freq_hz: f64,
     match_null: bool,
     rel_tol: f64,
-) -> Option<&'a SbirPrediction> {
+) -> Option<&SbirPrediction> {
     if !freq_hz.is_finite() || freq_hz <= 0.0 || rel_tol <= 0.0 {
         return None;
     }

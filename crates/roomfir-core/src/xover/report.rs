@@ -29,6 +29,10 @@ use crate::xover::schema::{MeasurementKind, Side, StateStatus, XoCaptureMeta, Xo
 use crate::xover::simulate::simulate_state;
 use crate::xover::store::{XoProjectStore, atomic_write_str};
 
+type OwnedPlotSeries = (String, &'static str, Vec<(f64, f64)>);
+type PlotSeriesRef<'a> = (&'a str, &'a str, Vec<(f64, f64)>);
+type MeasuredStateCurve = (String, String, Vec<(f64, f64)>);
+
 /// Result returned by [`generate_xo_report`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct XoReportOutput {
@@ -273,7 +277,7 @@ pub fn generate_xo_report(
     if let Some(sum_m) = latest_sum
         && let Ok(sum_c) = load_curves(store, &sum_m.id)
     {
-        let mut owned_series: Vec<(String, &'static str, Vec<(f64, f64)>)> = Vec::new();
+        let mut owned_series: Vec<OwnedPlotSeries> = Vec::new();
         let sum_pts: Vec<(f64, f64)> = sum_c
             .rows
             .iter()
@@ -335,7 +339,7 @@ pub fn generate_xo_report(
             }
         }
         if !owned_series.is_empty() {
-            let refs: Vec<(&str, &str, Vec<(f64, f64)>)> = owned_series
+            let refs: Vec<PlotSeriesRef<'_>> = owned_series
                 .iter()
                 .map(|(n, c, pts)| (n.as_str(), *c, pts.clone()))
                 .collect();
@@ -368,7 +372,7 @@ pub fn generate_xo_report(
     let naked_svg_path = charts_dir.join(&naked_svg_name);
     let mut wrote_naked_chart = false;
     {
-        let mut owned_series: Vec<(String, &'static str, Vec<(f64, f64)>)> = Vec::new();
+        let mut owned_series: Vec<OwnedPlotSeries> = Vec::new();
         let palette = ["#059669", "#7c3aed", "#d97706", "#0284c7"];
         for (idx, way_id) in project.speaker.ways.iter().enumerate() {
             if let Some(nk_m) = all_meas
@@ -402,7 +406,7 @@ pub fn generate_xo_report(
             }
         }
         if !owned_series.is_empty() {
-            let refs: Vec<(&str, &str, Vec<(f64, f64)>)> = owned_series
+            let refs: Vec<PlotSeriesRef<'_>> = owned_series
                 .iter()
                 .map(|(n, c, pts)| (n.as_str(), *c, pts.clone()))
                 .collect();
@@ -459,7 +463,7 @@ pub fn generate_xo_report(
         side_states.sort_by(|a, b| meas_id_num(a).cmp(&meas_id_num(b)).then_with(|| a.cmp(b)));
 
         let ref_band = project.goals.target.ref_band_hz;
-        let collect_measured = |ids: &[String]| -> Vec<(String, String, Vec<(f64, f64)>)> {
+        let collect_measured = |ids: &[String]| -> Vec<MeasuredStateCurve> {
             let mut out = Vec::new();
             for sid in ids {
                 if let Some(m) = all_meas
@@ -520,7 +524,7 @@ pub fn generate_xo_report(
         }
         if measured_states.len() >= 2 {
             // Keep first (baseline), champion (if present), up to 2 intermediate, and latest
-            let selected: Vec<(String, String, Vec<(f64, f64)>)> = if measured_states.len() <= 5 {
+            let selected: Vec<MeasuredStateCurve> = if measured_states.len() <= 5 {
                 measured_states
             } else {
                 let last_idx = measured_states.len() - 1;
@@ -547,7 +551,7 @@ pub fn generate_xo_report(
                     .collect()
             };
             let palette = ["#94a3b8", "#f59e0b", "#059669", "#7c3aed", "#2563eb"];
-            let owned_series: Vec<(String, &'static str, Vec<(f64, f64)>)> = selected
+            let owned_series: Vec<OwnedPlotSeries> = selected
                 .into_iter()
                 .enumerate()
                 .map(|(idx, (sid, mid, pts))| {
@@ -559,7 +563,7 @@ pub fn generate_xo_report(
                     (format!("{sid} ({mid}, norm)"), color, pts)
                 })
                 .collect();
-            let refs: Vec<(&str, &str, Vec<(f64, f64)>)> = owned_series
+            let refs: Vec<PlotSeriesRef<'_>> = owned_series
                 .iter()
                 .map(|(n, c, pts)| (n.as_str(), *c, pts.clone()))
                 .collect();
@@ -597,7 +601,7 @@ pub fn generate_xo_report(
     let mut wrote_xfer_chart = false;
     let mut wrote_imp_chart = false;
     if let Ok(sim) = simulate_state(store, &state_id, None) {
-        let mut series: Vec<(String, &'static str, Vec<(f64, f64)>)> = Vec::new();
+        let mut series: Vec<OwnedPlotSeries> = Vec::new();
         let palette = ["#059669", "#7c3aed", "#d97706", "#0284c7"];
         for (idx, (way_id, wsim)) in sim.ways.iter().enumerate() {
             let pts: Vec<(f64, f64)> = wsim
@@ -614,7 +618,7 @@ pub fn generate_xo_report(
             }
         }
         if !series.is_empty() {
-            let refs: Vec<(&str, &str, Vec<(f64, f64)>)> = series
+            let refs: Vec<PlotSeriesRef<'_>> = series
                 .iter()
                 .map(|(n, c, pts)| (n.as_str(), *c, pts.clone()))
                 .collect();
@@ -1423,7 +1427,7 @@ enum ChartYAxisPolicy {
 fn render_log_freq_svg(
     title: &str,
     y_label: &str,
-    series: &[(&str, &str, Vec<(f64, f64)>)],
+    series: &[PlotSeriesRef<'_>],
     xo_markers_hz: &[f64],
 ) -> String {
     render_log_freq_svg_with_policy(title, y_label, series, xo_markers_hz, ChartYAxisPolicy::Db)
@@ -1438,7 +1442,7 @@ fn render_log_freq_svg(
 fn render_log_freq_svg_with_policy(
     title: &str,
     y_label: &str,
-    series: &[(&str, &str, Vec<(f64, f64)>)],
+    series: &[PlotSeriesRef<'_>],
     xo_markers_hz: &[f64],
     y_policy: ChartYAxisPolicy,
 ) -> String {

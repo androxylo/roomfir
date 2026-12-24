@@ -136,7 +136,7 @@ pub fn worst_seat_distortion(
         }
     }
 
-    let sweep_ref_spl_db = (ref_count > 0).then(|| ref_sum / (ref_count as f64));
+    let sweep_ref_spl_db = (ref_count > 0).then_some(ref_sum / (ref_count as f64));
     Ok(Some(WorstSeatDistortion {
         freqs_hz: grid.freqs_hz.clone(),
         orders_dbc,

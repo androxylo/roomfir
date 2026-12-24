@@ -241,12 +241,12 @@ pub fn predict_modes(
 /// Find the closest predicted eigenmode within relative tolerance `rel_tol` (e.g. `0.07` = ±7% for
 /// approximate ±10 cm room dimensions), preferring stronger mode classes (axial > tangential) and
 /// higher listener/speaker coupling when multiple modes lie within tolerance.
-pub fn match_nearest_mode<'a>(
-    modes: &'a [ModalPrediction],
+pub fn match_nearest_mode(
+    modes: &[ModalPrediction],
     freq_hz: f64,
     channel: Option<Channel>,
     rel_tol: f64,
-) -> Option<&'a ModalPrediction> {
+) -> Option<&ModalPrediction> {
     if !freq_hz.is_finite() || freq_hz <= 0.0 || rel_tol <= 0.0 {
         return None;
     }

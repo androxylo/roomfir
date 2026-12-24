@@ -142,9 +142,7 @@ pub fn handle_json_line_with_root(line: &str, default_xo_root: Option<&Path>) ->
     };
 
     // JSON-RPC notifications omit `id` and must not elicit a response.
-    let Some(req_id) = id else {
-        return None;
-    };
+    let req_id = id?;
 
     let params = obj.get("params").cloned().unwrap_or(Value::Null);
     match method {

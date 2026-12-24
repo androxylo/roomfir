@@ -769,48 +769,60 @@ impl<'a> StreamReader<'a> {
             "[C" => {
                 let bytes = self.read_bytes(len.checked_mul(2).ok_or("array byte overflow")?)?;
                 let out = bytes
-                    .chunks_exact(2)
-                    .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&c| u16::from_be_bytes(c))
                     .collect();
                 JavaArray::Char(out)
             }
             "[S" => {
                 let bytes = self.read_bytes(len.checked_mul(2).ok_or("array byte overflow")?)?;
                 let out = bytes
-                    .chunks_exact(2)
-                    .map(|c| i16::from_be_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&c| i16::from_be_bytes(c))
                     .collect();
                 JavaArray::Short(out)
             }
             "[I" => {
                 let bytes = self.read_bytes(len.checked_mul(4).ok_or("array byte overflow")?)?;
                 let out = bytes
-                    .chunks_exact(4)
-                    .map(|c| i32::from_be_bytes([c[0], c[1], c[2], c[3]]))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&c| i32::from_be_bytes(c))
                     .collect();
                 JavaArray::Int(out)
             }
             "[J" => {
                 let bytes = self.read_bytes(len.checked_mul(8).ok_or("array byte overflow")?)?;
                 let out = bytes
-                    .chunks_exact(8)
-                    .map(|c| i64::from_be_bytes(c.try_into().unwrap()))
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|&c| i64::from_be_bytes(c))
                     .collect();
                 JavaArray::Long(out)
             }
             "[F" => {
                 let bytes = self.read_bytes(len.checked_mul(4).ok_or("array byte overflow")?)?;
                 let out = bytes
-                    .chunks_exact(4)
-                    .map(|c| f32::from_be_bytes([c[0], c[1], c[2], c[3]]))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&c| f32::from_be_bytes(c))
                     .collect();
                 JavaArray::Float(out)
             }
             "[D" => {
                 let bytes = self.read_bytes(len.checked_mul(8).ok_or("array byte overflow")?)?;
                 let out = bytes
-                    .chunks_exact(8)
-                    .map(|c| f64::from_be_bytes(c.try_into().unwrap()))
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|&c| f64::from_be_bytes(c))
                     .collect();
                 JavaArray::Double(out)
             }

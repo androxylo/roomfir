@@ -232,18 +232,18 @@ where
 
     let mut out = Vec::with_capacity(n);
     if p <= 1e-12 {
-        for i in 0..n {
+        for (i, &mag_i) in mag_db.iter().enumerate() {
             let mut num = 0.0_f64;
             let mut den = 0.0_f64;
             visit_window(i, &mut |db, wt| {
                 num += wt * db;
                 den += wt;
             });
-            out.push(if den > 0.0 { num / den } else { mag_db[i] });
+            out.push(if den > 0.0 { num / den } else { mag_i });
         }
     } else {
         let alpha = p * LN_10 / 20.0;
-        for i in 0..n {
+        for (i, &mag_i) in mag_db.iter().enumerate() {
             let mut max_db = f64::NEG_INFINITY;
             visit_window(i, &mut |db, _wt| {
                 if db > max_db {
@@ -251,7 +251,7 @@ where
                 }
             });
             if !max_db.is_finite() {
-                out.push(mag_db[i]);
+                out.push(mag_i);
                 continue;
             }
             let mut sum_exp = 0.0_f64;
@@ -263,7 +263,7 @@ where
             if den > 0.0 && sum_exp > 0.0 {
                 out.push(max_db + (sum_exp / den).ln() / alpha);
             } else {
-                out.push(mag_db[i]);
+                out.push(mag_i);
             }
         }
     }

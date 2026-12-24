@@ -240,6 +240,7 @@ pub struct ExperimentReportPaths {
 ///    excess group delay on the live filtered IRs, computes a damped C3/C4/C7-safe update,
 ///    re-synthesizes paired `352.8 kHz` and `384 kHz` FIRs, and re-verifies!
 /// 4. Retains the strictly best-scoring iteration and stops early on convergence or regression.
+#[allow(clippy::too_many_arguments)]
 pub fn run_recursive_optimization<T: AcousticTransceiver>(
     seed_set: &MeasurementSet,
     transceiver: &mut T,
@@ -442,9 +443,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
         } else {
             score < best_score
         };
-        let improved = if iter == 0 {
-            true
-        } else if iter_passes_gates && !best_passes_gates {
+        let improved = if iter == 0 || (iter_passes_gates && !best_passes_gates) {
             true
         } else if !iter_passes_gates && best_passes_gates {
             false

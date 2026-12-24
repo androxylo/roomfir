@@ -64,14 +64,13 @@ impl MicCalibration {
             if let Some(rest) = line.strip_prefix('*') {
                 let trimmed = rest.trim();
                 let tlow = trimmed.to_ascii_lowercase();
-                if tlow.starts_with("1000hz") || tlow.starts_with("sensitivity") {
-                    if let Some(val) = trimmed
+                if (tlow.starts_with("1000hz") || tlow.starts_with("sensitivity"))
+                    && let Some(val) = trimmed
                         .split_whitespace()
                         .nth(1)
                         .and_then(extract_leading_number)
-                    {
-                        sensitivity_db = Some(val);
-                    }
+                {
+                    sensitivity_db = Some(val);
                 }
             }
         }
@@ -267,6 +266,7 @@ impl DualMicCalibration {
     /// Select the appropriate calibration curve for `mic_angle_deg`:
     /// - `>= 45°` (or `None` when vertical is present and direct is not): prefers `90°` vertical cal.
     /// - `< 45°`: prefers `0°` direct cal.
+    ///
     /// Falls back to whichever single file was supplied if only one is loaded.
     pub fn select_for_angle(&self, mic_angle_deg: Option<f64>) -> Option<&MicCalibration> {
         let wants_vertical = mic_angle_deg.is_some_and(|a| a.abs() >= 45.0);

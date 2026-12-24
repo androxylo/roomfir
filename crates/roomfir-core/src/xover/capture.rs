@@ -854,6 +854,7 @@ fn is_request_tweeter_clamped(
 /// - at least `TWEETER_HP_MIN_ATTEN_DB` (12 dB) attenuation for `20..=400 Hz`, AND
 /// - at least `TWEETER_HP_MID_MIN_ATTEN_DB` (6 dB) attenuation everywhere in `400..800 Hz`
 ///   (catching marginal 1st-order HPs that resonate near tweeter `fs`, E-2, E2-4).
+///
 /// Uses fitted `zest` impedance when available, else role-aware tweeter defaults (`fs = 850 Hz`).
 fn check_tweeter_hp_protection(
     store: Option<&XoProjectStore>,

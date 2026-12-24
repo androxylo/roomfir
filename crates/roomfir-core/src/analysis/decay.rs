@@ -130,8 +130,7 @@ pub fn analyze_decay(
 
     let max_win_samples = ((cfg.slice_window_s * fs).round() as usize)
         .min(post_avail)
-        .max(64)
-        .min(1 << 16);
+        .clamp(64, 1 << 16);
     let fft_len = (max_win_samples * 2)
         .next_power_of_two()
         .clamp(4_096, 1 << 17);
@@ -292,8 +291,7 @@ pub fn compute_csd_waterfall(
     // Use a 180 ms analysis window so 20-500 Hz room modes resolve cleanly across every slice.
     let win_samples = ((0.180 * fs).round() as usize)
         .min(post_avail)
-        .max(128)
-        .min(1 << 16);
+        .clamp(128, 1 << 16);
     let fft_len = (win_samples * 2).next_power_of_two().clamp(8_192, 1 << 17);
     let bin_hz = fs / (fft_len as f64);
     let max_bin = fft_len / 2;
@@ -716,7 +714,7 @@ pub fn refine_mode_f0_and_q(
                 .collect();
             let pk = raw_p.iter().copied().fold(0.0_f64, f64::max);
             if pk > 0.0 && pk.is_finite() {
-                for (dst, p) in band_pow.iter_mut().zip(raw_p.into_iter()) {
+                for (dst, p) in band_pow.iter_mut().zip(raw_p) {
                     *dst += p / pk;
                 }
             }

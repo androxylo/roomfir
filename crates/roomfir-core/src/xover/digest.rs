@@ -1071,13 +1071,12 @@ fn compute_acoustic_facts_and_curves(
             .map(|f| f * 1.5)
             .unwrap_or_else(|| {
                 // Lowest way (woofer): anchor below its upper crossover even when xo_hi < ref_band[0]
-                let default_lo = match xo_hi {
+                match xo_hi {
                     Some(hi) if hi / 1.5 <= ref_band[0] * 1.3 => {
                         (hi / 4.0).clamp(60.0, ref_band[0])
                     }
                     _ => ref_band[0],
-                };
-                default_lo
+                }
             })
             .max(gate_valid_above_hz);
         let pb_hi = xo_hi.map(|f| f / 1.5).unwrap_or(10_000.0);
@@ -2060,9 +2059,9 @@ fn compute_whittaker_baseline_diff(
                     if from_broad && span_added > 0 {
                         any_broad_accepted = true;
                     }
-                    for j in lo..=hi {
-                        if !skirt_mask[j] {
-                            skirt_mask[j] = true;
+                    for masked in &mut skirt_mask[lo..=hi] {
+                        if !*masked {
+                            *masked = true;
                             total_masked += 1;
                         }
                     }
@@ -2117,9 +2116,9 @@ fn compute_whittaker_baseline_diff(
                                 let y0 = cand_base[rs - 1];
                                 let y1 = cand_base[re + 1];
                                 let span = (re + 1 - (rs - 1)) as f64;
-                                for idx in rs..=re {
-                                    let t = (idx - (rs - 1)) as f64 / span;
-                                    cand_base[idx] = y0 + t * (y1 - y0);
+                                for (offset, slot) in cand_base[rs..=re].iter_mut().enumerate() {
+                                    let t = (offset + 1) as f64 / span;
+                                    *slot = y0 + t * (y1 - y0);
                                 }
                             }
                         } else {

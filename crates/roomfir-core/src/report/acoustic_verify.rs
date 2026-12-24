@@ -1251,10 +1251,10 @@ fn measure_excess_gd_median_ms(ir: &[f64], sample_rate_hz: u32) -> Result<f64, S
     }
 
     let mut phases = Vec::with_capacity(k_hi - k_lo + 1);
-    for k in k_lo..=k_hi {
+    for (k, &s) in spec.iter().enumerate().take(k_hi + 1).skip(k_lo) {
         let omega = 2.0 * std::f64::consts::PI * (k as f64) / (fft_len as f64);
         let rot = realfft::num_complex::Complex::from_polar(1.0, omega * peak_off);
-        let c = spec[k] * rot;
+        let c = s * rot;
         phases.push(c.im.atan2(c.re));
     }
     // Unwrap phase and compute central group delay -d(phi)/d(omega).
