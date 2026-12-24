@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       publish_crates:
-        description: 'Publish roomfir-core and roomfir to crates.io (requires CARGO_REGISTRY_TOKEN secret)'
+        description: 'Publish roomfir-core and roomfir to crates.io (trusted publishing)'
         required: false
         type: boolean
         default: false
@@ -47,14 +47,6 @@ jobs:
         with:
           path: roomfir
           fetch-depth: 0
-          persist-credentials: false
-
-      - name: Checkout sibling audiophile_player
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: androxylo/audiophile_player
-          ref: 1f8ef90f16159a80e57d1c7f165c273d6f201240
-          path: audiophile_player
           persist-credentials: false
 
       - name: Setup Rust toolchain
@@ -97,10 +89,14 @@ jobs:
           if ($tagProbeExit -eq 0 -and $existingRef -and ($existingRef.Trim() -ne $env:HEAD_SHA)) {
             throw "Refusing to publish '$tag': existing tag points to $($existingRef.Trim()), not HEAD $($env:HEAD_SHA)"
           }
-          $apSha = (& git -C ..\audiophile_player rev-parse HEAD).Trim()
-          if ($LASTEXITCODE -ne 0 -or -not $apSha) {
-            throw "Failed to determine audiophile_player HEAD SHA"
+          if (Test-Path -LiteralPath .cargo/config.toml) {
+            throw "Refusing to release with .cargo/config.toml present (local [patch.crates-io] override)"
           }
+          $lock = Get-Content -LiteralPath Cargo.lock -Raw
+          if ($lock -notmatch '(?m)^name = "audiophile-player-core"\r?\nversion = "([^"]+)"') {
+            throw "audiophile-player-core missing from Cargo.lock"
+          }
+          $apSha = "audiophile-player-* $($Matches[1]) (crates.io)"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$ver"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "tag=$tag"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "prerelease=$($isPrerelease.ToString().ToLowerInvariant())"
@@ -216,7 +212,7 @@ jobs:
             '',
             '### Build Provenance',
             "- ``roomfir``: ``$($env:GITHUB_SHA)``",
-            "- ``audiophile_player``: ``$($env:PLAYER_SHA)``",
+            "- audiophile_player crates: ``$($env:PLAYER_SHA)``",
             '',
             '### Release Assets',
             '| Asset | Contents |',
@@ -265,75 +261,30 @@ jobs:
   publish-crates:
     needs: [build-and-test, publish-release]
     if: ${{ needs.build-and-test.outputs.prerelease != 'true' && (github.event_name == 'push' || inputs.publish_crates) }}
-    runs-on: windows-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # crates.io Trusted Publishing (OIDC): no long-lived CARGO_REGISTRY_TOKEN secret. Configure each
+    # crate on crates.io -> Settings -> Trusted Publishing: repo androxylo/roomfir,
+    # workflow release.yml, environment crates-io.
+    environment: crates-io
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Checkout roomfir
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          path: roomfir
-          persist-credentials: false
-
-      - name: Checkout sibling audiophile_player
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: androxylo/audiophile_player
-          ref: 1f8ef90f16159a80e57d1c7f165c273d6f201240
-          path: audiophile_player
           persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Publish roomfir-core and roomfir to crates.io
-        working-directory: roomfir
-        shell: pwsh
+      - name: Authenticate to crates.io (trusted publishing)
+        id: crates-io-auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish roomfir-core and roomfir (dependency order, skips already-published)
+        shell: bash
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-          REL_VER: ${{ needs.build-and-test.outputs.version }}
-        run: |
-          if (-not $env:CARGO_REGISTRY_TOKEN) {
-            throw "Missing CARGO_REGISTRY_TOKEN secret required to publish crates to crates.io"
-          }
-          $ver = $env:REL_VER
-          $headers = @{ 'User-Agent' = 'roomfir-release-ci (https://github.com/androxylo/roomfir)' }
-
-          function Test-CrateVersionPublished([string]$name, [string]$version) {
-            try {
-              $resp = Invoke-RestMethod -Uri "https://crates.io/api/v1/crates/$name/$version" -Headers $headers -ErrorAction Stop
-              return ($null -ne $resp.version)
-            } catch {
-              if ($_.Exception.Response -and $_.Exception.Response.StatusCode.value__ -eq 404) {
-                return $false
-              }
-              throw
-            }
-          }
-
-          if (-not (Test-CrateVersionPublished -name 'roomfir-core' -version $ver)) {
-            cargo publish -p roomfir-core --locked
-            if ($LASTEXITCODE -ne 0) { throw "cargo publish -p roomfir-core failed with $LASTEXITCODE" }
-          } else {
-            Write-Host "roomfir-core $ver is already published on crates.io; skipping."
-          }
-
-          $coreReady = $false
-          for ($attempt = 0; $attempt -lt 12; $attempt++) {
-            if (Test-CrateVersionPublished -name 'roomfir-core' -version $ver) {
-              $coreReady = $true
-              break
-            }
-            Start-Sleep -Seconds 10
-          }
-          if (-not $coreReady) {
-            throw "Timed out waiting for roomfir-core $ver to appear on crates.io"
-          }
-
-          if (-not (Test-CrateVersionPublished -name 'roomfir' -version $ver)) {
-            cargo publish -p roomfir --locked
-            if ($LASTEXITCODE -ne 0) { throw "cargo publish -p roomfir failed with $LASTEXITCODE" }
-          } else {
-            Write-Host "roomfir $ver is already published on crates.io; skipping."
-          }
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
+        run: scripts/publish-crates.sh roomfir-core roomfir

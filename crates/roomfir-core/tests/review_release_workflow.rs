@@ -51,23 +51,21 @@ fn review_rf_rel1_git_rev_parse_resets_lastexitcode() {
 }
 
 #[test]
-fn review_rf_rel2_player_checkout_is_pinned_to_a_ref() {
+fn review_rf_rel2_player_crates_come_from_crates_io_not_a_sibling_checkout() {
+    // audiophile-player-* are consumed from crates.io; a sibling checkout would silently test
+    // different code than what `cargo install roomfir` users get.
     for (name, yml) in [("release.yml", release_yml()), ("ci.yml", ci_yml())] {
-        let block = step_block(&yml, "Checkout sibling audiophile_player");
-        let ref_val = block
-            .lines()
-            .find_map(|l| l.trim_start().strip_prefix("ref:"))
-            .map(str::trim)
-            .unwrap_or_else(|| {
-                panic!("{name}: audiophile_player checkout has no `ref:`:\n{block}")
-            });
         assert!(
-            is_commit_sha(ref_val),
-            "{name}: audiophile_player ref must be a 40-char commit SHA, got '{ref_val}'"
+            !yml.contains("repository: androxylo/audiophile_player"),
+            "{name}: must not check out a sibling audiophile_player"
         );
     }
 
     let rel = release_yml();
+    assert!(
+        rel.contains("Test-Path -LiteralPath .cargo/config.toml"),
+        "release.yml must refuse to build with a local .cargo/config.toml [patch] override"
+    );
     let publish = step_block(&rel, "Create or update GitHub Release");
     assert!(
         publish.contains("ALLOW_CLOBBER"),
@@ -75,7 +73,7 @@ fn review_rf_rel2_player_checkout_is_pinned_to_a_ref() {
     );
     assert!(
         publish.contains("PLAYER_SHA"),
-        "release.yml must record PLAYER_SHA in release notes"
+        "release.yml must record the audiophile-player crate version (PLAYER_SHA) in release notes"
     );
 }
 
@@ -143,41 +141,23 @@ fn review_rf_doc2_release_zip_contains_samples_linked_from_docs() {
 }
 
 #[test]
-fn review_ply3_ci_uses_locked_and_tests_all_consumed_ap_crates() {
+fn review_ply3_ci_uses_locked_and_dry_runs_crates_io_packaging() {
     let yml = ci_yml();
-    let ap_clippy = step_block(&yml, "Clippy (consumed ap-* crates)");
-    let ap_test = step_block(&yml, "Test consumed ap-* crates");
-    let rf_clippy = step_block(&yml, "Clippy (roomfir workspace)");
-    let rf_test = step_block(&yml, "Test roomfir workspace");
-
-    for (label, block) in [
-        ("ap clippy", &ap_clippy),
-        ("ap test", &ap_test),
-        ("roomfir clippy", &rf_clippy),
-        ("roomfir test", &rf_test),
+    for step in [
+        "Clippy (roomfir workspace)",
+        "Test roomfir workspace",
+        "Package for crates.io",
     ] {
+        let block = step_block(&yml, step);
         assert!(
             block.contains("--locked"),
-            "ci.yml step '{label}' must pass --locked:\n{block}"
+            "ci.yml step '{step}' must pass --locked:\n{block}"
         );
     }
-
-    for krate in [
-        "audiophile-player-core",
-        "audiophile-player-dsp",
-        "audiophile-player-output-win",
-        "audiophile-player-capture",
-        "audiophile-player-verify",
-    ] {
-        assert!(
-            ap_clippy.contains(&format!("-p {krate}")),
-            "ci.yml ap clippy must include -p {krate}:\n{ap_clippy}"
-        );
-        assert!(
-            ap_test.contains(&format!("-p {krate}")),
-            "ci.yml ap test must include -p {krate}:\n{ap_test}"
-        );
-    }
+    assert!(
+        step_block(&yml, "Package for crates.io").contains("cargo package --workspace"),
+        "ci.yml must verify `cargo package --workspace`"
+    );
 }
 
 #[test]
@@ -193,54 +173,54 @@ fn crates_io_publishing_config_is_consistent_and_guarded() {
         })
         .expect("[workspace.package] version missing in Cargo.toml");
 
+    let dep_line = |dep: &str| {
+        cargo_toml
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("{dep} = ")))
+            .unwrap_or_else(|| panic!("missing workspace dependency '{dep}' in Cargo.toml"))
+            .to_string()
+    };
+    let core = dep_line("roomfir-core");
+    assert!(
+        core.contains(&format!("version = \"{ws_ver}\"")) && core.contains("path = \""),
+        "roomfir-core must carry version '{ws_ver}' AND a local path: {core}"
+    );
     for dep in [
-        "roomfir-core",
         "audiophile-player-core",
         "audiophile-player-dsp",
         "audiophile-player-output-win",
         "audiophile-player-capture",
+        "audiophile-player-verify",
     ] {
-        let line = cargo_toml
-            .lines()
-            .find(|l| l.trim_start().starts_with(&format!("{dep} = {{")))
-            .unwrap_or_else(|| panic!("missing workspace dependency '{dep}' in Cargo.toml"));
+        let line = dep_line(dep);
         assert!(
-            line.contains("version = \""),
-            "workspace dependency '{dep}' must specify version alongside path: {line}"
+            !line.contains("path"),
+            "'{dep}' must come from crates.io (use .cargo/config.toml.example for local co-development): {line}"
         );
-        assert!(
-            line.contains("path = \""),
-            "workspace dependency '{dep}' must keep local path: {line}"
-        );
-        if dep == "roomfir-core" {
-            assert!(
-                line.contains(&format!("version = \"{ws_ver}\"")),
-                "roomfir-core dependency version must match workspace version '{ws_ver}': {line}"
-            );
-        }
     }
 
     let rel = release_yml();
+    let job = &rel[rel
+        .find("  publish-crates:")
+        .expect("release.yml must define publish-crates job")..];
     assert!(
-        rel.contains("publish-crates:"),
-        "release.yml must define publish-crates job"
+        job.contains("prerelease != 'true'"),
+        "publish-crates must skip prereleases"
     );
     assert!(
-        rel.contains("prerelease != 'true'"),
-        "release.yml publish-crates must skip prereleases"
+        job.contains("id-token: write") && job.contains("rust-lang/crates-io-auth-action@"),
+        "publish-crates must use crates.io trusted publishing (OIDC)"
     );
     assert!(
-        rel.contains("secrets.CARGO_REGISTRY_TOKEN"),
-        "release.yml publish-crates must read secrets.CARGO_REGISTRY_TOKEN"
+        !rel.contains("secrets.CARGO_REGISTRY_TOKEN"),
+        "release.yml must not use a long-lived CARGO_REGISTRY_TOKEN secret"
     );
-    let idx_core = rel
-        .find("cargo publish -p roomfir-core --locked")
-        .expect("missing cargo publish -p roomfir-core --locked");
-    let idx_cli = rel
-        .find("cargo publish -p roomfir --locked")
-        .expect("missing cargo publish -p roomfir --locked");
     assert!(
-        idx_core < idx_cli,
-        "roomfir-core must be published before roomfir"
+        job.contains("scripts/publish-crates.sh roomfir-core roomfir"),
+        "publish-crates must publish roomfir-core before roomfir via scripts/publish-crates.sh"
+    );
+    assert!(
+        root.join("scripts/publish-crates.sh").is_file(),
+        "scripts/publish-crates.sh missing"
     );
 }

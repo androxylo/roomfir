@@ -54,13 +54,19 @@ Integration tests live beside each crate. `roomfir-core/tests` covers IO, analys
 
 ## Cross-repo dependency on audiophile_player
 
-roomfir depends by relative path on sibling checkouts of the `audiophile_player` repository, so both repositories must sit side by side:
+roomfir depends on crates published to crates.io from the [`audiophile_player`](https://github.com/androxylo/audiophile_player) repository (version requirements live in the workspace `Cargo.toml`). To develop both together, put the repositories side by side and enable the local override:
 
 ```
 parent/
   roomfir/
   audiophile_player/
 ```
+
+```bash
+cp .cargo/config.toml.example .cargo/config.toml   # git-ignored; adds [patch.crates-io] paths
+```
+
+Delete `.cargo/config.toml` again before releasing; the release workflow refuses to run with it.
 
 | Crate | Used for |
 |---|---|

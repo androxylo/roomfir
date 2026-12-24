@@ -3,16 +3,20 @@
 
 [package]
 name = "roomfir"
-description = "CLI and MCP stdio server for roomfir room-correction FIR generation and passive loudspeaker crossover design"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-readme.workspace = true
-keywords.workspace = true
+homepage.workspace = true
+# --- crates.io metadata (managed) ---
+description = "Measurement-driven room-correction FIR generator (352.8/384 kHz) and passive loudspeaker crossover designer: CLI and MCP stdio server"
+readme = "README.md"
+keywords = ["audio", "room-correction", "fir", "crossover", "loudspeaker"]
 categories = ["multimedia::audio", "command-line-utilities"]
+rust-version.workspace = true
+include = ["/src/**", "/build.rs", "/docs/**", "/fixtures/**", "/README.md", "/LICENSE"]
+# --- end crates.io metadata ---
 
 [[bin]]
 name = "roomfir"

@@ -1,0 +1,14 @@
+# Co-development override: build roomfir against a sibling audiophile_player checkout instead of
+# the audiophile-player-* crates published on crates.io.
+#
+#   cp .cargo/config.toml.example .cargo/config.toml     # .cargo/config.toml is git-ignored
+#
+# Layout expected:  <parent>/roomfir  and  <parent>/audiophile_player
+# Remove .cargo/config.toml again before `cargo publish` / release builds (the release workflow
+# fails if it exists). Paths are relative to this file's parent directory (the roomfir root).
+[patch.crates-io]
+audiophile-player-core = { path = "../audiophile_player/crates/audiophile-player-core" }
+audiophile-player-dsp = { path = "../audiophile_player/crates/audiophile-player-dsp" }
+audiophile-player-output-win = { path = "../audiophile_player/crates/audiophile-player-output-win" }
+audiophile-player-capture = { path = "../audiophile_player/crates/audiophile-player-capture" }
+audiophile-player-verify = { path = "../audiophile_player/crates/audiophile-player-verify" }

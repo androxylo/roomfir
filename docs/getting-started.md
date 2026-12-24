@@ -5,11 +5,15 @@ This page takes you from a clean checkout to a first designed and verified room-
 ## Prerequisites
 
 - Rust 1.88 or newer (workspace `rust-version`, edition 2024).
-- A checkout of [`audiophile_player`](https://github.com/androxylo/audiophile_player) as a sibling directory, `../audiophile_player`. The workspace `Cargo.toml` depends on its `audiophile-player-core`, `audiophile-player-dsp`, `audiophile-player-output-win`, `audiophile-player-capture` and `audiophile-player-verify` crates by path. See [Architecture](architecture.md#cross-repo-dependency-on-audiophile_player).
+- Nothing else to check out: the `audiophile-player-core`, `audiophile-player-dsp`, `audiophile-player-output-win`, `audiophile-player-capture` and `audiophile-player-verify` crates come from crates.io. See [Architecture](architecture.md#cross-repo-dependency-on-audiophile_player).
 - For live sweeps: Windows with a WASAPI Exclusive-capable DAC and a calibrated USB measurement microphone (UMIK-1 class). Everything else (inspect, design, verify, simulated verification, crossover import/simulation/reports) needs no audio hardware.
 - A REW `.mdat` file, or a pair of mono impulse-response WAVs (left and right), or REW frequency-response `.txt` exports.
 
-## Build and test
+## Install or build
+
+End users: `cargo install roomfir --locked` installs the `roomfir` binary into `~/.cargo/bin`.
+
+From a clone:
 
 ```bash
 cargo build --release

@@ -2021,21 +2021,23 @@ pub fn run_agent_guide() -> AgentGuideOutput {
 
 ## 1. Recommended End-to-End AI Agent Workflow
 
+0. **Create a config once** (works for `cargo install roomfir` users, no repo checkout needed):
+   - CLI: `roomfir config-init --out roomfir.toml`
 1. **Discover hardware & current player state:**
    - CLI: `roomfir devices --json`
    - MCP tool: `list_audio_devices`
 2. **Capture or inspect room measurements (vertical 90° mic at listening position):**
-   - Live capture: `roomfir capture --config roomfir.example.toml --dac "Gungnir" --mic "UMIK-1" --mic-angle 90 --start-hz 18 --level-dbfs -10 --confirm-playback`
+   - Live capture: `roomfir capture --config roomfir.toml --dac "Gungnir" --mic "UMIK-1" --mic-angle 90 --start-hz 18 --level-dbfs -10 --confirm-playback`
    - MCP tool: `capture_room` / `inspect_measurements`
    - Inspects per-channel **3-way vs 2-way topology**, **dual `< 100 Hz` resonances + sub-50 Hz mode**, **CSD slow decay ridges**, and **H2/H3 distortion**.
 3. **Design or recursively optimize paired 352.8 kHz / 384 kHz FIR filters:**
    - One-shot: `roomfir design <L.wav> <R.wav> --timing-ref --crossover-phase --inter-resonance-bump 2.5 --out filters` (MCP: `design_filters`)
-   - Recursive closed-loop self-improvement: `roomfir optimize --seed <L.wav> <R.wav> --timing-ref --config roomfir.example.toml --dac "Gungnir" --mic "UMIK-1" --inter-resonance-bump 2.5 --crossover-phase --through-player --confirm-playback` (MCP: `optimize_room`)
+   - Recursive closed-loop self-improvement: `roomfir optimize --seed <L.wav> <R.wav> --timing-ref --config roomfir.toml --dac "Gungnir" --mic "UMIK-1" --inter-resonance-bump 2.5 --crossover-phase --through-player --confirm-playback` (MCP: `optimize_room`)
 4. **Verify DSP & closed-loop acoustics:**
    - Filter DSP audit: `roomfir verify filters/ir_384000.f64.wav` (MCP: `verify_filter`)
    - 6-pass closed-loop T1–T9 / C8 / C9 audit: `roomfir verify-acoustic --profile filters --through-player --confirm-playback` (MCP: `verify_acoustic`)
 5. **Generate the complete Markdown Speakers & Room Report with SVG charts:**
-   - Live: `roomfir room-report --profile filters --config roomfir.example.toml --dac "Gungnir" --mic "UMIK-1" --mic-angle 90 --through-player --confirm-playback`
+   - Live: `roomfir room-report --profile filters --config roomfir.toml --dac "Gungnir" --mic "UMIK-1" --mic-angle 90 --through-player --confirm-playback`
    - Offline / Simulated: pass `--offline` or `--simulate-seed`
    - MCP tool: `generate_room_report`
    - Outputs `speakers_room_report.md`, `speakers_room_report.json`, and 5 vector SVG charts under `charts/`:
@@ -2046,7 +2048,7 @@ pub fn run_agent_guide() -> AgentGuideOutput {
      - `crossover_phase_gd.svg` (3-way / 2-way crossover excess group delay before vs after)
 
 6. **Plan multi-position spatial campaigns & verify passive acoustic panel placements:**
-   - Guided measurement positions: `roomfir plan-measurements --config roomfir.example.toml --goal spatial-average` (MCP: `plan_measurements`)
+   - Guided measurement positions: `roomfir plan-measurements --config roomfir.toml --goal spatial-average` (MCP: `plan_measurements`)
    - Plan passive absorber / bass-trap spot trials: `roomfir panel-experiment-plan --seed <L.wav> <R.wav> --state panel_exp.json` (MCP: `panel_experiment_plan`)
    - Record & rank measured panel placements empirically: `roomfir panel-experiment-record --state panel_exp.json --candidate <id> --baseline <L.wav> <R.wav> --candidate-inputs <L2.wav> <R2.wav>` (MCP: `panel_experiment_record`)
 

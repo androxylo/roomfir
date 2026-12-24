@@ -31,7 +31,11 @@ fn main() {
     let sha = std::env::var("ROOMFIR_GIT_SHA")
         .ok()
         .filter(|s| !s.trim().is_empty())
+        .or_else(packaged_vcs_sha)
         .or_else(|| {
+            if !in_own_git_checkout() {
+                return None;
+            }
             let out = Command::new("git")
                 .args(["rev-parse", "--short=12", "HEAD"])
                 .output()
@@ -57,4 +61,28 @@ fn main() {
         .unwrap_or_else(|| "unknown".to_string());
 
     println!("cargo:rustc-env=ROOMFIR_GIT_SHA={sha}");
+}
+
+/// Commit recorded by `cargo package` in `.cargo_vcs_info.json` (present only in a published
+/// `.crate`, e.g. under `~/.cargo/registry/src`). Returns the 12-char short SHA, `-dirty` suffixed
+/// when the package was made from a dirty tree.
+fn packaged_vcs_sha() -> Option<String> {
+    let txt = std::fs::read_to_string(".cargo_vcs_info.json").ok()?;
+    let rest = &txt[txt.find("\"sha1\"")? + 6..];
+    let start = rest.find('"')? + 1;
+    let sha = &rest[start..start + rest[start..].find('"')?];
+    if sha.len() < 12 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut short = sha[..12].to_string();
+    if txt.contains("\"dirty\": true") || txt.contains("\"dirty\":true") {
+        short.push_str("-dirty");
+    }
+    Some(short)
+}
+
+/// True only when this crate is built from its own git checkout (`<repo>/crates/<crate>`), so an
+/// unrelated enclosing repository (e.g. a dotfiles repo in `$HOME`) is never queried.
+fn in_own_git_checkout() -> bool {
+    std::path::Path::new("../../.git").exists()
 }

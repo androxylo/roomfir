@@ -21,14 +21,6 @@ jobs:
           path: roomfir
           persist-credentials: false
 
-      - name: Checkout sibling audiophile_player
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: androxylo/audiophile_player
-          ref: 1f8ef90f16159a80e57d1c7f165c273d6f201240
-          path: audiophile_player
-          persist-credentials: false
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -39,19 +31,10 @@ jobs:
         with:
           workspaces: |
             roomfir -> target
-            audiophile_player -> target
 
       - name: Check formatting (roomfir)
         working-directory: roomfir
         run: cargo fmt -- --check
-
-      - name: Clippy (consumed ap-* crates)
-        working-directory: audiophile_player
-        run: cargo clippy --locked -p audiophile-player-core -p audiophile-player-dsp -p audiophile-player-output-win -p audiophile-player-capture -p audiophile-player-verify --all-targets -- -D warnings
-
-      - name: Test consumed ap-* crates (hardware-free)
-        working-directory: audiophile_player
-        run: cargo test --locked -p audiophile-player-core -p audiophile-player-dsp -p audiophile-player-output-win -p audiophile-player-capture -p audiophile-player-verify
 
       - name: Clippy (roomfir workspace)
         working-directory: roomfir
@@ -60,3 +43,7 @@ jobs:
       - name: Test roomfir workspace (hardware-free)
         working-directory: roomfir
         run: cargo test --workspace --locked
+
+      - name: Package for crates.io (dry run, no upload)
+        working-directory: roomfir
+        run: cargo package --workspace --locked

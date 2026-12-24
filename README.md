@@ -24,7 +24,14 @@ Measurement-driven **room-correction FIR filter generator** and **passive loudsp
 
 ## Quick start
 
-`roomfir` expects `audiophile_player` checked out next to it (`../audiophile_player`). Details are in [Getting started](docs/getting-started.md).
+Install the latest release from crates.io (Rust 1.88+), no repository checkout needed:
+
+```bash
+cargo install roomfir --locked
+roomfir config-init --out roomfir.toml   # optional: editable config with all defaults
+```
+
+Or build from a clone (the `audiophile-player-*` crates are fetched from crates.io). Details are in [Getting started](docs/getting-started.md).
 
 ```bash
 cargo build --release

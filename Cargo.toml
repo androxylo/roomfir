@@ -11,22 +11,23 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 authors = ["androxylo"]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/androxylo/roomfir"
-readme = "README.md"
-keywords = ["audio", "dsp", "fir", "room-correction", "loudspeaker"]
+homepage = "https://www.diyaudio.com/community/threads/roomfir-open-source-crossover-and-convolution-filter-mcp-ai-companion.446986/"
 
 [workspace.dependencies]
-audiophile-player-core = { version = "0.5.0", path = "../audiophile_player/crates/audiophile-player-core" }
-audiophile-player-dsp = { version = "0.5.0", path = "../audiophile_player/crates/audiophile-player-dsp" }
-audiophile-player-output-win = { version = "0.5.0", path = "../audiophile_player/crates/audiophile-player-output-win" }
-audiophile-player-capture = { version = "0.5.0", path = "../audiophile_player/crates/audiophile-player-capture" }
-audiophile-player-verify = { path = "../audiophile_player/crates/audiophile-player-verify" }
-roomfir-core = { version = "0.2.1", path = "crates/roomfir-core" }
+# audiophile-player-* come from crates.io. To co-develop against a sibling checkout, copy
+# .cargo/config.toml.example to .cargo/config.toml (git-ignored), which adds [patch.crates-io].
+audiophile-player-core = "0.5.0"
+audiophile-player-dsp = "0.5.0"
+audiophile-player-output-win = "0.5.0"
+audiophile-player-capture = "0.5.0"
+audiophile-player-verify = "0.5.0"
+roomfir-core = { version = "0.3.0", path = "crates/roomfir-core" }
 realfft = "3.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

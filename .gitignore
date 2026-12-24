@@ -6,3 +6,6 @@
 !crates/*/tests/fixtures/**
 .DS_Store
 Thumbs.db
+
+# Local co-development override (see .cargo/config.toml.example)
+/.cargo/config.toml
