@@ -674,7 +674,7 @@ pub struct FilterDesignConfig {
     pub crossover_phase_window_oct: f64,
     /// Crossover phase linearization strength in `[0.0, 1.0]` (default `0.85`).
     pub crossover_phase_strength: f64,
-    /// Shared causal bulk delay (ms) budgeted for smooth crossover phase alignment (default `4.0` ms).
+    /// Shared causal bulk delay (ms) budgeted for smooth crossover phase alignment (default `8.0` ms).
     pub crossover_phase_bulk_delay_ms: f64,
     /// Hölder-mean exponent for the dip-tolerant spectral envelope fed into magnitude inversion
     /// (`0.0` = dB mean, `2.0` = power mean, `4.0` = default peak-following envelope, `FIR-14`).

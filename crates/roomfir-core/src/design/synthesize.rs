@@ -17,6 +17,7 @@ use realfft::RealFftPlanner;
 use realfft::num_complex::Complex;
 
 use crate::analysis::phase::{DEFAULT_EXCESS_PHASE_WINDOW_CYCLES, excess_phase_pre_window_s};
+use crate::analysis::smoothing::smooth_db_hann;
 use crate::analysis::{db_to_mag, mag_to_db};
 use crate::design::kirkeby::CorrectionCurve;
 
@@ -607,22 +608,155 @@ pub fn synthesize_stereo_filter_with_phase_cycles(
         if overshoot <= 1e-4 || pass == 3 {
             break;
         }
-        // DS8: gently trim only positive boost bins so realized FIR strictly satisfies G_c <= cap
-        // without adding any global pad or disturbing ultrasonic unity (0.0 dB).
-        let trim = overshoot * 1.15;
-        for g in &mut cur_l.correction_db {
-            if *g > 0.0 {
-                *g = (*g - trim).max(0.0);
-            }
-        }
-        for g in &mut cur_r.correction_db {
-            if *g > 0.0 {
-                *g = (*g - trim).max(0.0);
-            }
+        // DS8 / FIR-11: locally trim only overshooting bins in the linear domain (cap / realized)
+        // so distant small boosts and non-overshooting channels stay untouched without adding any
+        // global pad or disturbing ultrasonic unity (0.0 dB).
+        let res = last_result.as_ref().expect("at least one synthesis pass");
+        let trimmed_l =
+            trim_curve_for_gc_overshoot(&mut cur_l, &res.left, target_rate_hz, max_boost_cap_db)?;
+        let trimmed_r =
+            trim_curve_for_gc_overshoot(&mut cur_r, &res.right, target_rate_hz, max_boost_cap_db)?;
+        if !trimmed_l && !trimmed_r {
+            break;
         }
     }
 
     Ok(last_result.expect("at least one synthesis pass"))
+}
+
+/// Locally trim a channel's [`CorrectionCurve`] in the linear domain (`cap / realized`) around
+/// frequency bins where the realized FIR exceeds `max_boost_cap_db` (`FIR-11`, §5.9).
+///
+/// Leaves non-overshooting channels and distant small boosts untouched, preserving tonal
+/// balance while converging `G_c <= max_boost_cap_db`. Returns `Ok(true)` if the channel
+/// overshot and was trimmed, or `Ok(false)` if it was already within `max_boost_cap_db`.
+pub fn trim_curve_for_gc_overshoot(
+    corr: &mut CorrectionCurve,
+    ir: &[f64],
+    target_rate_hz: u32,
+    max_boost_cap_db: f64,
+) -> Result<bool, String> {
+    let n = corr.freqs_hz.len();
+    if n == 0 || corr.correction_db.len() != n {
+        return Err(format!(
+            "trim_curve_for_gc_overshoot curve length mismatch ({}/{})",
+            corr.freqs_hz.len(),
+            corr.correction_db.len()
+        ));
+    }
+    if ir.is_empty() || target_rate_hz == 0 {
+        return Err("trim_curve_for_gc_overshoot requires non-empty IR and rate > 0".to_string());
+    }
+
+    let fft_len = ir.len().next_power_of_two();
+    let mut planner = RealFftPlanner::<f64>::new();
+    let r2c = planner.plan_fft_forward(fft_len);
+    let mut buf = vec![0.0_f64; fft_len];
+    buf[..ir.len()].copy_from_slice(ir);
+    let mut spec = r2c.make_output_vec();
+    let mut scratch = r2c.make_scratch_vec();
+    r2c.process_with_scratch(&mut buf, &mut spec, &mut scratch)
+        .map_err(|e| format!("G_c overshoot trim FFT failed: {e}"))?;
+
+    let ch_peak_db = spec
+        .iter()
+        .map(|c| mag_to_db(c.norm()))
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !ch_peak_db.is_finite() || ch_peak_db <= max_boost_cap_db + 1e-4 {
+        return Ok(false);
+    }
+
+    let fs = f64::from(target_rate_hz);
+    let bin_hz = fs / (fft_len as f64);
+    let spec_last = spec.len() - 1;
+    let mut raw_excess = vec![0.0_f64; n];
+    for i in 0..n {
+        let f_lo = if i == 0 {
+            0.0
+        } else {
+            (corr.freqs_hz[i - 1] * corr.freqs_hz[i]).sqrt()
+        };
+        let f_hi = if i + 1 == n {
+            corr.freqs_hz[i] * 1.05
+        } else {
+            (corr.freqs_hz[i] * corr.freqs_hz[i + 1]).sqrt()
+        };
+        let k1 = ((f_hi / bin_hz).ceil() as usize).min(spec_last);
+        let k0 = ((f_lo / bin_hz).floor().max(0.0) as usize).min(k1);
+        let local_real_db = spec[k0..=k1]
+            .iter()
+            .map(|c| mag_to_db(c.norm()))
+            .fold(f64::NEG_INFINITY, f64::max);
+        raw_excess[i] = (local_real_db - max_boost_cap_db).max(0.0);
+    }
+
+    let smooth_ex = smooth_db_hann(&corr.freqs_hz, &raw_excess, 1.0 / 12.0);
+    let eff_excess: Vec<f64> = raw_excess
+        .iter()
+        .zip(smooth_ex.iter())
+        .map(|(&r, &s)| r.max(s))
+        .collect();
+
+    let cap_lin = db_to_mag(max_boost_cap_db);
+    let mut trimmed_any = false;
+    for i in 0..n {
+        if eff_excess[i] > 1e-6 && corr.correction_db[i] > 0.0 {
+            let real_lin = db_to_mag(max_boost_cap_db + eff_excess[i] * 1.15);
+            let scale = (cap_lin / real_lin).clamp(0.0, 1.0);
+            let new_lin = (db_to_mag(corr.correction_db[i]) * scale).max(1.0);
+            let new_db = mag_to_db(new_lin);
+            if corr.correction_db[i] - new_db > 1e-7 {
+                trimmed_any = true;
+            }
+            corr.correction_db[i] = new_db;
+        }
+    }
+
+    if !trimmed_any {
+        let max_pos_g = corr.correction_db.iter().copied().fold(0.0_f64, f64::max);
+        if max_pos_g > 1e-6 {
+            let overshoot = ch_peak_db - max_boost_cap_db;
+            let target_peak_lin = db_to_mag((ch_peak_db - overshoot * 1.15).max(0.0));
+            let peak_lin = db_to_mag(ch_peak_db);
+            let excess_scale = if peak_lin > 1.0 + 1e-9 {
+                ((target_peak_lin - 1.0).max(0.0) / (peak_lin - 1.0)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            for g in &mut corr.correction_db {
+                if *g > 0.0 {
+                    *g = mag_to_db(1.0 + (db_to_mag(*g) - 1.0) * excess_scale);
+                }
+            }
+        } else {
+            for i in 1..n.saturating_sub(1) {
+                if eff_excess[i] > 1e-6 {
+                    let scale = (cap_lin / db_to_mag(max_boost_cap_db + eff_excess[i] * 1.15))
+                        .clamp(0.0, 1.0);
+                    corr.correction_db[i] = mag_to_db(db_to_mag(corr.correction_db[i]) * scale);
+                }
+            }
+        }
+    }
+
+    if corr.correction_linear.len() != n {
+        corr.correction_linear.resize(n, 1.0);
+    }
+    let mut max_boost = 0.0_f64;
+    let mut max_cut = 0.0_f64;
+    for i in 0..n {
+        let g = corr.correction_db[i];
+        corr.correction_linear[i] = db_to_mag(g);
+        if g > max_boost {
+            max_boost = g;
+        }
+        if g < max_cut {
+            max_cut = g;
+        }
+    }
+    corr.max_boost_db = max_boost;
+    corr.max_cut_db = max_cut;
+    Ok(true)
 }
 
 /// Verify ultrasonic magnitude flatness of the realized FIR from `0.5 * meas_fs` up to `0.49 * target_fs`

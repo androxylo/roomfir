@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 androxylo
 
-//! Kirkeby-regularized magnitude inversion with C3 boost/cut caps, natural LF rolloff protection,
-//! C4 null guard enforcement, and smooth unity transition at band edges.
+//! Soft-limited, Lipschitz slope-limited magnitude correction shaping with frequency-dependent
+//! cut/boost envelopes `C(f)` / `B(f)`, continuous C4 null-guard shoulders, optional parametric
+//! modal notches, natural LF rolloff protection, and smooth unity tapering at band edges.
+//!
+//! Note: Legacy `KirkebyConfig` / `design_kirkeby_magnitude*` names are retained as
+//! compatibility aliases/wrappers around [`MagnitudeShapingConfig`] and
+//! [`design_magnitude_correction_with_modal`]. The pipeline no longer computes an inert
+//! `H* / (|H|^2 + beta)` Kirkeby inverse term (`FIR-4`).
 
 use std::f64::consts::PI;
 
@@ -12,14 +18,11 @@ use crate::design::modal::{ModalEqResult, ModalNotch};
 use crate::design::null_guard::NullGuardMap;
 use crate::target::AdaptiveTarget;
 
-/// Parameters controlling Kirkeby-regularized magnitude inversion.
+/// Parameters controlling frequency-dependent soft-limited, Lipschitz slope-limited magnitude
+/// correction shaping (`FIR-4`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct KirkebyConfig {
-    /// Small in-band regularization `beta_0` (default `1e-4`, i.e. `-40 dB`).
-    pub beta_inband: f64,
-    /// Elevated regularization `beta_null` added at guarded nulls (default `1.0`).
-    pub beta_null: f64,
-    /// Raised-cosine transition width (in octaves) to unity at `[corr_min_hz, corr_max_hz]` (default `0.33`).
+pub struct MagnitudeShapingConfig {
+    /// Raised-cosine transition width (in octaves) to unity at `[corr_min_hz, corr_max_hz]` (default `0.15`).
     pub edge_transition_oct: f64,
     /// Maximum positive boost allowed anywhere (dB, default `6.0`, C3).
     pub max_boost_db: f64,
@@ -29,17 +32,16 @@ pub struct KirkebyConfig {
     pub corr_min_hz: f64,
     /// Upper edge of active correction band (Hz, default `20_000.0`).
     pub corr_max_hz: f64,
-    /// Light smoothing applied to the final dB correction curve (octaves, default `1/24`) to avoid sharp corners.
-    pub gain_smoothing_oct: f64,
     /// Fraction in `[0.0, 1.0]` scaling positive dip boosts (cuts are never scaled, `FIR-14`).
     pub dip_fill: f64,
 }
 
-impl Default for KirkebyConfig {
+/// Backward-compatible alias for [`MagnitudeShapingConfig`].
+pub type KirkebyConfig = MagnitudeShapingConfig;
+
+impl Default for MagnitudeShapingConfig {
     fn default() -> Self {
         Self {
-            beta_inband: 1e-4,
-            beta_null: 1.0,
             // 0.15-octave smooth raised-cosine edge taper keeps 22.2 Hz - 18.0 kHz at full 1.0 weight
             // while still transitioning smoothly to exact 0.0 dB unity at 20 Hz and 20 kHz (C7/RC13).
             edge_transition_oct: 0.15,
@@ -47,13 +49,12 @@ impl Default for KirkebyConfig {
             max_cut_db: 20.0,
             corr_min_hz: 20.0,
             corr_max_hz: 20_000.0,
-            gain_smoothing_oct: 1.0 / 24.0,
             dip_fill: 1.0,
         }
     }
 }
 
-impl From<&FilterDesignConfig> for KirkebyConfig {
+impl From<&FilterDesignConfig> for MagnitudeShapingConfig {
     fn from(d: &FilterDesignConfig) -> Self {
         Self {
             max_boost_db: d.max_boost_db,
@@ -320,7 +321,7 @@ pub fn lipschitz_limit_signed(
 }
 
 /// Compute a frequency-dependent, soft-limited, Lipschitz slope-limited magnitude correction curve
-/// without parametric modal notches (delegates to [`design_kirkeby_magnitude_with_modal`]).
+/// without parametric modal notches (delegates to [`design_magnitude_correction_with_modal`]).
 ///
 /// Enforces:
 /// - **C3 / FIR-6:** frequency-dependent boost envelope `B(f)` and cut envelope `C(f)` with smooth
@@ -330,15 +331,15 @@ pub fn lipschitz_limit_signed(
 ///   `null_severity_01` cosine shoulders with no boolean cliff or post-smooth re-clamp corners.
 /// - **FIR-2:** exact `O(n)` two-pass Lipschitz slope limit `S(f)` on the signed free-form curve.
 /// - **C7 prep:** smooth unity taper to `0.0 dB` outside `[corr_min_hz, min(corr_max_hz, 0.45 * meas_fs)]`.
-pub fn design_kirkeby_magnitude(
+pub fn design_magnitude_correction(
     freqs_hz: &[f64],
     measured_smooth_db: &[f64],
     target: &AdaptiveTarget,
     null_guard: &NullGuardMap,
     meas_sample_rate_hz: u32,
-    cfg: &KirkebyConfig,
+    cfg: &MagnitudeShapingConfig,
 ) -> Result<CorrectionCurve, String> {
-    design_kirkeby_magnitude_with_modal(
+    design_magnitude_correction_with_modal(
         freqs_hz,
         measured_smooth_db,
         target,
@@ -347,6 +348,25 @@ pub fn design_kirkeby_magnitude(
         cfg,
         None,
         None,
+    )
+}
+
+/// Backward-compatible wrapper for [`design_magnitude_correction`].
+pub fn design_kirkeby_magnitude(
+    freqs_hz: &[f64],
+    measured_smooth_db: &[f64],
+    target: &AdaptiveTarget,
+    null_guard: &NullGuardMap,
+    meas_sample_rate_hz: u32,
+    cfg: &MagnitudeShapingConfig,
+) -> Result<CorrectionCurve, String> {
+    design_magnitude_correction(
+        freqs_hz,
+        measured_smooth_db,
+        target,
+        null_guard,
+        meas_sample_rate_hz,
+        cfg,
     )
 }
 
@@ -360,13 +380,13 @@ pub fn design_kirkeby_magnitude(
 /// raised-cosine factor, and are added back strictly after `lipschitz_limit_signed` (before
 /// band-edge windowing) so parametric pole-cancelling notches are never clamped or slope-limited.
 #[allow(clippy::too_many_arguments)]
-pub fn design_kirkeby_magnitude_with_modal(
+pub fn design_magnitude_correction_with_modal(
     freqs_hz: &[f64],
     measured_smooth_db: &[f64],
     target: &AdaptiveTarget,
     null_guard: &NullGuardMap,
     meas_sample_rate_hz: u32,
-    cfg: &KirkebyConfig,
+    cfg: &MagnitudeShapingConfig,
     modal: Option<&ModalEqResult>,
     post_modal_envelope_db: Option<&[f64]>,
 ) -> Result<CorrectionCurve, String> {
@@ -377,13 +397,13 @@ pub fn design_kirkeby_magnitude_with_modal(
         || target.max_boost_cap_db.len() != n
         || null_guard.null_severity_01.len() != n
     {
-        return Err("design_kirkeby_magnitude input array length mismatch".to_string());
+        return Err("design_magnitude_correction input array length mismatch".to_string());
     }
     if let Some(m) = modal
         && m.notches_db.len() != n
     {
         return Err(format!(
-            "design_kirkeby_magnitude_with_modal notches_db length {} != freqs_hz length {n}",
+            "design_magnitude_correction_with_modal notches_db length {} != freqs_hz length {n}",
             m.notches_db.len()
         ));
     }
@@ -391,7 +411,7 @@ pub fn design_kirkeby_magnitude_with_modal(
         && pm.len() != n
     {
         return Err(format!(
-            "design_kirkeby_magnitude_with_modal post_modal_envelope_db length {} != freqs_hz length {n}",
+            "design_magnitude_correction_with_modal post_modal_envelope_db length {} != freqs_hz length {n}",
             pm.len()
         ));
     }
@@ -510,6 +530,30 @@ pub fn design_kirkeby_magnitude_with_modal(
         modal_notches: modal.map(|m| m.notches.clone()).unwrap_or_default(),
         modal_notches_db,
     })
+}
+
+/// Backward-compatible wrapper for [`design_magnitude_correction_with_modal`].
+#[allow(clippy::too_many_arguments)]
+pub fn design_kirkeby_magnitude_with_modal(
+    freqs_hz: &[f64],
+    measured_smooth_db: &[f64],
+    target: &AdaptiveTarget,
+    null_guard: &NullGuardMap,
+    meas_sample_rate_hz: u32,
+    cfg: &MagnitudeShapingConfig,
+    modal: Option<&ModalEqResult>,
+    post_modal_envelope_db: Option<&[f64]>,
+) -> Result<CorrectionCurve, String> {
+    design_magnitude_correction_with_modal(
+        freqs_hz,
+        measured_smooth_db,
+        target,
+        null_guard,
+        meas_sample_rate_hz,
+        cfg,
+        modal,
+        post_modal_envelope_db,
+    )
 }
 
 /// Smooth raised-cosine factor suppressing free-form residual boost inside a parametric modal

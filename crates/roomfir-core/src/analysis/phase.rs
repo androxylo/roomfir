@@ -91,7 +91,7 @@ pub struct CrossoverPhaseConfig {
     pub window_oct: f64,
     /// Correction strength in `0.0..=1.0` (default `0.85` for smooth, artifact-free alignment).
     pub strength: f64,
-    /// Shared causal bulk delay (seconds) budgeted for the all-pass phase filter (default `0.004` s).
+    /// Shared causal bulk delay (seconds) budgeted for the all-pass phase filter (default `0.008` s).
     pub bulk_delay_s: f64,
     /// Upper frequency cap (Hz, strictly below measurement Nyquist so ultrasonic phase stays 0).
     pub max_corr_hz: f64,
@@ -1004,9 +1004,10 @@ fn align_dc_phase_to_pi(
     min_crossover_hz: f64,
     half_window_oct: f64,
 ) {
-    // Keep DC (k=0) strictly real (phase = integer multiple of pi). When low_phase is already
-    // within ±30% of a non-zero multiple of pi, gently scale the whole phase curve to hit it
-    // cleanly without introducing a localized LF cosine ramp (which would inject pre-ringing).
+    // Keep DC (k=0) strictly real (phase = integer multiple of pi). When uniform scaling by a
+    // factor in `0.60..=1.25` reaches a non-zero multiple of pi, gently scale the whole phase
+    // curve to hit it cleanly without introducing a localized LF cosine ramp (which would inject
+    // pre-ringing).
     let low_phase = phase_corr_rad[0];
     let nearest_pi = (low_phase / PI).round() * PI;
     if low_phase.abs() > 1e-6 {

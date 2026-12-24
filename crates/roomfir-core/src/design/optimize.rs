@@ -26,7 +26,8 @@ use crate::analysis::phase::{
     build_crossover_phase_correction, build_topology_phase_correction_with_options,
 };
 use crate::analysis::resonance::{BassResonance, Sub100ResonancePair};
-use crate::analysis::smoothing::smooth_fractional_octave;
+use crate::analysis::smoothing::{smooth_db_hann, smooth_fractional_octave};
+use crate::analysis::spatial::SpatialAverage;
 use crate::analysis::{db_to_mag, find_direct_arrival};
 use crate::config::RoomfirConfig;
 use crate::design::kirkeby::{
@@ -44,7 +45,9 @@ use crate::measure::session::{
 use crate::report::acoustic_verify::{
     AcousticReference, AcousticVerificationReport, evaluate_acoustic_verification,
 };
-use crate::report::criteria::realized_response_db_on_grid;
+use crate::report::criteria::{
+    DEFAULT_LOO_MAX_GAP_DB, LooGeneralizationReport, realized_response_db_on_grid,
+};
 use crate::report::rew_export::stereo_ir_fingerprint;
 
 /// Hyperparameters for the recursive self-improving closed-loop optimizer.
@@ -156,6 +159,18 @@ pub struct ExperimentIterationReport {
     pub c8_passed: bool,
     pub c9_passed: bool,
     pub improved: bool,
+    /// Leave-one-seat-out 20–250 Hz p95 error on Left (dB, multi-seat only, `FIR-16`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loo_p95_20_250_l_db: Option<f64>,
+    /// Leave-one-seat-out 20–250 Hz p95 error on Right (dB, multi-seat only, `FIR-16`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loo_p95_20_250_r_db: Option<f64>,
+    /// Worst-channel LOO − in-sample 20–250 Hz p95 generalization gap (dB, `FIR-16`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loo_gap_20_250_db: Option<f64>,
+    /// Whether the LOO generalization gate passed for this iteration (`FIR-16`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loo_passed: Option<bool>,
 }
 
 /// Complete output of a recursive self-improving acoustic experiment.
@@ -173,6 +188,8 @@ pub struct ExperimentResult {
     pub best_design: DesignResult,
     pub best_session: CapturedSession,
     pub best_verify_report: AcousticVerificationReport,
+    /// Leave-one-seat-out generalization report for the selected best design (`FIR-16`).
+    pub best_loo: Option<LooGeneralizationReport>,
 }
 
 /// JSON-serializable summary of the experiment log (without raw multi-megabyte FIR tap buffers).
@@ -187,6 +204,9 @@ pub struct ExperimentLogSummary {
     pub right_sub50_resonance: Option<BassResonance>,
     pub best_iteration: usize,
     pub iterations: Vec<ExperimentIterationReport>,
+    /// Leave-one-seat-out generalization report for the selected best design (`FIR-16`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_loo: Option<LooGeneralizationReport>,
 }
 
 impl ExperimentResult {
@@ -201,6 +221,7 @@ impl ExperimentResult {
             right_sub50_resonance: self.right_sub50_resonance,
             best_iteration: self.best_iteration,
             iterations: self.iterations.clone(),
+            best_loo: self.best_loo.clone(),
         }
     }
 }
@@ -308,6 +329,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
     let mut best_design: Option<DesignResult> = None;
     let mut best_session: Option<CapturedSession> = None;
     let mut best_verify_report: Option<AcousticVerificationReport> = None;
+    let mut best_loo: Option<LooGeneralizationReport> = None;
 
     for iter in 0..opt_cfg.max_iterations {
         let active_fir = if render_rate_hz == TARGET_RATES_HZ[0] {
@@ -398,13 +420,17 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
         } else {
             0.0
         };
+        let loo_pen = static_criteria.loo.as_ref().map_or(0.0, |l| {
+            (l.worst_gap_20_250_db - DEFAULT_LOO_MAX_GAP_DB).max(0.0) * 0.5
+        });
         let score = 0.5 * (mag_rms_l + mag_rms_r)
             + 0.75 * inter_res_term
             + 0.55 * lr_match_rms
             + 1.5 * (xo_gd_l + xo_gd_r)
             + prering_pen
             + spatial_pen
-            + clip_pen;
+            + clip_pen
+            + loo_pen;
 
         // OPT1: strict lexicographic selection — a criteria-passing design (C9 && static C1–C7)
         // ALWAYS beats a failing design, regardless of magnitude-only score!
@@ -447,6 +473,16 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             c8_passed: verify_report.c8_passed,
             c9_passed: verify_report.c9_passed,
             improved,
+            loo_p95_20_250_l_db: static_criteria
+                .loo
+                .as_ref()
+                .and_then(|l| l.left.as_ref().map(|c| c.loo_p95_20_250_db)),
+            loo_p95_20_250_r_db: static_criteria
+                .loo
+                .as_ref()
+                .and_then(|l| l.right.as_ref().map(|c| c.loo_p95_20_250_db)),
+            loo_gap_20_250_db: static_criteria.loo.as_ref().map(|l| l.worst_gap_20_250_db),
+            loo_passed: static_criteria.loo.as_ref().map(|l| l.passed),
         };
         iterations.push(iter_rep);
 
@@ -461,6 +497,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             best_design = Some(current_design.clone());
             best_session = Some(session);
             best_verify_report = Some(verify_report);
+            best_loo = static_criteria.loo.clone();
         }
 
         // Stop if we've reached max_iterations or the previous refinement regressed / plateaued.
@@ -468,13 +505,14 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             break;
         }
 
-        // Compute damped, C3/C4/C7-safe & distortion-guarded residual magnitude updates for L & R.
+        // Compute damped, seat-consistent, C3/C4/C7-safe & distortion-guarded residual magnitude updates for L & R.
         let mut next_left_corr = update_correction_curve_from_residual(
             &current_design.left_correction,
             &inspection.left.envelope_mag_db,
             &inspection.left_target.target_db,
             &aligned_l,
             &inspection.left.null_guard,
+            &inspection.left.spatial,
             inspection.left_target.lf_rolloff_hz,
             cur_dist_l.as_ref(),
             meas_sr,
@@ -487,6 +525,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             &inspection.right_target.target_db,
             &aligned_r,
             &inspection.right.null_guard,
+            &inspection.right.spatial,
             inspection.right_target.lf_rolloff_hz,
             cur_dist_r.as_ref(),
             meas_sr,
@@ -607,6 +646,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
         best_design: best_design.expect("at least iteration 0 executed"),
         best_session: best_session.expect("at least iteration 0 executed"),
         best_verify_report: best_verify_report.expect("at least iteration 0 executed"),
+        best_loo,
     })
 }
 
@@ -775,6 +815,51 @@ fn compute_lr_match_rms(
     }
 }
 
+/// Smooth C1 seat-consistency weight in `[0.0, 1.0]` for closed-loop residual updates (`FIR-16`).
+///
+/// Returns all `1.0` for single-seat measurements (`position_count <= 1`). For multi-seat
+/// sets, smoothly down-weights and zeroes bins with high cross-seat standard deviation
+/// (`1.5..4.0 dB`) or peak-to-trough spread (`0.5 * spread_threshold_db .. spread_threshold_db`),
+/// using `max(raw, 1/6-oct Hann)` so narrow high-variance spikes are never chased.
+pub fn seat_consistency_weights(
+    freqs_hz: &[f64],
+    spatial: &SpatialAverage,
+    spread_threshold_db: f64,
+) -> Vec<f64> {
+    let n = freqs_hz.len();
+    if spatial.position_count <= 1 || spatial.std_db.len() != n || spatial.spread_db.len() != n {
+        return vec![1.0; n];
+    }
+    const STD_LO_DB: f64 = 1.5;
+    const STD_HI_DB: f64 = 4.0;
+    let spread_hi = spread_threshold_db.max(1.0);
+    let spread_lo = 0.5 * spread_hi;
+
+    let cos_taper = |x: f64, lo: f64, hi: f64| -> f64 {
+        if !x.is_finite() {
+            return 0.0;
+        }
+        if x <= lo {
+            1.0
+        } else if x >= hi {
+            0.0
+        } else {
+            let t = ((x - lo) / (hi - lo).max(1e-9)).clamp(0.0, 1.0);
+            0.5 * (1.0 + (PI * t).cos())
+        }
+    };
+
+    let smooth_std = smooth_db_hann(freqs_hz, &spatial.std_db, 1.0 / 6.0);
+    let smooth_spread = smooth_db_hann(freqs_hz, &spatial.spread_db, 1.0 / 6.0);
+    (0..n)
+        .map(|i| {
+            let eff_std = spatial.std_db[i].max(smooth_std[i]);
+            let eff_spread = spatial.spread_db[i].max(smooth_spread[i]);
+            cos_taper(eff_std, STD_LO_DB, STD_HI_DB) * cos_taper(eff_spread, spread_lo, spread_hi)
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_correction_curve_from_residual(
     prev: &CorrectionCurve,
@@ -782,6 +867,7 @@ fn update_correction_curve_from_residual(
     target_db: &[f64],
     aligned_active_db: &[f64],
     null_guard: &crate::design::null_guard::NullGuardMap,
+    spatial: &SpatialAverage,
     lf_rolloff_hz: f64,
     live_distortion: Option<&crate::io::HarmonicDistortion>,
     meas_sr: u32,
@@ -794,6 +880,7 @@ fn update_correction_curve_from_residual(
         .map(|i| target_db[i] - aligned_active_db[i])
         .collect();
     let smooth_err = smooth_fractional_octave(freqs, &raw_err, 1.0 / 6.0)?;
+    let consistency_w = seat_consistency_weights(freqs, spatial, cfg.design.spatial_null_spread_db);
 
     let meas_edge_hz = 0.45 * f64::from(meas_sr);
     let eff_high_hz = cfg.design.corr_max_hz.min(meas_edge_hz).min(freqs[n - 1]);
@@ -842,7 +929,8 @@ fn update_correction_curve_from_residual(
         let null_factor = 1.0 - null_guard.null_severity_01[i].clamp(0.0, 1.0);
         let mut step = opt_cfg.mag_damping
             * smooth_err[i].clamp(-opt_cfg.max_residual_trim_db, opt_cfg.max_residual_trim_db)
-            * null_factor;
+            * null_factor
+            * consistency_w[i];
 
         // OPT4 / FIR-5 / FIR-8: Smoothly respect C4 null guard, C3 raised-cosine LF floor ramp,
         // and live H2/H3 excursion guard (< 80 Hz above -30 dBc ≈ 3.2%, FIR-8).
@@ -881,21 +969,31 @@ fn update_correction_curve_from_residual(
             .unwrap_or(0.0)
             .min(0.0);
         let prev_freeform = prev.correction_db[i] - prev_modal;
-        let candidate = prev_freeform + step;
-        let eff_cap = (prev.effective_boost_cap_db[i]
-            .min(max_boost_envelope_db(f, cfg.design.max_boost_db))
-            * crate::design::kirkeby::modal_notch_boost_factor(prev_modal))
-        .max(0.0);
-        let spectral_cut_cap = (max_cut_envelope_db(f, cfg.design.max_cut_db) + prev_modal)
-            .max(0.25)
-            .min(remaining_cut_room);
-        boost_pre[i] = soft_limit(candidate.max(0.0), eff_cap, SOFT_LIMIT_POWER);
-        cut_pre[i] = soft_limit_with_broadband_cut(
-            (-candidate).max(0.0),
-            bb_cut,
-            spectral_cut_cap,
-            SOFT_LIMIT_POWER,
-        );
+        if band_w <= 0.0 {
+            boost_pre[i] = 0.0;
+            cut_pre[i] = 0.0;
+        } else if step.abs() <= 1e-12 {
+            // Preserve previously shaped free-form bins exactly when no residual update applies
+            // (avoiding repeated band-window or soft-limit shrinkage on zero-weight bins, FIR-16).
+            boost_pre[i] = prev_freeform.max(0.0);
+            cut_pre[i] = (-prev_freeform).max(0.0);
+        } else {
+            let candidate = prev_freeform + step * band_w;
+            let eff_cap = (prev.effective_boost_cap_db[i]
+                .min(max_boost_envelope_db(f, cfg.design.max_boost_db))
+                * crate::design::kirkeby::modal_notch_boost_factor(prev_modal))
+            .max(0.0);
+            let spectral_cut_cap = (max_cut_envelope_db(f, cfg.design.max_cut_db) + prev_modal)
+                .max(0.25)
+                .min(remaining_cut_room);
+            boost_pre[i] = soft_limit(candidate.max(0.0), eff_cap, SOFT_LIMIT_POWER);
+            cut_pre[i] = soft_limit_with_broadband_cut(
+                (-candidate).max(0.0),
+                bb_cut,
+                spectral_cut_cap,
+                SOFT_LIMIT_POWER,
+            );
+        }
     }
 
     let (boost, cut) = lipschitz_limit_signed(&boost_pre, &cut_pre, &log2_f, &slope_lim);
@@ -911,7 +1009,12 @@ fn update_correction_curve_from_residual(
             .copied()
             .unwrap_or(0.0)
             .min(0.0);
-        let g = (boost[i] - cut[i]) * band_ws[i] + prev_modal;
+        let resid = if band_ws[i] <= 0.0 {
+            0.0
+        } else {
+            boost[i] - cut[i]
+        };
+        let g = resid + prev_modal;
         correction_db[i] = g;
         correction_linear[i] = db_to_mag(g);
         predicted_db[i] = measured_smooth_db[i] + g;
@@ -1027,11 +1130,11 @@ pub fn export_experiment_report(
     );
     let _ = writeln!(
         md,
-        "| Iter | Score | Mag RMS L/R (dB) | Inter-Res Err L/R (dB) | L/R Match (dB) | XO GD L/R (ms) | T3 Delta (dB) | T4 Pre-Ring (dB) | Max Boost (dB) | C8 / C9 | Kept |"
+        "| Iter | Score | Mag RMS L/R (dB) | Inter-Res Err L/R (dB) | L/R Match (dB) | XO GD L/R (ms) | T3 Delta (dB) | T4 Pre-Ring (dB) | Max Boost (dB) | LOO Gap (dB) | C8 / C9 | Kept |"
     );
     let _ = writeln!(
         md,
-        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|:---:|"
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|:---:|"
     );
     for it in &result.iterations {
         let ir_str = format!(
@@ -1043,6 +1146,10 @@ pub fn export_experiment_report(
                 .map(|v| format!("{v:.2}"))
                 .unwrap_or_else(|| "-".to_string())
         );
+        let loo_str = it
+            .loo_gap_20_250_db
+            .map(|v| format!("{v:+.2}"))
+            .unwrap_or_else(|| "-".to_string());
         let best_mark = if it.iteration == result.best_iteration {
             "**BEST**"
         } else if it.improved {
@@ -1052,7 +1159,7 @@ pub fn export_experiment_report(
         };
         let _ = writeln!(
             md,
-            "| {} | {:.3} | {:.2} / {:.2} | {} | {:.2} | {:.3} / {:.3} | {:.2} | {:.1} | {:.2} | {} / {} | {} |",
+            "| {} | {:.3} | {:.2} / {:.2} | {} | {:.2} | {:.3} / {:.3} | {:.2} | {:.1} | {:.2} | {} | {} / {} | {} |",
             it.iteration,
             it.score,
             it.mag_rms_err_l_db,
@@ -1064,10 +1171,41 @@ pub fn export_experiment_report(
             it.t3_delta_rms_db,
             it.t4_prering_db,
             it.max_boost_db,
+            loo_str,
             if it.c8_passed { "PASS" } else { "FAIL" },
             if it.c9_passed { "PASS" } else { "FAIL" },
             best_mark
         );
+    }
+
+    if let Some(ref loo) = result.best_loo {
+        let _ = writeln!(md, "\n## 3. Leave-One-Seat-Out (LOO) Generalization\n");
+        let _ = writeln!(
+            md,
+            "- **Status:** {} (worst 20–250 Hz p95 gap `{:+.2} dB`, limit `<= +{:.2} dB`)\n",
+            if loo.passed { "PASS" } else { "FAIL" },
+            loo.worst_gap_20_250_db,
+            DEFAULT_LOO_MAX_GAP_DB
+        );
+        let _ = writeln!(
+            md,
+            "| Channel | Seats | In-Sample 20–250 p95 (dB) | LOO 20–250 p95 (dB) | Gap (dB) | LOO 250–2k p95 (dB) | LOO 2–20k mean (dB) |"
+        );
+        let _ = writeln!(md, "|:---|---:|---:|---:|---:|---:|---:|");
+        for (name, ch_opt) in [("Left", &loo.left), ("Right", &loo.right)] {
+            if let Some(ch) = ch_opt {
+                let _ = writeln!(
+                    md,
+                    "| {name} | {} | {:.2} | {:.2} | {:+.2} | {:.2} | {:.2} |",
+                    ch.seats,
+                    ch.in_sample_p95_20_250_db,
+                    ch.loo_p95_20_250_db,
+                    ch.generalization_gap_20_250_db,
+                    ch.loo_p95_250_2k_db,
+                    ch.loo_mean_2k_20k_db
+                );
+            }
+        }
     }
 
     fs::write(&report_md, md)
