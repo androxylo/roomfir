@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use roomfir_core::analysis::decay::{DecayConfig, analyze_decay};
 use roomfir_core::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
 use roomfir_core::analysis::harmonics::{HarmonicConfig, analyze_harmonics};
-use roomfir_core::analysis::resonance::{BassAnalysis, LfCornerSource, ResonanceConfig, analyze_bass};
+use roomfir_core::analysis::resonance::{
+    BassAnalysis, LfCornerSource, ResonanceConfig, analyze_bass,
+};
 use roomfir_core::analysis::smoothing::smooth_psychoacoustic;
 use roomfir_core::analysis::{LogFreqGrid, find_direct_arrival};
 use roomfir_core::config::{AdaptiveTargetConfig, PenaltyConfig, RoomfirConfig};
@@ -76,7 +78,8 @@ fn null_guard_distinguishes_min_phase_dip_from_non_min_phase_null() {
     // 1. Minimum-phase -10 dB dip at 400 Hz -> excess group delay must be near 0 cycles!
     let mp_ir = synth_min_phase_dip_ir(fs_f, 400.0, -10.0, 4.0, 16_384);
     let mp_arr = find_direct_arrival(&mp_ir, None).unwrap();
-    let mp_fdw = compute_fdw_spectrum(&mp_ir, fs, mp_arr.peak_index, &grid, &FdwConfig::default()).unwrap();
+    let mp_fdw =
+        compute_fdw_spectrum(&mp_ir, fs, mp_arr.peak_index, &grid, &FdwConfig::default()).unwrap();
     let mp_egd = compute_excess_group_delay_cycles(&mp_ir, fs, mp_arr.peak_index, &grid).unwrap();
     let mp_guard = build_null_guard(
         &grid.freqs_hz,
@@ -97,8 +100,16 @@ fn null_guard_distinguishes_min_phase_dip_from_non_min_phase_null() {
     // 2. Non-minimum-phase boundary cancellation null at 400 Hz -> large excess GD -> guarded (C4)!
     let nmp_ir = synth_non_min_phase_dip_ir(fs_f, 400.0, 16_384);
     let nmp_arr = find_direct_arrival(&nmp_ir, None).unwrap();
-    let nmp_fdw = compute_fdw_spectrum(&nmp_ir, fs, nmp_arr.peak_index, &grid, &FdwConfig::default()).unwrap();
-    let nmp_egd = compute_excess_group_delay_cycles(&nmp_ir, fs, nmp_arr.peak_index, &grid).unwrap();
+    let nmp_fdw = compute_fdw_spectrum(
+        &nmp_ir,
+        fs,
+        nmp_arr.peak_index,
+        &grid,
+        &FdwConfig::default(),
+    )
+    .unwrap();
+    let nmp_egd =
+        compute_excess_group_delay_cycles(&nmp_ir, fs, nmp_arr.peak_index, &grid).unwrap();
     let nmp_guard = build_null_guard(
         &grid.freqs_hz,
         &nmp_fdw.mag_db,
@@ -175,11 +186,16 @@ fn kirkeby_enforces_c3_boost_caps_lf_rolloff_and_c4_null_guard() {
     .unwrap();
 
     let cfg = KirkebyConfig::default();
-    let corr = design_kirkeby_magnitude(&grid.freqs_hz, &meas_db, &target, &null_guard, 48_000, &cfg)
-        .unwrap();
+    let corr =
+        design_kirkeby_magnitude(&grid.freqs_hz, &meas_db, &target, &null_guard, 48_000, &cfg)
+            .unwrap();
 
     // C3: global boost cap strictly <= +6.0 dB.
-    assert!(corr.max_boost_db <= 6.0 + 1e-9, "max_boost_db={}", corr.max_boost_db);
+    assert!(
+        corr.max_boost_db <= 6.0 + 1e-9,
+        "max_boost_db={}",
+        corr.max_boost_db
+    );
 
     // 70 Hz +10 dB peak (sigma=0.14 oct -> 43.3 dB/oct flank > S(70)=24 dB/oct) is strongly cut
     // while obeying the free-form Lipschitz slope limit (FIR-2).
@@ -252,7 +268,14 @@ fn review1_d2_d7_deep_min_phase_notch_not_guarded_and_nmp_null_strictly_zero_boo
     // decayed over 8192 samples = ~9 time constants) must NOT cepstrally alias into a false NMP flag.
     let deep_mp_ir = synth_min_phase_dip_ir(fs_f, 500.0, -40.0, 30.0, 8_192);
     let arr = find_direct_arrival(&deep_mp_ir, None).unwrap();
-    let fdw = compute_fdw_spectrum(&deep_mp_ir, fs, arr.peak_index, &grid, &FdwConfig::default()).unwrap();
+    let fdw = compute_fdw_spectrum(
+        &deep_mp_ir,
+        fs,
+        arr.peak_index,
+        &grid,
+        &FdwConfig::default(),
+    )
+    .unwrap();
     let egd = compute_excess_group_delay_cycles(&deep_mp_ir, fs, arr.peak_index, &grid).unwrap();
     let guard = build_null_guard(
         &grid.freqs_hz,
@@ -281,8 +304,16 @@ fn review1_d2_d7_deep_min_phase_notch_not_guarded_and_nmp_null_strictly_zero_boo
         rev_ir[k] += 0.04 * (-t_s / 0.06).exp() * noise;
     }
     let rev_arr = find_direct_arrival(&rev_ir, None).unwrap();
-    let rev_fdw = compute_fdw_spectrum(&rev_ir, fs, rev_arr.peak_index, &grid, &FdwConfig::default()).unwrap();
-    let rev_egd = compute_excess_group_delay_cycles(&rev_ir, fs, rev_arr.peak_index, &grid).unwrap();
+    let rev_fdw = compute_fdw_spectrum(
+        &rev_ir,
+        fs,
+        rev_arr.peak_index,
+        &grid,
+        &FdwConfig::default(),
+    )
+    .unwrap();
+    let rev_egd =
+        compute_excess_group_delay_cycles(&rev_ir, fs, rev_arr.peak_index, &grid).unwrap();
     let rev_guard = build_null_guard(
         &grid.freqs_hz,
         &rev_fdw.mag_db,
@@ -302,9 +333,18 @@ fn review1_d2_d7_deep_min_phase_notch_not_guarded_and_nmp_null_strictly_zero_boo
     let mut fr_only_mag = vec![75.0_f64; grid.len()];
     let i_600 = grid.nearest_index(600.0);
     fr_only_mag[i_600] = 65.0; // -10 dB unverified dip
-    let fr_guard = build_null_guard(&grid.freqs_hz, &fr_only_mag, None, None, &NullGuardConfig::default())
-        .unwrap();
-    assert!(fr_guard.is_non_min_phase_null[i_600], "DS4: FR-only deep dip must be conservatively guarded");
+    let fr_guard = build_null_guard(
+        &grid.freqs_hz,
+        &fr_only_mag,
+        None,
+        None,
+        &NullGuardConfig::default(),
+    )
+    .unwrap();
+    assert!(
+        fr_guard.is_non_min_phase_null[i_600],
+        "DS4: FR-only deep dip must be conservatively guarded"
+    );
 
     // D2: a non-min-phase null right at threshold (egd = 0.40 -> severity 0.76) must still get
     // strictly 0.0 dB boost (NOT +1.5 dB!) AND must NOT be cut deeper (D1).
@@ -381,15 +421,22 @@ fn local_rs225_2_mdat_kirkeby_respects_c3_and_c4() {
         let ir = m.ir.as_ref().unwrap();
         let sr = m.sample_rate_hz.unwrap();
         let arr = find_direct_arrival(ir, m.ir_peak_index).unwrap();
-        let fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, &grid, &cfg.fdw_config())
-            .unwrap();
+        let fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, &grid, &cfg.fdw_config()).unwrap();
         let smoothed = smooth_psychoacoustic(&fdw.freqs_hz, &fdw.mag_db).unwrap();
-        let decay = analyze_decay(ir, sr, arr.peak_index, &grid, &DecayConfig::default())
-            .unwrap();
-        let bass = analyze_bass(&fdw.freqs_hz, &fdw.mag_db, Some(&decay), &ResonanceConfig::default())
-            .unwrap();
-        let harm = analyze_harmonics(m.distortion.as_ref().unwrap(), &grid, &HarmonicConfig::default())
-            .unwrap();
+        let decay = analyze_decay(ir, sr, arr.peak_index, &grid, &DecayConfig::default()).unwrap();
+        let bass = analyze_bass(
+            &fdw.freqs_hz,
+            &fdw.mag_db,
+            Some(&decay),
+            &ResonanceConfig::default(),
+        )
+        .unwrap();
+        let harm = analyze_harmonics(
+            m.distortion.as_ref().unwrap(),
+            &grid,
+            &HarmonicConfig::default(),
+        )
+        .unwrap();
         let target = build_adaptive_target(
             &grid.freqs_hz,
             &bass,
@@ -400,8 +447,7 @@ fn local_rs225_2_mdat_kirkeby_respects_c3_and_c4() {
             cfg.design.max_boost_db,
         )
         .unwrap();
-        let egd = compute_excess_group_delay_cycles(ir, sr, arr.peak_index, &grid)
-            .unwrap();
+        let egd = compute_excess_group_delay_cycles(ir, sr, arr.peak_index, &grid).unwrap();
         let null_guard = build_null_guard(
             &grid.freqs_hz,
             &fdw.mag_db,
@@ -411,15 +457,9 @@ fn local_rs225_2_mdat_kirkeby_respects_c3_and_c4() {
         )
         .unwrap();
         let k_cfg = KirkebyConfig::from(&cfg.design);
-        let corr = design_kirkeby_magnitude(
-            &grid.freqs_hz,
-            &smoothed,
-            &target,
-            &null_guard,
-            sr,
-            &k_cfg,
-        )
-        .unwrap();
+        let corr =
+            design_kirkeby_magnitude(&grid.freqs_hz, &smoothed, &target, &null_guard, sr, &k_cfg)
+                .unwrap();
 
         let guarded_count = null_guard
             .is_non_min_phase_null

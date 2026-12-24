@@ -16,9 +16,7 @@ use roomfir_core::report::verify_filter_wav;
 use roomfir_core::xover::XO_PROJECT_SCHEMA;
 use roomfir_core::xover::digest::compute_and_store_digest;
 use roomfir_core::xover::ingest::{ImportMappingItem, import_measurements};
-use roomfir_core::xover::pair_fir::{
-    PairFirRequest, design_pair_matching_fir, verify_pair_fir,
-};
+use roomfir_core::xover::pair_fir::{PairFirRequest, design_pair_matching_fir, verify_pair_fir};
 use roomfir_core::xover::provenance::now_utc_iso8601;
 use roomfir_core::xover::schema::{
     AuthorKind, BandPlanSpec, CrossoverPoint, DriverMounting, DriverSpec, MeasurementDefaults,
@@ -190,8 +188,24 @@ fn x12_corrects_lr_driver_spread_under_0_25_db_loads_in_ap_dsp_and_verifies() {
     write_fr_curve(&fl, l_spl);
     write_fr_curve(&fr, r_spl);
 
-    import_fr(&store, &fl, Side::Left, Some("S0001"), MeasurementKind::Summed, vec!["woofer", "tweeter"], None);
-    import_fr(&store, &fr, Side::Right, Some("S0002"), MeasurementKind::Summed, vec!["woofer", "tweeter"], None);
+    import_fr(
+        &store,
+        &fl,
+        Side::Left,
+        Some("S0001"),
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+    );
+    import_fr(
+        &store,
+        &fr,
+        Side::Right,
+        Some("S0002"),
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+    );
 
     let req = PairFirRequest {
         band_hz: [200.0, 16_000.0],
@@ -220,7 +234,14 @@ fn x12_corrects_lr_driver_spread_under_0_25_db_loads_in_ap_dsp_and_verifies() {
     assert!(store.root().join(&mf.files.right_wav).is_file());
     assert!(wav384.is_file());
     assert!(store.root().join(&mf.files.stereo_352800_wav).is_file());
-    assert!(store.root().join("fir").join(&mf.id).join("fir.yaml").is_file());
+    assert!(
+        store
+            .root()
+            .join("fir")
+            .join(&mf.id)
+            .join("fir.yaml")
+            .is_file()
+    );
 
     let ver_wav = verify_filter_wav(&wav384)
         .expect("verify_filter_wav must verify exported 384k stereo pair-matching FIR");
@@ -233,8 +254,24 @@ fn x12_corrects_lr_driver_spread_under_0_25_db_loads_in_ap_dsp_and_verifies() {
     let fr_post = data.join("R_sum_post.txt");
     write_fr_curve(&fl_post, |f| 0.5 * (l_spl(f) + r_spl(f)) + 0.05);
     write_fr_curve(&fr_post, |f| 0.5 * (l_spl(f) + r_spl(f)) - 0.05);
-    import_fr(&store, &fl_post, Side::Left, Some("S0001"), MeasurementKind::Summed, vec!["woofer", "tweeter"], Some(&mf.id));
-    import_fr(&store, &fr_post, Side::Right, Some("S0002"), MeasurementKind::Summed, vec!["woofer", "tweeter"], Some(&mf.id));
+    import_fr(
+        &store,
+        &fl_post,
+        Side::Left,
+        Some("S0001"),
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        Some(&mf.id),
+    );
+    import_fr(
+        &store,
+        &fr_post,
+        Side::Right,
+        Some("S0002"),
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        Some(&mf.id),
+    );
 
     let ver = verify_pair_fir(&store, &mf.id, Some("P1"), AuthorKind::Mcp)
         .expect("verify_pair_fir should succeed");
@@ -263,8 +300,24 @@ fn x12_enforces_cap_no_boost_into_null_and_network_fault_refusal_guards() {
     let fr1 = d1.join("R_flat.txt");
     write_fr_curve(&fl1, l_null);
     write_fr_curve(&fr1, r_flat);
-    import_fr(&store1, &fl1, Side::Left, Some("S0001"), MeasurementKind::Summed, vec!["woofer", "tweeter"], None);
-    import_fr(&store1, &fr1, Side::Right, Some("S0002"), MeasurementKind::Summed, vec!["woofer", "tweeter"], None);
+    import_fr(
+        &store1,
+        &fl1,
+        Side::Left,
+        Some("S0001"),
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+    );
+    import_fr(
+        &store1,
+        &fr1,
+        Side::Right,
+        Some("S0002"),
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+    );
 
     // D2-6 / D-13: 4.38 dB mismatch (> 3.0 dB FIR cap -> !fir_friendly) MUST be refused unless forced!
     let req1_unforced = PairFirRequest {
@@ -273,8 +326,8 @@ fn x12_enforces_cap_no_boost_into_null_and_network_fault_refusal_guards() {
         force_ignore_network_fault: false,
         ..PairFirRequest::default()
     };
-    let unforced_err = design_pair_matching_fir(&store1, &req1_unforced, AuthorKind::Cli)
-        .unwrap_err();
+    let unforced_err =
+        design_pair_matching_fir(&store1, &req1_unforced, AuthorKind::Cli).unwrap_err();
     assert!(
         unforced_err.contains("NOT FIR-friendly"),
         "D2-6: !fir_friendly mismatch must be refused unless forced, got: {unforced_err}"
@@ -333,17 +386,81 @@ fn x12_enforces_cap_no_boost_into_null_and_network_fault_refusal_guards() {
     write_fr_curve(&ts_r, faulty_r);
     write_fr_curve(&sum_r, faulty_r);
 
-    import_fr(&store2, &wn_l, Side::Left, None, MeasurementKind::DriverNaked, vec!["woofer"], None);
-    import_fr(&store2, &wn_r, Side::Right, None, MeasurementKind::DriverNaked, vec!["woofer"], None);
-    import_fr(&store2, &tn_l, Side::Left, None, MeasurementKind::DriverNaked, vec!["tweeter"], None);
-    import_fr(&store2, &tn_r, Side::Right, None, MeasurementKind::DriverNaked, vec!["tweeter"], None);
-    import_fr(&store2, &ts_l, Side::Left, Some("S0001"), MeasurementKind::DriverSolo, vec!["tweeter"], None);
-    import_fr(&store2, &ts_r, Side::Right, Some("S0002"), MeasurementKind::DriverSolo, vec!["tweeter"], None);
-    import_fr(&store2, &sum_l, Side::Left, Some("S0001"), MeasurementKind::Summed, vec!["woofer", "tweeter"], None);
-    import_fr(&store2, &sum_r, Side::Right, Some("S0002"), MeasurementKind::Summed, vec!["woofer", "tweeter"], None);
+    import_fr(
+        &store2,
+        &wn_l,
+        Side::Left,
+        None,
+        MeasurementKind::DriverNaked,
+        vec!["woofer"],
+        None,
+    );
+    import_fr(
+        &store2,
+        &wn_r,
+        Side::Right,
+        None,
+        MeasurementKind::DriverNaked,
+        vec!["woofer"],
+        None,
+    );
+    import_fr(
+        &store2,
+        &tn_l,
+        Side::Left,
+        None,
+        MeasurementKind::DriverNaked,
+        vec!["tweeter"],
+        None,
+    );
+    import_fr(
+        &store2,
+        &tn_r,
+        Side::Right,
+        None,
+        MeasurementKind::DriverNaked,
+        vec!["tweeter"],
+        None,
+    );
+    import_fr(
+        &store2,
+        &ts_l,
+        Side::Left,
+        Some("S0001"),
+        MeasurementKind::DriverSolo,
+        vec!["tweeter"],
+        None,
+    );
+    import_fr(
+        &store2,
+        &ts_r,
+        Side::Right,
+        Some("S0002"),
+        MeasurementKind::DriverSolo,
+        vec!["tweeter"],
+        None,
+    );
+    import_fr(
+        &store2,
+        &sum_l,
+        Side::Left,
+        Some("S0001"),
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+    );
+    import_fr(
+        &store2,
+        &sum_r,
+        Side::Right,
+        Some("S0002"),
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+    );
 
-    let err = design_pair_matching_fir(&store2, &PairFirRequest::default(), AuthorKind::Cli)
-        .unwrap_err();
+    let err =
+        design_pair_matching_fir(&store2, &PairFirRequest::default(), AuthorKind::Cli).unwrap_err();
     assert!(
         err.to_ascii_lowercase().contains("network fault"),
         "expected network-fault refusal, got: {err}"
@@ -353,7 +470,10 @@ fn x12_enforces_cap_no_boost_into_null_and_network_fault_refusal_guards() {
     let comp_count = fs::read_dir(&comp_dir)
         .map(|it| it.flatten().count())
         .unwrap_or(0);
-    assert_eq!(comp_count, 0, "D-16: refused pair FIR must not persist side-effect comparisons");
+    assert_eq!(
+        comp_count, 0,
+        "D-16: refused pair FIR must not persist side-effect comparisons"
+    );
 
     // D-19: NaN band_hz / smoothing_oct rejected
     let bad_nan = PairFirRequest {
@@ -397,18 +517,89 @@ fn r5_verify_pair_fir_unchanged_is_not_improved_and_stopband_tolerance_not_fault
     write_fr_curve(&sum_l, l_spl);
     write_fr_curve(&sum_r, r_spl);
 
-    import_fr(&store, &wn_l, Side::Left, None, MeasurementKind::DriverNaked, vec!["woofer"], None);
-    import_fr(&store, &wn_r, Side::Right, None, MeasurementKind::DriverNaked, vec!["woofer"], None);
-    import_fr(&store, &tn_l, Side::Left, None, MeasurementKind::DriverNaked, vec!["tweeter"], None);
-    import_fr(&store, &tn_r, Side::Right, None, MeasurementKind::DriverNaked, vec!["tweeter"], None);
-    import_fr(&store, &ts_l, Side::Left, Some("S0001"), MeasurementKind::DriverSolo, vec!["tweeter"], None);
-    import_fr(&store, &ts_r, Side::Right, Some("S0002"), MeasurementKind::DriverSolo, vec!["tweeter"], None);
-    import_fr(&store, &sum_l, Side::Left, Some("S0001"), MeasurementKind::Summed, vec!["woofer", "tweeter"], None);
-    import_fr(&store, &sum_r, Side::Right, Some("S0002"), MeasurementKind::Summed, vec!["woofer", "tweeter"], None);
+    import_fr(
+        &store,
+        &wn_l,
+        Side::Left,
+        None,
+        MeasurementKind::DriverNaked,
+        vec!["woofer"],
+        None,
+    );
+    import_fr(
+        &store,
+        &wn_r,
+        Side::Right,
+        None,
+        MeasurementKind::DriverNaked,
+        vec!["woofer"],
+        None,
+    );
+    import_fr(
+        &store,
+        &tn_l,
+        Side::Left,
+        None,
+        MeasurementKind::DriverNaked,
+        vec!["tweeter"],
+        None,
+    );
+    import_fr(
+        &store,
+        &tn_r,
+        Side::Right,
+        None,
+        MeasurementKind::DriverNaked,
+        vec!["tweeter"],
+        None,
+    );
+    import_fr(
+        &store,
+        &ts_l,
+        Side::Left,
+        Some("S0001"),
+        MeasurementKind::DriverSolo,
+        vec!["tweeter"],
+        None,
+    );
+    import_fr(
+        &store,
+        &ts_r,
+        Side::Right,
+        Some("S0002"),
+        MeasurementKind::DriverSolo,
+        vec!["tweeter"],
+        None,
+    );
+    import_fr(
+        &store,
+        &sum_l,
+        Side::Left,
+        Some("S0001"),
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+    );
+    import_fr(
+        &store,
+        &sum_r,
+        Side::Right,
+        Some("S0002"),
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+    );
 
-    let pm = evaluate_pair_match(&store, MeasurementKind::Summed, "P1", None, None, AuthorKind::Cli)
-        .unwrap()
-        .value;
+    let pm = evaluate_pair_match(
+        &store,
+        MeasurementKind::Summed,
+        "P1",
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
     assert!(
         !pm.suspected_network_fault,
         "D-3: deep stopband cap tolerance must NOT flag suspected_network_fault: {:?}",
@@ -427,14 +618,29 @@ fn r5_verify_pair_fir_unchanged_is_not_improved_and_stopband_tolerance_not_fault
     .value;
 
     // D-2: Re-importing UNCHANGED curves tagged with fir=<id> MUST report improved=false!
-    import_fr(&store, &sum_l, Side::Left, Some("S0001"), MeasurementKind::Summed, vec!["woofer", "tweeter"], Some(&mf.id));
-    import_fr(&store, &sum_r, Side::Right, Some("S0002"), MeasurementKind::Summed, vec!["woofer", "tweeter"], Some(&mf.id));
+    import_fr(
+        &store,
+        &sum_l,
+        Side::Left,
+        Some("S0001"),
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        Some(&mf.id),
+    );
+    import_fr(
+        &store,
+        &sum_r,
+        Side::Right,
+        Some("S0002"),
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        Some(&mf.id),
+    );
     let ver = verify_pair_fir(&store, &mf.id, Some("P1"), AuthorKind::Cli).unwrap();
     assert!(
         !ver.improved,
         "D-2: verify_pair_fir on unchanged curves must report improved=false (before={}, after={})",
-        ver.before_rms_db,
-        ver.measured_after_rms_db
+        ver.before_rms_db, ver.measured_after_rms_db
     );
     assert!(
         (ver.before_rms_db - ver.measured_after_rms_db).abs() < 0.05,

@@ -103,27 +103,28 @@ pub fn build_measurement_plan(
     };
 
     let mut steps: Vec<MeasurementStep> = Vec::new();
-    let mut push_step = |target: [f64; 3], label: &str, rationale: String, purpose: MeasurementPurpose| {
-        // Avoid duplicate positions within 6 cm.
-        if steps.iter().any(|s| {
-            let dx = s.target_position_m[0] - target[0];
-            let dy = s.target_position_m[1] - target[1];
-            let dz = s.target_position_m[2] - target[2];
-            (dx * dx + dy * dy + dz * dz).sqrt() < 0.06
-        }) {
-            return;
-        }
-        let idx = steps.len() + 1;
-        steps.push(MeasurementStep {
-            step_index: idx,
-            target_position_m: target,
-            coordinates_absolute: abs_coords,
-            label: label.to_string(),
-            rationale,
-            purpose,
-            recommended_mic_angle_deg: 90.0,
-        });
-    };
+    let mut push_step =
+        |target: [f64; 3], label: &str, rationale: String, purpose: MeasurementPurpose| {
+            // Avoid duplicate positions within 6 cm.
+            if steps.iter().any(|s| {
+                let dx = s.target_position_m[0] - target[0];
+                let dy = s.target_position_m[1] - target[1];
+                let dz = s.target_position_m[2] - target[2];
+                (dx * dx + dy * dy + dz * dz).sqrt() < 0.06
+            }) {
+                return;
+            }
+            let idx = steps.len() + 1;
+            steps.push(MeasurementStep {
+                step_index: idx,
+                target_position_m: target,
+                coordinates_absolute: abs_coords,
+                label: label.to_string(),
+                rationale,
+                purpose,
+                recommended_mic_angle_deg: 90.0,
+            });
+        };
 
     // Always anchor on the primary listening seat first.
     push_step(
@@ -149,7 +150,8 @@ pub fn build_measurement_plan(
         push(
             place(0.0, -0.25, 0.05),
             "forward_25cm",
-            "25 cm forward (+5 cm ear-height variation) to sample depth-axis standing-wave shifts.".to_string(),
+            "25 cm forward (+5 cm ear-height variation) to sample depth-axis standing-wave shifts."
+                .to_string(),
             MeasurementPurpose::SpatialAverage,
         );
         push(
@@ -160,7 +162,12 @@ pub fn build_measurement_plan(
         );
     };
 
-    let add_null_localization = |push: &mut dyn FnMut([f64; 3], &str, String, MeasurementPurpose)| {
+    let add_null_localization = |push: &mut dyn FnMut(
+        [f64; 3],
+        &str,
+        String,
+        MeasurementPurpose,
+    )| {
         // Choose axis based on strongest flagged mode or lowest flagged null frequency.
         let axis = flagged_modes
             .iter()
@@ -210,7 +217,12 @@ pub fn build_measurement_plan(
             let corner = clamp_inside_room([0.25, g.dims_m[1] - 0.25, 0.25], g.dims_m, 0.20);
             let mode_desc = modes
                 .first()
-                .map(|m| format!("{:.1} Hz ({},{},{})", m.freq_hz, m.order.0, m.order.1, m.order.2))
+                .map(|m| {
+                    format!(
+                        "{:.1} Hz ({},{},{})",
+                        m.freq_hz, m.order.0, m.order.1, m.order.2
+                    )
+                })
                 .unwrap_or_else(|| "lowest axial room modes".to_string());
             push(
                 corner,
@@ -241,7 +253,12 @@ pub fn build_measurement_plan(
         }
     };
 
-    let add_reflection_check = |push: &mut dyn FnMut([f64; 3], &str, String, MeasurementPurpose)| {
+    let add_reflection_check = |push: &mut dyn FnMut(
+        [f64; 3],
+        &str,
+        String,
+        MeasurementPurpose,
+    )| {
         if let Some(g) = geom {
             // Probe closer to nearer side wall so side-wall ETC peak shifts cleanly earlier in time.
             let nearer_left = g.listener_m[0] <= g.dims_m[0] * 0.5;
@@ -259,7 +276,8 @@ pub fn build_measurement_plan(
             push(
                 place(-0.35, 0.0, 0.0),
                 "side_reflection_probe",
-                "35 cm lateral shift to confirm early side-wall ETC reflection arrival shift.".to_string(),
+                "35 cm lateral shift to confirm early side-wall ETC reflection arrival shift."
+                    .to_string(),
                 MeasurementPurpose::ReflectionCheck,
             );
         }

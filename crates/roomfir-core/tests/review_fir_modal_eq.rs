@@ -28,7 +28,14 @@ use roomfir_core::target::build_adaptive_target;
 
 const LN_1000: f64 = 3.0 * std::f64::consts::LN_10;
 
-fn synth_peaking_ir(fs: f64, f0_hz: f64, gain_db: f64, q: f64, len: usize, peak_idx: usize) -> Vec<f64> {
+fn synth_peaking_ir(
+    fs: f64,
+    f0_hz: f64,
+    gain_db: f64,
+    q: f64,
+    len: usize,
+    peak_idx: usize,
+) -> Vec<f64> {
     let a = 10.0_f64.powf(gain_db / 40.0);
     let w0 = 2.0 * PI * f0_hz / fs;
     let alpha = w0.sin() / (2.0 * q);
@@ -67,8 +74,10 @@ fn fft_convolve(a: &[f64], b: &[f64]) -> Vec<f64> {
     let mut sa = r2c.make_output_vec();
     let mut sb = r2c.make_output_vec();
     let mut scratch = r2c.make_scratch_vec();
-    r2c.process_with_scratch(&mut fa, &mut sa, &mut scratch).unwrap();
-    r2c.process_with_scratch(&mut fb, &mut sb, &mut scratch).unwrap();
+    r2c.process_with_scratch(&mut fa, &mut sa, &mut scratch)
+        .unwrap();
+    r2c.process_with_scratch(&mut fb, &mut sb, &mut scratch)
+        .unwrap();
     for (xa, xb) in sa.iter_mut().zip(sb.iter()) {
         *xa *= *xb;
     }
@@ -77,7 +86,8 @@ fn fft_convolve(a: &[f64], b: &[f64]) -> Vec<f64> {
     sa[nyq].im = 0.0;
     let mut out = vec![0.0_f64; k];
     let mut scratch_inv = c2r.make_scratch_vec();
-    c2r.process_with_scratch(&mut sa, &mut out, &mut scratch_inv).unwrap();
+    c2r.process_with_scratch(&mut sa, &mut out, &mut scratch_inv)
+        .unwrap();
     let inv_k = 1.0 / (k as f64);
     out.truncate(out_len);
     for v in &mut out {
@@ -96,7 +106,8 @@ fn late_ratio_db(ir: &[f64], sr: u32, f0_hz: f64, t_late_s: f64, rel_bw: f64) ->
     buf[..ir.len()].copy_from_slice(ir);
     let mut spec = r2c.make_output_vec();
     let mut scratch = r2c.make_scratch_vec();
-    r2c.process_with_scratch(&mut buf, &mut spec, &mut scratch).unwrap();
+    r2c.process_with_scratch(&mut buf, &mut spec, &mut scratch)
+        .unwrap();
     let bin_hz = fs / (k as f64);
     let sigma = rel_bw * f0_hz;
     for (j, bin) in spec.iter_mut().enumerate() {
@@ -109,7 +120,8 @@ fn late_ratio_db(ir: &[f64], sr: u32, f0_hz: f64, t_late_s: f64, rel_bw: f64) ->
     let nyq = spec.len() - 1;
     spec[nyq].im = 0.0;
     let mut scratch_inv = c2r.make_scratch_vec();
-    c2r.process_with_scratch(&mut spec, &mut buf, &mut scratch_inv).unwrap();
+    c2r.process_with_scratch(&mut spec, &mut buf, &mut scratch_inv)
+        .unwrap();
     let inv_k = 1.0 / (k as f64);
     let y: Vec<f64> = buf[..ir.len()].iter().map(|v| v * inv_k).collect();
     let pk = ir
@@ -209,8 +221,14 @@ fn modal_notch_unclamped() {
         q_mode: Some(30.0),
         fallback_q: 25.0,
     }];
-    let modal_deep =
-        design_modal_eq(&grid.freqs_hz, &seats, &target.target_db, &cand_deep, &modal_cfg).unwrap();
+    let modal_deep = design_modal_eq(
+        &grid.freqs_hz,
+        &seats,
+        &target.target_db,
+        &cand_deep,
+        &modal_cfg,
+    )
+    .unwrap();
     assert_eq!(modal_deep.notches.len(), 1);
     let notch = modal_deep.notches[0];
     assert!(
@@ -286,9 +304,14 @@ fn modal_notch_unclamped() {
         q_mode: Some(18.0),
         fallback_q: 20.0,
     }];
-    let modal_b =
-        design_modal_eq(&grid.freqs_hz, &seats_b, &target.target_db, &cand_decay, &modal_cfg)
-            .unwrap();
+    let modal_b = design_modal_eq(
+        &grid.freqs_hz,
+        &seats_b,
+        &target.target_db,
+        &cand_decay,
+        &modal_cfg,
+    )
+    .unwrap();
     assert_eq!(modal_b.notches.len(), 1);
     assert!(
         modal_b.notches[0].depth_db > modal_b.notches[0].seat_excess_p25_db,
@@ -445,8 +468,8 @@ fn modal_decay_shortened() {
             .expect("single 48k FIR");
     let after_single = fft_convolve(&ir_mode, &fir_single);
     let t20_before = estimate_narrowband_t20_s(&ir_mode, sr, f0, 0.08).expect("single before T20");
-    let t20_after =
-        estimate_narrowband_t20_s(&after_single[..ir_mode.len()], sr, f0, 0.08).expect("single after T20");
+    let t20_after = estimate_narrowband_t20_s(&after_single[..ir_mode.len()], sr, f0, 0.08)
+        .expect("single after T20");
     assert!(
         t20_after <= 1.3 * cfg.design.modal_t60_target_s,
         "expected corrected T20 <= {:.3} s (before={t20_before:.3} s), got {t20_after:.3} s",

@@ -106,8 +106,12 @@ pub fn expand_way(way_id: &str, way: &WaySpec) -> Result<ExpandedWay, String> {
             NetworkItem::Series(el) => {
                 let source_id = el.id.clone().unwrap_or_else(|| format!("series_{idx}"));
                 match el.bypassed {
-                    Some(BypassMode::Short) => elements.push(ExpandedElement::ShortSeries { source_id }),
-                    Some(BypassMode::Open) => elements.push(ExpandedElement::OpenSeries { source_id }),
+                    Some(BypassMode::Short) => {
+                        elements.push(ExpandedElement::ShortSeries { source_id })
+                    }
+                    Some(BypassMode::Open) => {
+                        elements.push(ExpandedElement::OpenSeries { source_id })
+                    }
                     None => {
                         let resolved = resolve_impedance_expr(
                             &el.series,
@@ -223,9 +227,10 @@ fn expand_block(
     // immediately preceding series element rather than inserting a standalone series/shunt branch).
     if let Some(mode) = block.bypassed {
         if block.block == BlockKind::BypassCap {
-            let Some(prev_series) = out.last_mut().filter(|el| {
-                matches!(el, ExpandedElement::Series { .. })
-            }) else {
+            let Some(prev_series) = out
+                .last_mut()
+                .filter(|el| matches!(el, ExpandedElement::Series { .. }))
+            else {
                 return Err(format!(
                     "bypass_cap '{way_id}.{}' must immediately follow a series element to parallel with",
                     block.id
@@ -271,16 +276,24 @@ fn expand_block(
 
     let get_part = |name: &str, expected: QuantityKind| -> Result<ResolvedImp, String> {
         let expr = block.parts.get(name).ok_or_else(|| {
-            format!("block '{way_id}.{}' missing required part '{name}'", block.id)
+            format!(
+                "block '{way_id}.{}' missing required part '{name}'",
+                block.id
+            )
         })?;
-        resolve_impedance_expr(expr, &format!("{way_id}.{}.{name}", block.id), Some(expected))
+        resolve_impedance_expr(
+            expr,
+            &format!("{way_id}.{}.{name}", block.id),
+            Some(expected),
+        )
     };
 
     match block.block {
         BlockKind::Lowpass | BlockKind::Highpass => {
-            let order = block.order.ok_or_else(|| {
-                format!("block '{way_id}.{}' missing filter order", block.id)
-            })? as usize;
+            let order = block
+                .order
+                .ok_or_else(|| format!("block '{way_id}.{}' missing filter order", block.id))?
+                as usize;
             if !(1..=4).contains(&order) {
                 return Err(format!(
                     "block '{way_id}.{}' order {order} out of range 1..=4",
@@ -443,9 +456,10 @@ fn expand_block(
             let cap = get_part("C", QuantityKind::Capacitance)?;
             // A-9: BypassCap must parallel the IMMEDIATELY preceding series element (not skip
             // across intervening shunt/netlist elements).
-            let Some(prev_series) = out.last_mut().filter(|el| {
-                matches!(el, ExpandedElement::Series { .. })
-            }) else {
+            let Some(prev_series) = out
+                .last_mut()
+                .filter(|el| matches!(el, ExpandedElement::Series { .. }))
+            else {
                 return Err(format!(
                     "bypass_cap '{way_id}.{}' must immediately follow a series element to parallel with",
                     block.id
@@ -482,10 +496,7 @@ fn expand_block(
             Some(JumperMode::Short) => out.push(ExpandedElement::ShortSeries { source_id }),
             Some(JumperMode::Open) => out.push(ExpandedElement::OpenSeries { source_id }),
             None => {
-                return Err(format!(
-                    "jumper block '{way_id}.{}' missing mode",
-                    block.id
-                ));
+                return Err(format!("jumper block '{way_id}.{}' missing mode", block.id));
             }
         },
     }
@@ -506,11 +517,7 @@ enum ResolvedImp {
     Open,
 }
 
-fn push_series_resolved(
-    out: &mut Vec<ExpandedElement>,
-    source_id: String,
-    resolved: ResolvedImp,
-) {
+fn push_series_resolved(out: &mut Vec<ExpandedElement>, source_id: String, resolved: ResolvedImp) {
     match resolved {
         ResolvedImp::Short => out.push(ExpandedElement::ShortSeries { source_id }),
         ResolvedImp::Open => out.push(ExpandedElement::OpenSeries { source_id }),

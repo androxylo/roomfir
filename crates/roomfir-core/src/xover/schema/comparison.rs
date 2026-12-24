@@ -5,9 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::xover::schema::{
-    ChangeOp, ConfidenceLevel, MeasurementKind, ProblemsDelta, Side,
-};
+use crate::xover::schema::{ChangeOp, ConfidenceLevel, MeasurementKind, ProblemsDelta, Side};
 
 pub const XO_COMPARISON_SCHEMA: &str = "roomfir.xo_comparison/1";
 

@@ -118,7 +118,10 @@ impl RoomfirConfig {
     /// Validate all numerical bounds and invariants (M5).
     pub fn validate(&self) -> Result<(), String> {
         if !self.fdw.cycles.is_finite() || self.fdw.cycles <= 0.0 || self.fdw.cycles > 200.0 {
-            return Err(format!("fdw.cycles must be in (0, 200], got {}", self.fdw.cycles));
+            return Err(format!(
+                "fdw.cycles must be in (0, 200], got {}",
+                self.fdw.cycles
+            ));
         }
         if !self.fdw.min_window_ms.is_finite()
             || !self.fdw.max_window_ms.is_finite()
@@ -130,13 +133,17 @@ impl RoomfirConfig {
                 self.fdw.min_window_ms, self.fdw.max_window_ms
             ));
         }
-        if !self.target.bass_bump_db.is_finite() || !(-6.0..=12.0).contains(&self.target.bass_bump_db) {
+        if !self.target.bass_bump_db.is_finite()
+            || !(-6.0..=12.0).contains(&self.target.bass_bump_db)
+        {
             return Err(format!(
                 "target.bass_bump_db must be in [-6, 12], got {}",
                 self.target.bass_bump_db
             ));
         }
-        if !self.target.bass_shelf_hz.is_finite() || !(30.0..=500.0).contains(&self.target.bass_shelf_hz) {
+        if !self.target.bass_shelf_hz.is_finite()
+            || !(30.0..=500.0).contains(&self.target.bass_shelf_hz)
+        {
             return Err(format!(
                 "target.bass_shelf_hz must be in [30, 500], got {}",
                 self.target.bass_shelf_hz
@@ -221,10 +228,22 @@ impl RoomfirConfig {
             ));
         }
         for (name, v) in [
-            ("penalties.max_bass_resonance_penalty_db", self.penalties.max_bass_resonance_penalty_db),
-            ("penalties.max_decay_penalty_db", self.penalties.max_decay_penalty_db),
-            ("penalties.max_harmonic_penalty_db", self.penalties.max_harmonic_penalty_db),
-            ("penalties.max_total_annoyance_penalty_db", self.penalties.max_total_annoyance_penalty_db),
+            (
+                "penalties.max_bass_resonance_penalty_db",
+                self.penalties.max_bass_resonance_penalty_db,
+            ),
+            (
+                "penalties.max_decay_penalty_db",
+                self.penalties.max_decay_penalty_db,
+            ),
+            (
+                "penalties.max_harmonic_penalty_db",
+                self.penalties.max_harmonic_penalty_db,
+            ),
+            (
+                "penalties.max_total_annoyance_penalty_db",
+                self.penalties.max_total_annoyance_penalty_db,
+            ),
         ] {
             if !v.is_finite() || !(0.0..=12.0).contains(&v) {
                 return Err(format!("{name} must be in [0, 12] dB, got {v}"));
@@ -257,7 +276,9 @@ impl RoomfirConfig {
                 self.penalties.block_boost_above_score
             ));
         }
-        if !self.design.max_boost_db.is_finite() || !(0.0..=15.0).contains(&self.design.max_boost_db) {
+        if !self.design.max_boost_db.is_finite()
+            || !(0.0..=15.0).contains(&self.design.max_boost_db)
+        {
             return Err(format!(
                 "design.max_boost_db must be in [0, 15], got {}",
                 self.design.max_boost_db
@@ -307,7 +328,8 @@ impl RoomfirConfig {
                 self.design.modal_max_cut_db
             ));
         }
-        if !self.design.modal_max_q.is_finite() || !(2.0..=80.0).contains(&self.design.modal_max_q) {
+        if !self.design.modal_max_q.is_finite() || !(2.0..=80.0).contains(&self.design.modal_max_q)
+        {
             return Err(format!(
                 "design.modal_max_q must be in [2, 80], got {}",
                 self.design.modal_max_q
@@ -339,7 +361,10 @@ impl RoomfirConfig {
                 self.design.corr_min_hz, self.design.corr_max_hz
             ));
         }
-        if self.design.taps < 16_384 || !self.design.taps.is_power_of_two() || self.design.taps > (1 << 20) {
+        if self.design.taps < 16_384
+            || !self.design.taps.is_power_of_two()
+            || self.design.taps > (1 << 20)
+        {
             return Err(format!(
                 "design.taps must be a power of two in [16384, 1048576], got {}",
                 self.design.taps
@@ -726,13 +751,17 @@ impl Default for VerifyConfig {
 
 impl VerifyConfig {
     pub fn validate(&self) -> Result<(), String> {
-        if !self.default_mic_angle_deg.is_finite() || !(0.0..=180.0).contains(&self.default_mic_angle_deg) {
+        if !self.default_mic_angle_deg.is_finite()
+            || !(0.0..=180.0).contains(&self.default_mic_angle_deg)
+        {
             return Err(format!(
                 "verify.default_mic_angle_deg must be in [0, 180], got {}",
                 self.default_mic_angle_deg
             ));
         }
-        if !self.max_sweep_level_dbfs.is_finite() || !(-40.0..=-1.0).contains(&self.max_sweep_level_dbfs) {
+        if !self.max_sweep_level_dbfs.is_finite()
+            || !(-40.0..=-1.0).contains(&self.max_sweep_level_dbfs)
+        {
             return Err(format!(
                 "verify.max_sweep_level_dbfs must be in [-40, -1], got {}",
                 self.max_sweep_level_dbfs
@@ -766,8 +795,14 @@ impl VerifyConfig {
         }
         for (name, val) in [
             ("verify.t1_bypass_tol_db", self.t1_bypass_tol_db),
-            ("verify.t2_above_schroeder_tol_db", self.t2_above_schroeder_tol_db),
-            ("verify.t2_below_schroeder_tol_db", self.t2_below_schroeder_tol_db),
+            (
+                "verify.t2_above_schroeder_tol_db",
+                self.t2_above_schroeder_tol_db,
+            ),
+            (
+                "verify.t2_below_schroeder_tol_db",
+                self.t2_below_schroeder_tol_db,
+            ),
             ("verify.t3_delta_rms_tol_db", self.t3_delta_rms_tol_db),
             ("verify.t4_max_excess_gd_ms", self.t4_max_excess_gd_ms),
             ("verify.t6_lr_level_tol_db", self.t6_lr_level_tol_db),
@@ -778,7 +813,8 @@ impl VerifyConfig {
                 return Err(format!("{name} must be finite and > 0, got {val}"));
             }
         }
-        if !self.t4_max_prering_db.is_finite() || !(-120.0..=0.0).contains(&self.t4_max_prering_db) {
+        if !self.t4_max_prering_db.is_finite() || !(-120.0..=0.0).contains(&self.t4_max_prering_db)
+        {
             return Err(format!(
                 "verify.t4_max_prering_db must be in [-120, 0], got {}",
                 self.t4_max_prering_db
@@ -813,7 +849,9 @@ impl RoomGeometryConfig {
     pub fn validate(&self) -> Result<(), String> {
         for (axis, &d) in ["width", "depth", "height"].iter().zip(self.dims_m.iter()) {
             if !d.is_finite() || !(0.5..=50.0).contains(&d) {
-                return Err(format!("geometry.dims_m {axis} must be in [0.5, 50] m, got {d}"));
+                return Err(format!(
+                    "geometry.dims_m {axis} must be in [0.5, 50] m, got {d}"
+                ));
             }
         }
         for (name, pt) in [

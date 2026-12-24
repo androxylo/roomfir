@@ -759,8 +759,8 @@ impl GoldenScenarios {
         let delay_mid = (3.6 / 360.0) / fc_low;
 
         // Set tweeter delay so the phase error at 3000 Hz relative to mid is exactly 30°.
-        let mid_at_high = mid_filter.eval(fc_high)
-            * Complex64::from_polar(1.0, -2.0 * PI * fc_high * delay_mid);
+        let mid_at_high =
+            mid_filter.eval(fc_high) * Complex64::from_polar(1.0, -2.0 * PI * fc_high * delay_mid);
         let tw_zero_at_high = tweeter_filter.eval(fc_high);
         let target_lag_rad = (tw_zero_at_high / mid_at_high).arg() + 30.0_f64.to_radians();
         let delay_tw = target_lag_rad.rem_euclid(2.0 * PI) / (2.0 * PI * fc_high);

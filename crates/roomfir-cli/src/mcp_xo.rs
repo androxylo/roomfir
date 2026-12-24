@@ -25,9 +25,7 @@ use roomfir_core::xover::digest::{
     refresh_digests,
 };
 use roomfir_core::xover::impedance_fit::{estimate_driver_impedance, load_impedance_estimate};
-use roomfir_core::xover::ingest::{
-    ImportMappingItem, list_measurements, list_source_entries,
-};
+use roomfir_core::xover::ingest::{ImportMappingItem, list_measurements, list_source_entries};
 use roomfir_core::xover::null_test::evaluate_null_test;
 use roomfir_core::xover::pair::evaluate_pair_match;
 use roomfir_core::xover::pair_fir::{
@@ -40,8 +38,7 @@ use roomfir_core::xover::problems::{
 };
 use roomfir_core::xover::provenance::now_utc_iso8601;
 use roomfir_core::xover::repo::{
-    LfsPolicy, RepoGitConfig, XoRepoConfig, init_projects_repo, resolve_xo_root,
-    sync_projects_repo,
+    LfsPolicy, RepoGitConfig, XoRepoConfig, init_projects_repo, resolve_xo_root, sync_projects_repo,
 };
 use roomfir_core::xover::report::generate_xo_report;
 use roomfir_core::xover::schema::{
@@ -319,7 +316,10 @@ pub fn handle_xo_prompt_get(
             )));
         }
     };
-    let xo_root_arg = args.get("xo_root").and_then(Value::as_str).map(PathBuf::from);
+    let xo_root_arg = args
+        .get("xo_root")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
     let (store, root_source) = match open_xo_store(project, xo_root_arg.as_deref(), default_xo_root)
     {
         Ok(v) => v,
@@ -333,7 +333,12 @@ pub fn handle_xo_prompt_get(
     // F-18: do not silently swallow a corrupt problems ledger
     let ledger = match load_problems_ledger(&store) {
         Ok(l) => l,
-        Err(e) => return Some(Err((-32603, format!("failed to load problems ledger: {e}")))),
+        Err(e) => {
+            return Some(Err((
+                -32603,
+                format!("failed to load problems ledger: {e}"),
+            )));
+        }
     };
     let target_side = ProblemSide::from(side);
     let mut top_probs: Vec<String> = ledger
@@ -413,7 +418,13 @@ fn open_xo_store(
     project: &str,
     xo_root_arg: Option<&Path>,
     default_xo_root: Option<&Path>,
-) -> Result<(XoProjectStore, Option<roomfir_core::xover::repo::RootSource>), String> {
+) -> Result<
+    (
+        XoProjectStore,
+        Option<roomfir_core::xover::repo::RootSource>,
+    ),
+    String,
+> {
     let toml_root = config_xo_root_from_toml();
     let resolved = resolve_xo_root(xo_root_arg, default_xo_root, toml_root.as_deref()).ok();
     let root_path = resolved.as_ref().map(|r| r.path.as_path());
@@ -426,7 +437,13 @@ fn open_xo_store(
 fn open_from_args(
     args: &Value,
     default_xo_root: Option<&Path>,
-) -> Result<(XoProjectStore, Option<roomfir_core::xover::repo::RootSource>), String> {
+) -> Result<
+    (
+        XoProjectStore,
+        Option<roomfir_core::xover::repo::RootSource>,
+    ),
+    String,
+> {
     let project = require_str(args, "project")?;
     let xo_root_arg = opt_path(args, "xo_root")?;
     open_xo_store(project, xo_root_arg.as_deref(), default_xo_root)
@@ -468,7 +485,11 @@ fn call_xo_repo_init(args: &Value) -> Result<Value, String> {
 fn call_xo_repo_sync(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
     let xo_root_arg = opt_path(args, "xo_root")?;
     let toml_root = config_xo_root_from_toml();
-    let resolved = resolve_xo_root(xo_root_arg.as_deref(), default_xo_root, toml_root.as_deref())?;
+    let resolved = resolve_xo_root(
+        xo_root_arg.as_deref(),
+        default_xo_root,
+        toml_root.as_deref(),
+    )?;
     let dry_run = opt_bool(args, "dry_run")?.unwrap_or(false);
     let res = sync_projects_repo(&resolved.path, dry_run)?;
     Ok(json!({
@@ -484,7 +505,11 @@ fn call_xo_project_init(args: &Value, default_xo_root: Option<&Path>) -> Result<
     let slug = require_str(args, "slug")?;
     let xo_root_arg = opt_path(args, "xo_root")?;
     let toml_root = config_xo_root_from_toml();
-    let resolved = resolve_xo_root(xo_root_arg.as_deref(), default_xo_root, toml_root.as_deref())?;
+    let resolved = resolve_xo_root(
+        xo_root_arg.as_deref(),
+        default_xo_root,
+        toml_root.as_deref(),
+    )?;
 
     let proj = if let Some(yaml) = opt_str(args, "project_yaml")? {
         parse_project_yaml(yaml)?
@@ -546,7 +571,11 @@ fn call_xo_project_init(args: &Value, default_xo_root: Option<&Path>) -> Result<
             MicPosition {
                 description: Some("on-axis reference, 1.0 m".to_string()),
                 distance_m: Some(1.0),
-                axis: Some(ways.last().cloned().unwrap_or_else(|| "tweeter".to_string())),
+                axis: Some(
+                    ways.last()
+                        .cloned()
+                        .unwrap_or_else(|| "tweeter".to_string()),
+                ),
                 h_deg: Some(0.0),
                 v_deg: Some(0.0),
                 nearfield: false,
@@ -682,7 +711,8 @@ fn call_xo_project_update(args: &Value, default_xo_root: Option<&Path>) -> Resul
                 .to_string(),
         );
     }
-    let change_note = summary_arg.unwrap_or_else(|| format!("updated {}", changed_fields.join(", ")));
+    let change_note =
+        summary_arg.unwrap_or_else(|| format!("updated {}", changed_fields.join(", ")));
 
     // Perform read-modify-write strictly inside ProjectLock, preserving active/champion state (F-5, F-22).
     let res = store.mutate_project(
@@ -697,8 +727,8 @@ fn call_xo_project_update(args: &Value, default_xo_root: Option<&Path>) -> Resul
                 proj.description = Some(desc.clone());
             }
             if let Some(ref v) = goals_arg {
-                proj.goals =
-                    serde_json::from_value(v.clone()).map_err(|e| format!("invalid 'goals': {e}"))?;
+                proj.goals = serde_json::from_value(v.clone())
+                    .map_err(|e| format!("invalid 'goals': {e}"))?;
             }
             if let Some(ref v) = xo_arg {
                 proj.crossovers = serde_json::from_value(v.clone())
@@ -740,7 +770,8 @@ fn call_xo_state_get(args: &Value, default_xo_root: Option<&Path>) -> Result<Val
     let st = store.load_state(&state_id)?;
     let desc = describe_state(&st, Some(&proj))?;
     let include_yaml = opt_bool(args, "include_yaml")?.unwrap_or(detail != DetailLevel::Brief);
-    let include_expanded = opt_bool(args, "include_expanded")?.unwrap_or(detail == DetailLevel::Full);
+    let include_expanded =
+        opt_bool(args, "include_expanded")?.unwrap_or(detail == DetailLevel::Full);
 
     let summary = format!(
         "State {} ({}, status={:?}): {} — {} way(s).",
@@ -844,10 +875,13 @@ fn call_xo_state_create(args: &Value, default_xo_root: Option<&Path>) -> Result<
                 .ok_or_else(|| format!("no active state on side '{}'", side.as_str()))?
         }
     };
-    let title = opt_str(args, "title")?.unwrap_or("State update").to_string();
+    let title = opt_str(args, "title")?
+        .unwrap_or("State update")
+        .to_string();
     let ops: Vec<ChangeOp> = match args.get("ops") {
-        Some(v) if !v.is_null() => serde_json::from_value(v.clone())
-            .map_err(|e| format!("invalid 'ops' array: {e}"))?,
+        Some(v) if !v.is_null() => {
+            serde_json::from_value(v.clone()).map_err(|e| format!("invalid 'ops' array: {e}"))?
+        }
         _ => Vec::new(),
     };
     let allow_noop = opt_bool(args, "allow_noop")?.unwrap_or(false);
@@ -1112,7 +1146,10 @@ fn call_xo_measurement_import(
                     &bands,
                     AuthorKind::Mcp,
                 ) {
-                    all_warnings.push(format!("problem reconciliation for '{}' failed: {e}", meta.id));
+                    all_warnings.push(format!(
+                        "problem reconciliation for '{}' failed: {e}",
+                        meta.id
+                    ));
                 }
                 digest_summaries.push(json!({
                     "id": meta.id,
@@ -1196,7 +1233,9 @@ fn call_xo_measurement_capture(
             }
             explicit_side
         } else {
-            st.side.ok_or_else(|| "missing required parameter 'side' ('left' or 'right')".to_string())?
+            st.side.ok_or_else(|| {
+                "missing required parameter 'side' ('left' or 'right')".to_string()
+            })?
         }
     } else {
         require_side(args)?
@@ -1209,8 +1248,10 @@ fn call_xo_measurement_capture(
         }
     });
     let crossover = opt_str(args, "crossover")?.map(str::to_string).or_else(|| {
-        if matches!(kind, MeasurementKind::NullReverse | MeasurementKind::PairSum)
-            && proj.crossovers.len() == 1
+        if matches!(
+            kind,
+            MeasurementKind::NullReverse | MeasurementKind::PairSum
+        ) && proj.crossovers.len() == 1
         {
             Some(proj.crossovers[0].id.clone())
         } else {
@@ -1236,10 +1277,7 @@ fn call_xo_measurement_capture(
         _ => None,
     };
 
-    if args
-        .get("max_level_dbfs")
-        .is_some_and(|v| !v.is_null())
-    {
+    if args.get("max_level_dbfs").is_some_and(|v| !v.is_null()) {
         return Err(format!(
             "'max_level_dbfs' is server-enforced at {HARD_MAX_XO_LEVEL_DBFS:.1} dBFS and cannot be overridden"
         ));
@@ -1281,12 +1319,8 @@ fn call_xo_measurement_capture(
             Some(sid) => Some(store.load_state(sid)?),
             None => None,
         };
-        let check = validate_capture_request_with_store(
-            Some(&store),
-            &proj,
-            st_obj.as_ref(),
-            &req,
-        )?;
+        let check =
+            validate_capture_request_with_store(Some(&store), &proj, st_obj.as_ref(), &req)?;
         let (prompt, prompt_safety) = build_capture_wiring_prompt(&proj, st_obj.as_ref(), &req);
         let safety = check.safety_note.or(prompt_safety);
         return Ok(json!({
@@ -1332,10 +1366,7 @@ fn call_xo_measurement_capture(
     }))
 }
 
-fn call_xo_measurement_list(
-    args: &Value,
-    default_xo_root: Option<&Path>,
-) -> Result<Value, String> {
+fn call_xo_measurement_list(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
     let (store, _) = open_from_args(args, default_xo_root)?;
     let side_filter = opt_side(args)?;
     let state_filter = opt_str(args, "state")?;
@@ -1556,7 +1587,14 @@ fn call_xo_crossover_evaluate(
         .or_else(|| proj.crossovers.first().map(|c| c.id.clone()))
         .ok_or_else(|| "project has no crossovers defined".to_string())?;
     let position = resolve_position(args, &proj)?;
-    let res = evaluate_crossover(&store, side, &state_id, &crossover, &position, AuthorKind::Mcp)?;
+    let res = evaluate_crossover(
+        &store,
+        side,
+        &state_id,
+        &crossover,
+        &position,
+        AuthorKind::Mcp,
+    )?;
     let sa = res
         .summary
         .slope_a_db_oct
@@ -1604,7 +1642,10 @@ fn call_xo_compare(args: &Value, default_xo_root: Option<&Path>) -> Result<Value
                 .find(|m| m.state.as_deref() == Some(sid) && m.kind == kind && m.position == pos)
                 .map(|m| m.id.clone())
                 .ok_or_else(|| {
-                    format!("no {:?} measurement found for state '{sid}' at '{pos}'", kind)
+                    format!(
+                        "no {:?} measurement found for state '{sid}' at '{pos}'",
+                        kind
+                    )
                 })
         };
         (pick(a)?, pick(b)?)
@@ -1732,10 +1773,7 @@ fn call_xo_problems(args: &Value, default_xo_root: Option<&Path>) -> Result<Valu
     }))
 }
 
-fn call_xo_measurement_plan(
-    args: &Value,
-    default_xo_root: Option<&Path>,
-) -> Result<Value, String> {
+fn call_xo_measurement_plan(args: &Value, default_xo_root: Option<&Path>) -> Result<Value, String> {
     let (store, _) = open_from_args(args, default_xo_root)?;
     let proj = store.load_project()?;
     let state_override = opt_str(args, "state")?;
@@ -1962,8 +2000,9 @@ fn call_xo_what_if(args: &Value, default_xo_root: Option<&Path>) -> Result<Value
         None => resolve_state_id(args, &proj)?,
     };
     let ops: Vec<ChangeOp> = match args.get("ops") {
-        Some(v) if !v.is_null() => serde_json::from_value(v.clone())
-            .map_err(|e| format!("invalid 'ops' array: {e}"))?,
+        Some(v) if !v.is_null() => {
+            serde_json::from_value(v.clone()).map_err(|e| format!("invalid 'ops' array: {e}"))?
+        }
         _ => return Err("missing required 'ops' array for xo_what_if".to_string()),
     };
     let pos = opt_str(args, "position")?;
@@ -2138,7 +2177,9 @@ fn call_xo_pair_fir(args: &Value, default_xo_root: Option<&Path>) -> Result<Valu
 fn require_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     match args.get(key) {
         Some(Value::String(s)) if !s.trim().is_empty() => Ok(s.as_str()),
-        _ => Err(format!("missing required non-empty string parameter '{key}'")),
+        _ => Err(format!(
+            "missing required non-empty string parameter '{key}'"
+        )),
     }
 }
 
@@ -2207,12 +2248,15 @@ fn opt_side(args: &Value) -> Result<Option<Side>, String> {
         None => Ok(None),
         Some("left") => Ok(Some(Side::Left)),
         Some("right") => Ok(Some(Side::Right)),
-        Some(other) => Err(format!("invalid 'side' '{other}' (expected 'left' or 'right')")),
+        Some(other) => Err(format!(
+            "invalid 'side' '{other}' (expected 'left' or 'right')"
+        )),
     }
 }
 
 fn require_side(args: &Value) -> Result<Side, String> {
-    opt_side(args)?.ok_or_else(|| "missing required parameter 'side' ('left' or 'right')".to_string())
+    opt_side(args)?
+        .ok_or_else(|| "missing required parameter 'side' ('left' or 'right')".to_string())
 }
 
 fn opt_measurement_kind(args: &Value, key: &str) -> Result<Option<MeasurementKind>, String> {
@@ -2239,8 +2283,16 @@ fn parse_detail(args: &Value) -> Result<DetailLevel, String> {
 /// prefer a side with a champion or non-baseline active state (`S0003+`) when the other side is
 /// untouched (`S0001`/`S0002`), falling back to `Side::Left` when both are equal/initial.
 fn resolve_default_side(proj: &XoProject) -> Side {
-    let left_champ = proj.champion_state.get(&Side::Left).and_then(|o| o.as_deref()).is_some();
-    let right_champ = proj.champion_state.get(&Side::Right).and_then(|o| o.as_deref()).is_some();
+    let left_champ = proj
+        .champion_state
+        .get(&Side::Left)
+        .and_then(|o| o.as_deref())
+        .is_some();
+    let right_champ = proj
+        .champion_state
+        .get(&Side::Right)
+        .and_then(|o| o.as_deref())
+        .is_some();
     if right_champ && !left_champ {
         return Side::Right;
     }
@@ -2252,8 +2304,16 @@ fn resolve_default_side(proj: &XoProject) -> Side {
             .and_then(|n| n.parse::<u32>().ok())
             .unwrap_or(0)
     };
-    let l_num = parse_num(proj.active_state.get(&Side::Left).and_then(|o| o.as_deref()));
-    let r_num = parse_num(proj.active_state.get(&Side::Right).and_then(|o| o.as_deref()));
+    let l_num = parse_num(
+        proj.active_state
+            .get(&Side::Left)
+            .and_then(|o| o.as_deref()),
+    );
+    let r_num = parse_num(
+        proj.active_state
+            .get(&Side::Right)
+            .and_then(|o| o.as_deref()),
+    );
     if r_num > 2 && l_num <= 2 {
         return Side::Right;
     }

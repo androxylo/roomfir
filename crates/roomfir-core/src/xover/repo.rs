@@ -171,7 +171,10 @@ pub fn resolve_xo_root(
 
 /// Warn if a path sits inside a cloud-synced folder (OneDrive, Dropbox, Google Drive, iCloud) (§3.5, B-34).
 pub fn detect_synced_folder_warning(path: &Path) -> Option<String> {
-    let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let lower = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
     for provider in [
         "onedrive",
         "dropbox",
@@ -267,8 +270,9 @@ fn run_git_inner(
     timeout_secs: u64,
     disable_hooks: bool,
 ) -> Result<(bool, String, String), String> {
-    let git = find_git_exe()
-        .ok_or_else(|| "git executable not found on PATH or standard Git install paths".to_string())?;
+    let git = find_git_exe().ok_or_else(|| {
+        "git executable not found on PATH or standard Git install paths".to_string()
+    })?;
 
     let mut cmd = Command::new(&git);
     cmd.current_dir(cwd).args([
@@ -362,18 +366,22 @@ fn run_git_inner(
         }
     };
 
-    let stdout_bytes = out_rx.recv_timeout(Duration::from_millis(500)).map_err(|_| {
-        format!(
-            "git {:?} exited but stdout pipe remained open (fail-closed, B3-6)",
-            args
-        )
-    })?;
-    let stderr_bytes = err_rx.recv_timeout(Duration::from_millis(500)).map_err(|_| {
-        format!(
-            "git {:?} exited but stderr pipe remained open (fail-closed, B3-6)",
-            args
-        )
-    })?;
+    let stdout_bytes = out_rx
+        .recv_timeout(Duration::from_millis(500))
+        .map_err(|_| {
+            format!(
+                "git {:?} exited but stdout pipe remained open (fail-closed, B3-6)",
+                args
+            )
+        })?;
+    let stderr_bytes = err_rx
+        .recv_timeout(Duration::from_millis(500))
+        .map_err(|_| {
+            format!(
+                "git {:?} exited but stderr pipe remained open (fail-closed, B3-6)",
+                args
+            )
+        })?;
     Ok((
         status.success(),
         String::from_utf8_lossy(&stdout_bytes).into_owned(),
@@ -576,7 +584,10 @@ fn is_allowed_local_git_config_key(key_lower: &str, val: &str) -> bool {
     )
 }
 
-fn check_safe_local_git_config_for(repo_root: &Path, _check_network_keys: bool) -> Result<(), String> {
+fn check_safe_local_git_config_for(
+    repo_root: &Path,
+    _check_network_keys: bool,
+) -> Result<(), String> {
     // B3-1 / A3-3 / XOV-1: Read config as git actually sees it (with --show-scope and --includes
     // so local, worktree, and included files are ALL inspected), enforce a strict ALLOWLIST,
     // and FAIL CLOSED on git errors.
@@ -618,11 +629,12 @@ fn check_safe_local_git_config_for(repo_root: &Path, _check_network_keys: bool) 
         }
 
         if !is_allowed_local_git_config_key(&k, v) {
-            let reason = if k.starts_with("remote.") && (k.ends_with(".url") || k.ends_with(".pushurl")) {
-                "uses disallowed local, file://, or helper remote URL"
-            } else {
-                "is not in the safe repo-local git config allowlist"
-            };
+            let reason =
+                if k.starts_with("remote.") && (k.ends_with(".url") || k.ends_with(".pushurl")) {
+                    "uses disallowed local, file://, or helper remote URL"
+                } else {
+                    "is not in the safe repo-local git config allowlist"
+                };
             return Err(format!(
                 "refusing git operation in '{}': repo-local git config key '{key}' {reason}",
                 repo_root.display()
@@ -696,7 +708,11 @@ const REQUIRED_GITIGNORE_LINES: &[&str] = &[
     "**/journal.yaml.torn-*",
 ];
 
-fn ensure_lines_present(path: &Path, default_content: &str, required_lines: &[&str]) -> Result<(), String> {
+fn ensure_lines_present(
+    path: &Path,
+    default_content: &str,
+    required_lines: &[&str],
+) -> Result<(), String> {
     if !path.exists() {
         return crate::xover::store::atomic_write_str(path, default_content);
     }
@@ -816,10 +832,19 @@ pub fn init_projects_repo(
     let lfs_available = is_git_lfs_available(root);
     if git_initialized {
         // Enable longpaths for deep measurements/Mxxxx/ paths on Windows (B-30).
-        let _ = run_git_with_timeout(root, &["config", "core.longpaths", "true"], GIT_TIMEOUT_SECS);
+        let _ = run_git_with_timeout(
+            root,
+            &["config", "core.longpaths", "true"],
+            GIT_TIMEOUT_SECS,
+        );
         // Install local Git LFS hooks when available so manual git pushes upload LFS objects too (B2-4).
         if lfs_available && cfg.git.lfs != LfsPolicy::Off {
-            let _ = run_git_inner(root, &["lfs", "install", "--local"], GIT_TIMEOUT_SECS, false);
+            let _ = run_git_inner(
+                root,
+                &["lfs", "install", "--local"],
+                GIT_TIMEOUT_SECS,
+                false,
+            );
         }
         // Commit top-level repo scaffolding files so .gitattributes/.gitignore/marker/library
         // are tracked from the very first commit (B-9).
@@ -840,7 +865,8 @@ pub fn init_projects_repo(
                 let msg = format!(
                     "xo(repo): initialize roomfir projects repository\n\nRoomfir-Version: {ROOMFIR_VERSION}\nRoomfir-Commit: {ROOMFIR_GIT_SHA}\nActor: cli"
                 );
-                let mut commit_args = vec!["-c", "commit.gpgsign=false", "commit", "-m", &msg, "--"];
+                let mut commit_args =
+                    vec!["-c", "commit.gpgsign=false", "commit", "-m", &msg, "--"];
                 commit_args.extend_from_slice(&root_files);
                 match run_git_with_timeout(root, &commit_args, GIT_TIMEOUT_SECS) {
                     Ok((true, _, _)) => {}
@@ -884,8 +910,7 @@ pub fn load_repo_config(repo_root: &Path) -> Result<XoRepoConfig, String> {
     let p = repo_root.join("roomfir-projects.yaml");
     let text = std::fs::read_to_string(&p)
         .map_err(|e| format!("failed to read '{}': {e}", p.display()))?;
-    serde_yaml::from_str(&text)
-        .map_err(|e| format!("failed to parse '{}': {e}", p.display()))
+    serde_yaml::from_str(&text).map_err(|e| format!("failed to parse '{}': {e}", p.display()))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1032,7 +1057,7 @@ pub fn auto_commit_project_paths(
     }
     match run_git_with_timeout(&repo_root, &diff_args, GIT_TIMEOUT_SECS) {
         Ok((true, _, _)) => return GitCommitOutcome::default(), // nothing staged for these paths
-        Ok((false, _, _)) => {}                                // has staged diff
+        Ok((false, _, _)) => {}                                 // has staged diff
         Err(e) => {
             return GitCommitOutcome {
                 committed: false,
@@ -1067,7 +1092,13 @@ pub fn auto_commit_project_paths(
                 GIT_TIMEOUT_SECS,
             )
             .ok()
-            .and_then(|(ok, out, _)| if ok { Some(out.trim().to_string()) } else { None });
+            .and_then(|(ok, out, _)| {
+                if ok {
+                    Some(out.trim().to_string())
+                } else {
+                    None
+                }
+            });
             GitCommitOutcome {
                 committed: true,
                 commit_sha: sha,
@@ -1127,8 +1158,11 @@ pub fn sync_projects_repo(repo_root: &Path, dry_run: bool) -> Result<RepoSyncRes
     let repo_cfg = load_repo_config(repo_root)?;
 
     // Require roomfir-projects.yaml to be tracked when HEAD already exists (F2-1).
-    let (has_head_pre, _, _) =
-        run_git_with_timeout(repo_root, &["rev-parse", "--verify", "HEAD"], GIT_TIMEOUT_SECS)?;
+    let (has_head_pre, _, _) = run_git_with_timeout(
+        repo_root,
+        &["rev-parse", "--verify", "HEAD"],
+        GIT_TIMEOUT_SECS,
+    )?;
     if has_head_pre {
         let (tracked_ok, _, _) = run_git_with_timeout(
             repo_root,
@@ -1144,7 +1178,12 @@ pub fn sync_projects_repo(repo_root: &Path, dry_run: bool) -> Result<RepoSyncRes
     }
 
     // Refuse if a rebase, merge, or cherry-pick is already in progress (worktree/gitfile safe, B2-13).
-    for state_entry in ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"] {
+    for state_entry in [
+        "rebase-merge",
+        "rebase-apply",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+    ] {
         let entry_path = run_git_with_timeout(
             repo_root,
             &["rev-parse", "--git-path", state_entry],
@@ -1154,7 +1193,11 @@ pub fn sync_projects_repo(repo_root: &Path, dry_run: bool) -> Result<RepoSyncRes
         .and_then(|(ok, out, _)| {
             if ok {
                 let p = PathBuf::from(out.trim());
-                Some(if p.is_absolute() { p } else { repo_root.join(p) })
+                Some(if p.is_absolute() {
+                    p
+                } else {
+                    repo_root.join(p)
+                })
             } else {
                 None
             }
@@ -1273,7 +1316,10 @@ pub fn sync_projects_repo(repo_root: &Path, dry_run: bool) -> Result<RepoSyncRes
             .collect::<Vec<_>>()
             .join("\n");
         if !added_lines.is_empty() {
-            findings.extend(scan_text_for_hygiene_leaks("git-commit-patch", &added_lines));
+            findings.extend(scan_text_for_hygiene_leaks(
+                "git-commit-patch",
+                &added_lines,
+            ));
         }
     }
 
@@ -1295,7 +1341,9 @@ pub fn sync_projects_repo(repo_root: &Path, dry_run: bool) -> Result<RepoSyncRes
             warnings,
             pulled: false,
             pushed: false,
-            summary: format!("hygiene scan clean ({scanned} file(s) scanned); dry-run skipped push"),
+            summary: format!(
+                "hygiene scan clean ({scanned} file(s) scanned); dry-run skipped push"
+            ),
         });
     }
 
@@ -1337,7 +1385,11 @@ pub fn sync_projects_repo(repo_root: &Path, dry_run: bool) -> Result<RepoSyncRes
             .ok()
             .and_then(|(ok, out, _)| {
                 if ok {
-                    let remotes: Vec<&str> = out.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+                    let remotes: Vec<&str> = out
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .collect();
                     if remotes.contains(&"origin") {
                         Some("origin".to_string())
                     } else {
@@ -1381,20 +1433,28 @@ pub fn sync_projects_repo(repo_root: &Path, dry_run: bool) -> Result<RepoSyncRes
     }
 
     // B3-5 / B2-13: push explicit HEAD:<branch> (and configure upstream with -u on first push).
-    let branch = run_git_with_timeout(repo_root, &["rev-parse", "--abbrev-ref", "HEAD"], GIT_TIMEOUT_SECS)
-        .ok()
-        .and_then(|(ok, out, _)| {
-            let b = out.trim();
-            if ok && !b.is_empty() && b != "HEAD" {
-                Some(b.to_string())
-            } else {
-                None
-            }
-        });
+    let branch = run_git_with_timeout(
+        repo_root,
+        &["rev-parse", "--abbrev-ref", "HEAD"],
+        GIT_TIMEOUT_SECS,
+    )
+    .ok()
+    .and_then(|(ok, out, _)| {
+        let b = out.trim();
+        if ok && !b.is_empty() && b != "HEAD" {
+            Some(b.to_string())
+        } else {
+            None
+        }
+    });
     let (ok_push, _, err_push) = if let Some(ref br) = branch {
         let refspec = format!("HEAD:{br}");
         if has_upstream {
-            run_git_with_timeout(repo_root, &["push", &remote, &refspec], GIT_NETWORK_TIMEOUT_SECS)?
+            run_git_with_timeout(
+                repo_root,
+                &["push", &remote, &refspec],
+                GIT_NETWORK_TIMEOUT_SECS,
+            )?
         } else {
             run_git_with_timeout(
                 repo_root,

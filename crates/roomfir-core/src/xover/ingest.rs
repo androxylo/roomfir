@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use crate::io::fallback::{ImpedanceCurve, load_fr_txt, load_frd, load_ir_wav, load_zma};
 use crate::io::mdat::load_mdat_entries;
 use crate::io::{CalibrationState, Measurement};
-use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way};
 use crate::xover::provenance::{
     JournalEvent, now_utc_iso8601, sanitize_basename, validate_rel_project_path, validate_xo_id,
 };
@@ -27,6 +26,7 @@ use crate::xover::schema::{
 use crate::xover::store::{ProjectLock, StoreMutation, XoProjectStore, atomic_write_str};
 use crate::xover::units::QuantityKind;
 use crate::xover::validate::validate_state;
+use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way};
 
 /// Heuristic mapping suggestion parsed from a measurement name (§6.2).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,17 +276,26 @@ pub fn propose_mapping_from_name(name: &str, project: Option<&XoProject>) -> Pro
     }
 
     // Kind
-    if tokens.iter().any(|&t| t == "null" || t == "rev" || t == "reverse") {
+    if tokens
+        .iter()
+        .any(|&t| t == "null" || t == "rev" || t == "reverse")
+    {
         out.kind = Some(MeasurementKind::NullReverse);
     } else if tokens.contains(&"probe") {
         out.kind = Some(MeasurementKind::NakedProbe);
     } else if tokens.iter().any(|&t| t == "naked" || t == "raw") {
         out.kind = Some(MeasurementKind::DriverNaked);
-    } else if tokens.iter().any(|&t| t == "imp" || t == "impedance" || t == "zma") {
+    } else if tokens
+        .iter()
+        .any(|&t| t == "imp" || t == "impedance" || t == "zma")
+    {
         out.kind = Some(MeasurementKind::Impedance);
     } else if tokens.contains(&"port") {
         out.kind = Some(MeasurementKind::Port);
-    } else if tokens.iter().any(|&t| t == "nf" || t == "nearfield" || t == "nfw") {
+    } else if tokens
+        .iter()
+        .any(|&t| t == "nf" || t == "nearfield" || t == "nfw")
+    {
         out.kind = Some(MeasurementKind::Nearfield);
     } else if tokens.iter().any(|&t| t == "dist" || t == "distortion") {
         out.kind = Some(MeasurementKind::Distortion);
@@ -294,7 +303,10 @@ pub fn propose_mapping_from_name(name: &str, project: Option<&XoProject>) -> Pro
         out.kind = Some(MeasurementKind::OffAxis);
     } else if tokens.contains(&"pair") {
         out.kind = Some(MeasurementKind::PairSum);
-    } else if tokens.iter().any(|&t| t == "sum" || t == "summed" || t == "all") {
+    } else if tokens
+        .iter()
+        .any(|&t| t == "sum" || t == "summed" || t == "all")
+    {
         out.kind = Some(MeasurementKind::Summed);
     } else if tokens.contains(&"solo") {
         out.kind = Some(MeasurementKind::DriverSolo);
@@ -541,11 +553,7 @@ pub fn import_measurements_with_commit(
             source: SourceMeta {
                 file: rel_raw.clone(),
                 sha256: sha256.clone(),
-                rew_index: if fmt == "mdat" {
-                    Some(entry.0)
-                } else {
-                    None
-                },
+                rew_index: if fmt == "mdat" { Some(entry.0) } else { None },
                 original_name: entry.1.clone(),
                 format: fmt.to_string(),
             },
@@ -589,7 +597,11 @@ pub fn import_measurements_with_commit(
         auto_commit_project_paths(
             store.root(),
             store.slug(),
-            &format!("import {} ({})", id_summary.join(","), sanitize_basename(src_path)),
+            &format!(
+                "import {} ({})",
+                id_summary.join(","),
+                sanitize_basename(src_path)
+            ),
             actor,
             &refs,
         )
@@ -615,8 +627,12 @@ pub fn load_measurement_meta(
 ) -> Result<XoMeasurementMeta, String> {
     validate_xo_id(id)?;
     let p = store.root().join("measurements").join(id).join("meta.yaml");
-    let text = std::fs::read_to_string(&p)
-        .map_err(|e| format!("measurement '{id}' meta.yaml not found ({}): {e}", p.display()))?;
+    let text = std::fs::read_to_string(&p).map_err(|e| {
+        format!(
+            "measurement '{id}' meta.yaml not found ({}): {e}",
+            p.display()
+        )
+    })?;
     serde_yaml::from_str(&text)
         .map_err(|e| format!("failed to parse measurement '{id}' meta.yaml: {e}"))
 }
@@ -669,12 +685,7 @@ pub fn load_measurement_data(
             let entry = entries
                 .into_iter()
                 .find(|e| e.rew_index == idx)
-                .ok_or_else(|| {
-                    format!(
-                        "rew_index {idx} missing in '{}'",
-                        meta.source.file
-                    )
-                })?;
+                .ok_or_else(|| format!("rew_index {idx} missing in '{}'", meta.source.file))?;
             Ok(LoadedMeasurementData::Acoustic(Box::new(entry.measurement)))
         }
         "wav" => Ok(LoadedMeasurementData::Acoustic(Box::new(load_ir_wav(
@@ -786,9 +797,10 @@ fn validate_import_item(
             None => None,
         }
     } else {
-        let sid = item.state.as_deref().ok_or_else(|| {
-            format!("kind '{:?}' requires a state ID (e.g. S0001)", item.kind)
-        })?;
+        let sid = item
+            .state
+            .as_deref()
+            .ok_or_else(|| format!("kind '{:?}' requires a state ID (e.g. S0001)", item.kind))?;
         let st = all_states
             .get(sid)
             .ok_or_else(|| format!("state '{sid}' not found"))?;
@@ -854,9 +866,10 @@ fn validate_import_item(
     }
 
     if item.kind == MeasurementKind::NakedProbe {
-        let probe = item.probe.as_ref().ok_or_else(|| {
-            "kind 'naked_probe' requires probe: { R: ... } (§6.7)".to_string()
-        })?;
+        let probe = item
+            .probe
+            .as_ref()
+            .ok_or_else(|| "kind 'naked_probe' requires probe: { R: ... } (§6.7)".to_string())?;
         probe
             .r
             .parse(QuantityKind::Resistance)
@@ -936,9 +949,10 @@ fn validate_import_item(
 }
 
 fn validate_crossover_ref(item: &ImportMappingItem, project: &XoProject) -> Result<(), String> {
-    let xo_id = item.crossover.as_deref().ok_or_else(|| {
-        format!("kind '{:?}' requires 'crossover' ID (e.g. X1)", item.kind)
-    })?;
+    let xo_id = item
+        .crossover
+        .as_deref()
+        .ok_or_else(|| format!("kind '{:?}' requires 'crossover' ID (e.g. X1)", item.kind))?;
     let xo = project
         .crossovers
         .iter()
@@ -1042,7 +1056,10 @@ fn has_sub_800hz_energy(m: &Measurement) -> bool {
         let mut buf = vec![0.0; n];
         for (i, dst) in buf.iter_mut().take(win_len).enumerate() {
             let w = 0.5
-                * (1.0 - (2.0 * std::f64::consts::PI * i as f64 / (win_len.saturating_sub(1).max(1) as f64)).cos());
+                * (1.0
+                    - (2.0 * std::f64::consts::PI * i as f64
+                        / (win_len.saturating_sub(1).max(1) as f64))
+                        .cos());
             *dst = ir[start + i] * w;
         }
         let mut planner = RealFftPlanner::<f64>::new();

@@ -104,7 +104,11 @@ pub fn handle_json_line_with_root(line: &str, default_xo_root: Option<&Path>) ->
     let msg: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => {
-            return Some(json_rpc_error(Value::Null, -32700, &format!("Parse error: {e}")));
+            return Some(json_rpc_error(
+                Value::Null,
+                -32700,
+                &format!("Parse error: {e}"),
+            ));
         }
     };
 
@@ -132,7 +136,8 @@ pub fn handle_json_line_with_root(line: &str, default_xo_root: Option<&Path>) ->
     let method = match obj.get("method").and_then(Value::as_str) {
         Some(m) => m,
         None => {
-            return id.map(|req_id| json_rpc_error(req_id, -32600, "Invalid Request: missing method"));
+            return id
+                .map(|req_id| json_rpc_error(req_id, -32600, "Invalid Request: missing method"));
         }
     };
 
@@ -162,7 +167,10 @@ pub fn handle_json_line_with_root(line: &str, default_xo_root: Option<&Path>) ->
         "ping" => Some(json_rpc_ok(req_id, json!({}))),
         "tools/list" => Some(json_rpc_ok(req_id, json!({ "tools": tool_definitions() }))),
         "tools/call" => Some(handle_tools_call(req_id, &params, default_xo_root)),
-        "prompts/list" => Some(json_rpc_ok(req_id, json!({ "prompts": prompt_definitions() }))),
+        "prompts/list" => Some(json_rpc_ok(
+            req_id,
+            json!({ "prompts": prompt_definitions() }),
+        )),
         "prompts/get" => Some(handle_prompts_get(req_id, &params, default_xo_root)),
         "resources/list" => Some(json_rpc_ok(
             req_id,
@@ -185,7 +193,11 @@ fn handle_tools_call(req_id: Value, params: &Value, default_xo_root: Option<&Pat
         None | Some(Value::Null) => json!({}),
         Some(v) if v.is_object() => v.clone(),
         Some(_) => {
-            return json_rpc_error(req_id, -32602, "Invalid params: 'arguments' must be an object");
+            return json_rpc_error(
+                req_id,
+                -32602,
+                "Invalid params: 'arguments' must be an object",
+            );
         }
     };
 
@@ -396,7 +408,11 @@ fn call_design(args: &Value) -> Result<(String, bool), String> {
     let wav_format = match opt_str_strict(args, "format")?.unwrap_or("f64") {
         "f64" | "float64" => WavOutputFormat::Float64,
         "f32" | "float32" => WavOutputFormat::Float32,
-        other => return Err(format!("invalid 'format' '{other}' (expected 'f64' or 'f32')")),
+        other => {
+            return Err(format!(
+                "invalid 'format' '{other}' (expected 'f64' or 'f32')"
+            ));
+        }
     };
     let anchor_mode = match opt_str_strict(args, "anchor_mode")? {
         None => None,
@@ -435,8 +451,8 @@ fn call_design(args: &Value) -> Result<(String, bool), String> {
         guard_existing_dir: true,
     })?;
     let is_error = !res.published;
-    let text = serde_json::to_string_pretty(&res)
-        .map_err(|e| format!("JSON serialize error: {e}"))?;
+    let text =
+        serde_json::to_string_pretty(&res).map_err(|e| format!("JSON serialize error: {e}"))?;
     Ok((text, is_error))
 }
 
@@ -446,7 +462,11 @@ fn call_optimize(args: &Value) -> Result<(String, bool), String> {
     let wav_format = match opt_str_strict(args, "format")?.unwrap_or("f64") {
         "f64" | "float64" => WavOutputFormat::Float64,
         "f32" | "float32" => WavOutputFormat::Float32,
-        other => return Err(format!("invalid 'format' '{other}' (expected 'f64' or 'f32')")),
+        other => {
+            return Err(format!(
+                "invalid 'format' '{other}' (expected 'f64' or 'f32')"
+            ));
+        }
     };
     let res = run_optimize(&OptimizeArgs {
         seed_inputs,
@@ -482,8 +502,8 @@ fn call_optimize(args: &Value) -> Result<(String, bool), String> {
         guard_existing_dir: true,
     })?;
     let is_error = !res.published;
-    let text = serde_json::to_string_pretty(&res)
-        .map_err(|e| format!("JSON serialize error: {e}"))?;
+    let text =
+        serde_json::to_string_pretty(&res).map_err(|e| format!("JSON serialize error: {e}"))?;
     Ok((text, is_error))
 }
 
@@ -497,8 +517,8 @@ fn call_verify(args: &Value) -> Result<(String, bool), String> {
         || !rep.rate_supported_8fs
         || rep.gc_parity_err_db >= 1e-6
         || rep.profile_parity_ok == Some(false);
-    let text = serde_json::to_string_pretty(&rep)
-        .map_err(|e| format!("JSON serialize error: {e}"))?;
+    let text =
+        serde_json::to_string_pretty(&rep).map_err(|e| format!("JSON serialize error: {e}"))?;
     Ok((text, is_error))
 }
 
@@ -534,8 +554,8 @@ fn call_verify_acoustic(args: &Value) -> Result<(String, bool), String> {
         guard_existing_dir: true,
     })?;
     let is_error = !res.report.c9_passed;
-    let text = serde_json::to_string_pretty(&res)
-        .map_err(|e| format!("JSON serialize error: {e}"))?;
+    let text =
+        serde_json::to_string_pretty(&res).map_err(|e| format!("JSON serialize error: {e}"))?;
     Ok((text, is_error))
 }
 
@@ -604,7 +624,9 @@ fn call_plan_measurements(args: &Value) -> Result<String, String> {
             .map(|v| {
                 v.as_f64()
                     .filter(|f| f.is_finite() && *f > 0.0)
-                    .ok_or_else(|| "every entry in 'flagged_null_hz' must be a positive number".to_string())
+                    .ok_or_else(|| {
+                        "every entry in 'flagged_null_hz' must be a positive number".to_string()
+                    })
             })
             .collect::<Result<Vec<_>, _>>()?,
         Some(_) => return Err("'flagged_null_hz' must be an array of numbers".to_string()),
@@ -650,7 +672,8 @@ fn call_panel_experiment_record(args: &Value) -> Result<String, String> {
         config_path: opt_path_strict(args, "config_path")?,
         geometry: opt_geometry_override(args)?,
         timing_ref: opt_bool_strict(args, "timing_ref")?.unwrap_or(false),
-        spatial_variance_delta_db: opt_f64_strict(args, "spatial_variance_delta_db")?.unwrap_or(0.0),
+        spatial_variance_delta_db: opt_f64_strict(args, "spatial_variance_delta_db")?
+            .unwrap_or(0.0),
     })?;
     serde_json::to_string_pretty(&exp).map_err(|e| format!("JSON serialize error: {e}"))
 }
@@ -668,7 +691,9 @@ fn opt_vec3_strict(args: &Value, key: &str) -> Result<Option<[f64; 3]>, String> 
             }
             Ok(Some(out))
         }
-        Some(_) => Err(format!("parameter '{key}' must be a 3-element [x, y, z] number array")),
+        Some(_) => Err(format!(
+            "parameter '{key}' must be a 3-element [x, y, z] number array"
+        )),
     }
 }
 
@@ -704,7 +729,11 @@ fn reject_parent_traversal(path: &Path, key: &str) -> Result<(), String> {
 fn require_abs_path(args: &Value, key: &str) -> Result<PathBuf, String> {
     let path = match args.get(key) {
         Some(Value::String(s)) if !s.is_empty() => PathBuf::from(s),
-        _ => return Err(format!("missing required non-empty string parameter '{key}'")),
+        _ => {
+            return Err(format!(
+                "missing required non-empty string parameter '{key}'"
+            ));
+        }
     };
     if !path.is_absolute() {
         return Err(format!(

@@ -73,9 +73,15 @@ fn flat_target(grid: &LogFreqGrid, lf_rolloff_hz: f64, max_boost_db: f64) -> Ada
 fn distortion_cap_monotone() {
     // Exact scalar spot checks.
     let cap_60 = distortion_boost_cap_db(&[(2, -60.0), (3, -60.0)]);
-    assert!((cap_60 - 10.0).abs() < 1e-12, "expected 10.0 dB, got {cap_60}");
+    assert!(
+        (cap_60 - 10.0).abs() < 1e-12,
+        "expected 10.0 dB, got {cap_60}"
+    );
     let cap_h3_at_lim = distortion_boost_cap_db(&[(2, -60.0), (3, -40.0)]);
-    assert!(cap_h3_at_lim.abs() < 1e-12, "expected 0.0 dB, got {cap_h3_at_lim}");
+    assert!(
+        cap_h3_at_lim.abs() < 1e-12,
+        "expected 0.0 dB, got {cap_h3_at_lim}"
+    );
 
     // Scalar monotonicity: rising H3 (or H2) never increases allowed boost; adding an order never increases it.
     let mut prev_h3 = f64::INFINITY;
@@ -199,7 +205,9 @@ fn distortion_worst_seat_and_level_scaling() {
         .expect("some no nf");
     let raw_no_nf = distortion_boost_cap_curve(&ws_no_nf);
     assert!(
-        raw_no_nf.iter().all(|&v| (v - DIST_CAP_CEIL_DB).abs() < 1e-12),
+        raw_no_nf
+            .iter()
+            .all(|&v| (v - DIST_CAP_CEIL_DB).abs() < 1e-12),
         "expected unconstrained ceiling everywhere without noise floor"
     );
     let mut tgt = flat_target(&grid, 20.0, 6.0);
@@ -272,7 +280,13 @@ fn distortion_budget_end_to_end_design() {
         &grid,
         80.0,
         -70.0,
-        |f| if (80.0..=400.0).contains(&f) { -44.0 } else { -80.0 },
+        |f| {
+            if (80.0..=400.0).contains(&f) {
+                -44.0
+            } else {
+                -80.0
+            }
+        },
         10.0,
     );
 
@@ -288,7 +302,12 @@ fn distortion_budget_end_to_end_design() {
     let design = design_stereo_filters(&set, &cfg).expect("design");
     let crit = evaluate_criteria(&design, &cfg).expect("criteria");
 
-    let ld = design.inspection.left.distortion.as_ref().expect("left dist");
+    let ld = design
+        .inspection
+        .left
+        .distortion
+        .as_ref()
+        .expect("left dist");
     assert_eq!(ld.seats, 1);
     assert!(
         design.inspection.left.distortion_capped_bins > 0,

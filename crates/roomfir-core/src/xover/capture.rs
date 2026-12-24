@@ -28,7 +28,6 @@ use crate::measure::session::{
     validate_hardware_capture_duration,
 };
 use crate::measure::sweep::{SweepConfig, generate_exponential_sweep};
-use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way_in_state};
 use crate::xover::bands::derive_band_plan;
 use crate::xover::blocks::expand_way;
 use crate::xover::digest::compute_and_store_digest;
@@ -46,6 +45,7 @@ use crate::xover::schema::{
 };
 use crate::xover::simulate::eval_expanded_way_at_freq;
 use crate::xover::store::{ProjectLock, StoreMutation, XoProjectStore, atomic_write_str};
+use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way_in_state};
 
 /// Default crossover capture sweep parameters.
 pub const DEFAULT_XO_CAPTURE_START_HZ: f64 = 20.0;
@@ -238,7 +238,11 @@ pub fn build_capture_wiring_prompt(
             )
         }
         MeasurementKind::DriverSolo => {
-            let w = req.active_ways.first().map(String::as_str).unwrap_or("driver");
+            let w = req
+                .active_ways
+                .first()
+                .map(String::as_str)
+                .unwrap_or("driver");
             let pol = state
                 .and_then(|s| s.ways.get(w))
                 .map(|ws| ws.polarity)
@@ -472,8 +476,12 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
         .and_then(|m| m.get(&req.position))
         .and_then(|r| r.static_sigma_db)
         .filter(|s| s.is_finite() && *s > 0.0);
-    let max_offset_db = rep_sigma_db.map(|s| (3.0 * s).clamp(0.5, 1.0)).unwrap_or(0.5);
-    let max_rms_db = rep_sigma_db.map(|s| (5.0 * s).clamp(1.2, 2.0)).unwrap_or(1.5);
+    let max_offset_db = rep_sigma_db
+        .map(|s| (3.0 * s).clamp(0.5, 1.0))
+        .unwrap_or(0.5);
+    let max_rms_db = rep_sigma_db
+        .map(|s| (5.0 * s).clamp(1.2, 2.0))
+        .unwrap_or(1.5);
     if req.xo_detail_sweep
         && let Some((xo_lo, xo_hi)) = compute_xo_detail_band_for_ways(
             &project,
@@ -673,9 +681,13 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
             original_name: format!("{meas_id}_{:?}.wav", req.kind),
         },
         mic: Some(MicMeta {
-            cal: mic_cal
-                .map(|c| c.source_name.clone())
-                .unwrap_or_else(|| if cal_applied { "applied".to_string() } else { "uncalibrated".to_string() }),
+            cal: mic_cal.map(|c| c.source_name.clone()).unwrap_or_else(|| {
+                if cal_applied {
+                    "applied".to_string()
+                } else {
+                    "uncalibrated".to_string()
+                }
+            }),
             cal_sha256: mic_cal.map(|c| {
                 let mut buf = Vec::with_capacity(c.freqs_hz.len() * 16 + c.source_name.len());
                 buf.extend_from_slice(c.source_name.as_bytes());
@@ -730,8 +742,8 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
         serde_yaml::to_string(&meta).map_err(|e| format!("serialize meta.yaml: {e}"))?;
     atomic_write_str(&meas_dir.join("meta.yaml"), &meta_yaml)?;
 
-    let cap_yaml = serde_yaml::to_string(&capture_meta)
-        .map_err(|e| format!("serialize capture.yaml: {e}"))?;
+    let cap_yaml =
+        serde_yaml::to_string(&capture_meta).map_err(|e| format!("serialize capture.yaml: {e}"))?;
     atomic_write_str(&meas_dir.join("capture.yaml"), &cap_yaml)?;
 
     store.append_journal_unlocked(&JournalEvent::new(
@@ -760,7 +772,8 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
         let _ = crate::xover::null_test::evaluate_null_test(store, &meas_id, None, actor);
     }
     let bands = derive_band_plan(&project);
-    let latest_dig = crate::xover::digest::load_digest(store, &meas_id).unwrap_or(dig_run.digest.clone());
+    let latest_dig =
+        crate::xover::digest::load_digest(store, &meas_id).unwrap_or(dig_run.digest.clone());
     let _ = reconcile_problems_for_digest(store, &latest_dig, &project, &bands, actor);
 
     let meas_rel = format!("measurements/{meas_id}");
@@ -900,7 +913,9 @@ fn check_tweeter_hp_protection(
     };
 
     let mut pb_vals = Vec::with_capacity(7);
-    for f in [2_000.0, 2_800.0, 4_000.0, 5_600.0, 6_000.0, 8_000.0, 10_000.0] {
+    for f in [
+        2_000.0, 2_800.0, 4_000.0, 5_600.0, 6_000.0, 8_000.0, 10_000.0,
+    ] {
         pb_vals.push(eval_mag(f)?);
     }
     pb_vals.sort_by(|a, b| a.total_cmp(b));
@@ -1013,8 +1028,8 @@ pub fn validate_capture_request_with_store(
                 .iter()
                 .find(|x| x.id == xo_id)
                 .ok_or_else(|| format!("unknown crossover '{xo_id}'"))?;
-            let matches_pair =
-                req.active_ways.contains(&xo.between[0]) && req.active_ways.contains(&xo.between[1]);
+            let matches_pair = req.active_ways.contains(&xo.between[0])
+                && req.active_ways.contains(&xo.between[1]);
             if !matches_pair {
                 return Err(format!(
                     "crossover '{xo_id}' is between {:?}, which does not match active_ways {:?}",
@@ -1100,7 +1115,12 @@ pub fn validate_capture_request_with_store(
     if let Some(ref rep) = req.repeat_of {
         validate_xo_id(rep)?;
         if let Some(st) = store
-            && !st.root().join("measurements").join(rep).join("meta.yaml").exists()
+            && !st
+                .root()
+                .join("measurements")
+                .join(rep)
+                .join("meta.yaml")
+                .exists()
         {
             return Err(format!("repeat_of measurement '{rep}' does not exist"));
         }
@@ -1116,7 +1136,10 @@ pub fn validate_capture_request_with_store(
 
     if !req.kind.is_networkless() {
         let Some(st) = state else {
-            return Err(format!("measurement kind {:?} requires a 'state' ID", req.kind));
+            return Err(format!(
+                "measurement kind {:?} requires a 'state' ID",
+                req.kind
+            ));
         };
         if st.side != Some(req.side) {
             return Err(format!(
@@ -1354,12 +1377,13 @@ fn detect_chirp_arrival_samples(recorded: &[f64], chirp: &[f64]) -> Result<(f64,
     }
 
     // E-5: peak-to-median envelope SNR check (>= 18 dB)
-    let mut env_sorted: Vec<f64> = env.iter().step_by((out_len / 512).max(1)).copied().collect();
-    env_sorted.sort_by(|a, b| a.total_cmp(b));
-    let med = env_sorted
-        .get(env_sorted.len() / 2)
+    let mut env_sorted: Vec<f64> = env
+        .iter()
+        .step_by((out_len / 512).max(1))
         .copied()
-        .unwrap_or(0.0);
+        .collect();
+    env_sorted.sort_by(|a, b| a.total_cmp(b));
+    let med = env_sorted.get(env_sorted.len() / 2).copied().unwrap_or(0.0);
     let snr_db = if med > 1e-18 {
         20.0 * (best_env / med).log10()
     } else {
@@ -1383,7 +1407,10 @@ fn detect_chirp_arrival_samples(recorded: &[f64], chirp: &[f64]) -> Result<(f64,
         }
     }
     // Matched filter peak occurs at `arrival_sample + (chirp.len() - 1)`.
-    Ok(((best_idx as f64 + frac) - (chirp.len() as f64 - 1.0), snr_db))
+    Ok((
+        (best_idx as f64 + frac) - (chirp.len() as f64 - 1.0),
+        snr_db,
+    ))
 }
 
 /// Exact linear convolution via RealFFT.
@@ -1493,15 +1520,17 @@ fn resample_windowed_sinc(input: &[f64], ratio: f64) -> Vec<f64> {
             if !(0.0..=1.0).contains(&u) {
                 continue;
             }
-            let win = 0.35875
-                - 0.48829 * (2.0 * PI * u).cos()
-                + 0.14128 * (4.0 * PI * u).cos()
+            let win = 0.35875 - 0.48829 * (2.0 * PI * u).cos() + 0.14128 * (4.0 * PI * u).cos()
                 - 0.01168 * (6.0 * PI * u).cos();
             let w = sinc * win;
             acc += input[k as usize] * w;
             w_sum += w;
         }
-        out.push(if w_sum.abs() > 1e-12 { acc / w_sum } else { 0.0 });
+        out.push(if w_sum.abs() > 1e-12 {
+            acc / w_sum
+        } else {
+            0.0
+        });
     }
     out
 }
@@ -1543,7 +1572,9 @@ pub fn encode_mono_f32_wav_bytes(sample_rate_hz: u32, samples: &[f64]) -> Result
     buf.extend_from_slice(&data_bytes.to_le_bytes());
     for (i, &s) in samples.iter().enumerate() {
         if !s.is_finite() {
-            return Err(format!("mono f32 WAV encode non-finite sample at index {i}"));
+            return Err(format!(
+                "mono f32 WAV encode non-finite sample at index {i}"
+            ));
         }
         let sf = s as f32;
         if !sf.is_finite() {
@@ -1607,9 +1638,7 @@ pub fn compute_xo_detail_band_for_ways(
         let matched: Vec<f64> = project
             .crossovers
             .iter()
-            .filter(|c| {
-                active_ways.contains(&c.between[0]) || active_ways.contains(&c.between[1])
-            })
+            .filter(|c| active_ways.contains(&c.between[0]) || active_ways.contains(&c.between[1]))
             .map(|c| c.target_hz)
             .collect();
         if matched.is_empty() {
@@ -1626,7 +1655,9 @@ pub fn compute_xo_detail_band_for_ways(
     // Keep xo_lo <= min_xo / 4.0 (down to 60 Hz) so even low 3-way crossovers (e.g. 300-400 Hz)
     // sit well inside the full-weight interior above the 1.10..1.35 * xo_lo crossfade (E2-6).
     let xo_lo = (min_xo / 4.0).clamp(60.0, 1_000.0).max(effective_start_hz);
-    let xo_hi = (max_xo * 4.0).clamp(4_000.0, 18_000.0).min(effective_end_hz);
+    let xo_hi = (max_xo * 4.0)
+        .clamp(4_000.0, 18_000.0)
+        .min(effective_end_hz);
     if xo_hi < xo_lo * 2.0 {
         return None;
     }
@@ -1662,8 +1693,11 @@ fn run_single_capture_pass<T: AcousticTransceiver>(
 
     let (ref_chirp, sweep_offset_samples, post_chirp_offset_samples, left_cap, right_cap) =
         if acoustic_timing_ref {
-            let chirp =
-                generate_ref_chirp(capture_rate_hz, chirp_len, db_to_mag(sweep_cfg.level_dbfs) * gain);
+            let chirp = generate_ref_chirp(
+                capture_rate_hz,
+                chirp_len,
+                db_to_mag(sweep_cfg.level_dbfs) * gain,
+            );
             let sweep_offset = chirp_len + gap_len;
             let post_chirp_offset = sweep_offset + sweep_scaled.len() + post_gap_len;
             let total = (post_chirp_offset + chirp_len + gap_len)
@@ -1674,12 +1708,14 @@ fn run_single_capture_pass<T: AcousticTransceiver>(
                 ExcitationChannel::Left => {
                     r[..chirp_len].copy_from_slice(&chirp);
                     r[post_chirp_offset..post_chirp_offset + chirp_len].copy_from_slice(&chirp);
-                    l[sweep_offset..sweep_offset + sweep_scaled.len()].copy_from_slice(&sweep_scaled);
+                    l[sweep_offset..sweep_offset + sweep_scaled.len()]
+                        .copy_from_slice(&sweep_scaled);
                 }
                 ExcitationChannel::Right => {
                     l[..chirp_len].copy_from_slice(&chirp);
                     l[post_chirp_offset..post_chirp_offset + chirp_len].copy_from_slice(&chirp);
-                    r[sweep_offset..sweep_offset + sweep_scaled.len()].copy_from_slice(&sweep_scaled);
+                    r[sweep_offset..sweep_offset + sweep_scaled.len()]
+                        .copy_from_slice(&sweep_scaled);
                 }
                 ExcitationChannel::Both => unreachable!(),
             }
@@ -1699,12 +1735,18 @@ fn run_single_capture_pass<T: AcousticTransceiver>(
     let left_render = if render_rate_hz == capture_rate_hz {
         left_cap
     } else {
-        resample_windowed_sinc(&left_cap, f64::from(render_rate_hz) / f64::from(capture_rate_hz))
+        resample_windowed_sinc(
+            &left_cap,
+            f64::from(render_rate_hz) / f64::from(capture_rate_hz),
+        )
     };
     let right_render = if render_rate_hz == capture_rate_hz {
         right_cap
     } else {
-        resample_windowed_sinc(&right_cap, f64::from(render_rate_hz) / f64::from(capture_rate_hz))
+        resample_windowed_sinc(
+            &right_cap,
+            f64::from(render_rate_hz) / f64::from(capture_rate_hz),
+        )
     };
 
     let record_duration_s = (left_render.len() as f64 / f64::from(render_rate_hz)) + 0.5;
@@ -1739,135 +1781,139 @@ fn run_single_capture_pass<T: AcousticTransceiver>(
     let ir_len = ((0.5 * f64::from(capture_rate_hz)).round() as usize).clamp(8_192, 32_768);
     let pre_delay_samples = 2_048usize;
 
-    let (mut ir, snr_db, broadband_thd_percent, timing_basis, acoustic_ref_channel, estimated_clock_drift_ppm) =
-        if let Some(ref chirp) = ref_chirp {
-            // E2-2: account for hardware lead silence + capture pre-roll (e.g. 1.55 s on WASAPI)
-            // plus bounded USB/OS jitter so the chirp search never terminates before the chirp arrives.
-            let lead_s = transceiver.lead_offset_s().max(0.0);
-            let jitter_s = if lead_s > 0.0 { 0.45 } else { 0.0 };
-            let hw_lead_samples =
-                ((lead_s + jitter_s) * f64::from(capture_rate_hz)).round() as usize;
-            let search_end = captured
-                .samples
-                .len()
-                .min(hw_lead_samples + sweep_offset_samples);
-            let (t_ref_exact, chirp_snr_db) =
-                detect_chirp_arrival_samples(&captured.samples[..search_end], chirp)?;
-            log.push(format!(
+    let (
+        mut ir,
+        snr_db,
+        broadband_thd_percent,
+        timing_basis,
+        acoustic_ref_channel,
+        estimated_clock_drift_ppm,
+    ) = if let Some(ref chirp) = ref_chirp {
+        // E2-2: account for hardware lead silence + capture pre-roll (e.g. 1.55 s on WASAPI)
+        // plus bounded USB/OS jitter so the chirp search never terminates before the chirp arrives.
+        let lead_s = transceiver.lead_offset_s().max(0.0);
+        let jitter_s = if lead_s > 0.0 { 0.45 } else { 0.0 };
+        let hw_lead_samples = ((lead_s + jitter_s) * f64::from(capture_rate_hz)).round() as usize;
+        let search_end = captured
+            .samples
+            .len()
+            .min(hw_lead_samples + sweep_offset_samples);
+        let (t_ref_exact, chirp_snr_db) =
+            detect_chirp_arrival_samples(&captured.samples[..search_end], chirp)?;
+        log.push(format!(
                 "{label}: acoustic timing reference chirp detected at {:.3} samples ({:.3} ms, envelope SNR={:.1} dB)",
                 t_ref_exact,
                 1000.0 * t_ref_exact / f64::from(capture_rate_hz),
                 chirp_snr_db
             ));
 
-            let mut drift_ppm_opt: Option<f64> = None;
-            let mut rec_aligned_buf: Option<Vec<f64>> = None;
-            if let Some(post_off) = post_chirp_offset_samples {
-                let expected_post = t_ref_exact + post_off as f64;
-                let margin = (0.08 * f64::from(capture_rate_hz)) as usize;
-                let w_start = (expected_post.floor() as isize - margin as isize).max(0) as usize;
-                let w_end = (expected_post.ceil() as usize + chirp.len() + margin)
-                    .min(captured.samples.len());
-                if w_end > w_start + chirp.len()
-                    && let Ok((rel_post, post_snr)) =
-                        detect_chirp_arrival_samples(&captured.samples[w_start..w_end], chirp)
-                {
-                    let t_ref_2 = w_start as f64 + rel_post;
-                    let obs_delta = t_ref_2 - t_ref_exact;
-                    let exp_delta = post_off as f64;
-                    let ppm = ((obs_delta - exp_delta) / exp_delta) * 1e6;
-                    if ppm.is_finite() && ppm.abs() <= 500.0 {
-                        let ppm_round = (ppm * 100.0).round() / 100.0;
-                        drift_ppm_opt = Some(ppm_round);
-                        log.push(format!(
+        let mut drift_ppm_opt: Option<f64> = None;
+        let mut rec_aligned_buf: Option<Vec<f64>> = None;
+        if let Some(post_off) = post_chirp_offset_samples {
+            let expected_post = t_ref_exact + post_off as f64;
+            let margin = (0.08 * f64::from(capture_rate_hz)) as usize;
+            let w_start = (expected_post.floor() as isize - margin as isize).max(0) as usize;
+            let w_end =
+                (expected_post.ceil() as usize + chirp.len() + margin).min(captured.samples.len());
+            if w_end > w_start + chirp.len()
+                && let Ok((rel_post, post_snr)) =
+                    detect_chirp_arrival_samples(&captured.samples[w_start..w_end], chirp)
+            {
+                let t_ref_2 = w_start as f64 + rel_post;
+                let obs_delta = t_ref_2 - t_ref_exact;
+                let exp_delta = post_off as f64;
+                let ppm = ((obs_delta - exp_delta) / exp_delta) * 1e6;
+                if ppm.is_finite() && ppm.abs() <= 500.0 {
+                    let ppm_round = (ppm * 100.0).round() / 100.0;
+                    drift_ppm_opt = Some(ppm_round);
+                    log.push(format!(
                             "{label}: post-sweep reference chirp detected (SNR={post_snr:.1} dB); estimated clock drift = {ppm_round:+.2} ppm"
                         ));
-                        if ppm.abs() > 1.0 {
-                            let ratio = exp_delta / obs_delta;
-                            let start_idx = (t_ref_exact.floor() as isize)
-                                .saturating_sub(pre_delay_samples as isize)
-                                .max(0) as usize;
-                            let slice_len = captured.samples.len() - start_idx;
-                            let resampled = resample_windowed_sinc(
-                                &captured.samples[start_idx..start_idx + slice_len],
-                                ratio,
-                            );
-                            rec_aligned_buf = Some(resampled);
-                        }
+                    if ppm.abs() > 1.0 {
+                        let ratio = exp_delta / obs_delta;
+                        let start_idx = (t_ref_exact.floor() as isize)
+                            .saturating_sub(pre_delay_samples as isize)
+                            .max(0) as usize;
+                        let slice_len = captured.samples.len() - start_idx;
+                        let resampled = resample_windowed_sinc(
+                            &captured.samples[start_idx..start_idx + slice_len],
+                            ratio,
+                        );
+                        rec_aligned_buf = Some(resampled);
                     }
                 }
             }
+        }
 
-            let (work_samples, work_t_ref): (&[f64], f64) =
-                if let (Some(buf), Some(ppm)) = (&rec_aligned_buf, drift_ppm_opt) {
-                    let ratio = 1.0 / (1.0 + ppm * 1e-6);
-                    let start_idx = (t_ref_exact.floor() as isize)
-                        .saturating_sub(pre_delay_samples as isize)
-                        .max(0) as usize;
-                    (buf.as_slice(), (t_ref_exact - start_idx as f64) * ratio)
-                } else {
-                    (captured.samples.as_slice(), t_ref_exact)
-                };
-
-            let rec_sweep_start = (work_t_ref.floor() as isize + sweep_offset_samples as isize)
-                .saturating_sub(pre_delay_samples as isize)
-                .max(0) as usize;
-            let rec_sweep_end = post_chirp_offset_samples
-                .map(|po| {
-                    let before_post = (work_t_ref.floor() as usize + po).saturating_sub(64);
-                    work_samples.len().min(before_post)
-                })
-                .unwrap_or(work_samples.len());
-            let rec_slice = if rec_sweep_end > rec_sweep_start + sweep.samples.len() {
-                &work_samples[rec_sweep_start..rec_sweep_end]
+        let (work_samples, work_t_ref): (&[f64], f64) =
+            if let (Some(buf), Some(ppm)) = (&rec_aligned_buf, drift_ppm_opt) {
+                let ratio = 1.0 / (1.0 + ppm * 1e-6);
+                let start_idx = (t_ref_exact.floor() as isize)
+                    .saturating_sub(pre_delay_samples as isize)
+                    .max(0) as usize;
+                (buf.as_slice(), (t_ref_exact - start_idx as f64) * ratio)
             } else {
-                &work_samples[rec_sweep_start..]
+                (captured.samples.as_slice(), t_ref_exact)
             };
-            let deconv = deconvolve_sweep(rec_slice, &sweep, 0.5)?;
-            let full_conv = linear_convolve_f64(rec_slice, &sweep.inverse_filter)?;
 
-            let origin_exact = (work_t_ref + sweep_offset_samples as f64)
-                - (rec_sweep_start as f64)
-                + (sweep.samples.len() as f64 - 1.0);
-            let origin_int = origin_exact.round() as isize;
-            let frac_samples = origin_exact - (origin_int as f64);
-
-            let mut ir_locked = vec![0.0_f64; ir_len];
-            for (k, dst) in ir_locked.iter_mut().enumerate() {
-                let src_idx = origin_int - (pre_delay_samples as isize) + (k as isize);
-                if src_idx >= 0 && (src_idx as usize) < full_conv.len() {
-                    *dst = full_conv[src_idx as usize];
-                }
-            }
-            let ir_aligned = fractional_shift_ir(&ir_locked, -frac_samples)?;
-            let ref_ch_name = match meas_chan {
-                ExcitationChannel::Left => "right",
-                ExcitationChannel::Right => "left",
-                ExcitationChannel::Both => "none",
-            };
-            (
-                ir_aligned,
-                deconv.distortion.snr_db,
-                deconv.distortion.broadband_thd_percent,
-                TimingBasis::Acoustic,
-                Some(ref_ch_name.to_string()),
-                drift_ppm_opt,
-            )
+        let rec_sweep_start = (work_t_ref.floor() as isize + sweep_offset_samples as isize)
+            .saturating_sub(pre_delay_samples as isize)
+            .max(0) as usize;
+        let rec_sweep_end = post_chirp_offset_samples
+            .map(|po| {
+                let before_post = (work_t_ref.floor() as usize + po).saturating_sub(64);
+                work_samples.len().min(before_post)
+            })
+            .unwrap_or(work_samples.len());
+        let rec_slice = if rec_sweep_end > rec_sweep_start + sweep.samples.len() {
+            &work_samples[rec_sweep_start..rec_sweep_end]
         } else {
-            let deconv = deconvolve_sweep(&captured.samples, &sweep, 0.5)?;
-            log.push(format!(
-                "{label}: peak-aligned deconvolution (no timing ref): lag={:.2} ms, snr={:.1} dB",
-                deconv.lag_ms, deconv.distortion.snr_db
-            ));
-            (
-                deconv.ir,
-                deconv.distortion.snr_db,
-                deconv.distortion.broadband_thd_percent,
-                TimingBasis::None,
-                None,
-                None,
-            )
+            &work_samples[rec_sweep_start..]
         };
+        let deconv = deconvolve_sweep(rec_slice, &sweep, 0.5)?;
+        let full_conv = linear_convolve_f64(rec_slice, &sweep.inverse_filter)?;
+
+        let origin_exact = (work_t_ref + sweep_offset_samples as f64) - (rec_sweep_start as f64)
+            + (sweep.samples.len() as f64 - 1.0);
+        let origin_int = origin_exact.round() as isize;
+        let frac_samples = origin_exact - (origin_int as f64);
+
+        let mut ir_locked = vec![0.0_f64; ir_len];
+        for (k, dst) in ir_locked.iter_mut().enumerate() {
+            let src_idx = origin_int - (pre_delay_samples as isize) + (k as isize);
+            if src_idx >= 0 && (src_idx as usize) < full_conv.len() {
+                *dst = full_conv[src_idx as usize];
+            }
+        }
+        let ir_aligned = fractional_shift_ir(&ir_locked, -frac_samples)?;
+        let ref_ch_name = match meas_chan {
+            ExcitationChannel::Left => "right",
+            ExcitationChannel::Right => "left",
+            ExcitationChannel::Both => "none",
+        };
+        (
+            ir_aligned,
+            deconv.distortion.snr_db,
+            deconv.distortion.broadband_thd_percent,
+            TimingBasis::Acoustic,
+            Some(ref_ch_name.to_string()),
+            drift_ppm_opt,
+        )
+    } else {
+        let deconv = deconvolve_sweep(&captured.samples, &sweep, 0.5)?;
+        log.push(format!(
+            "{label}: peak-aligned deconvolution (no timing ref): lag={:.2} ms, snr={:.1} dB",
+            deconv.lag_ms, deconv.distortion.snr_db
+        ));
+        (
+            deconv.ir,
+            deconv.distortion.snr_db,
+            deconv.distortion.broadband_thd_percent,
+            TimingBasis::None,
+            None,
+            None,
+        )
+    };
 
     if gain > 0.0 {
         for s in &mut ir {
@@ -2008,8 +2054,8 @@ fn splice_xo_detail_ir(
         c2r.process(&mut xspec, &mut xcorr)
             .map_err(|e| format!("splice xcorr IFFT failed: {e}"))?;
 
-        let half_search = ((0.010 * f64::from(sample_rate_hz)).round() as isize)
-            .min((fft_len / 4) as isize);
+        let half_search =
+            ((0.010 * f64::from(sample_rate_hz)).round() as isize).min((fft_len / 4) as isize);
         let lag_lo = (seed_lag - half_search).max(-((fft_len / 2 - 2) as isize));
         let lag_hi = (seed_lag + half_search).min((fft_len / 2 - 2) as isize);
         let mut best_lag: isize = seed_lag;
@@ -2096,8 +2142,10 @@ fn splice_xo_detail_ir(
     let mut diffs_db: Vec<f64> = Vec::with_capacity(n_grid + 1);
     for gi in 0..=n_grid {
         let fc = f_in_lo * (f_in_hi / f_in_lo).powf(gi as f64 / n_grid as f64);
-        let k_lo = (((fc / half_band_factor) / bin_hz).floor() as usize).clamp(1, spec_w_g.len() - 2);
-        let k_hi = (((fc * half_band_factor) / bin_hz).ceil() as usize).clamp(k_lo, spec_w_g.len() - 2);
+        let k_lo =
+            (((fc / half_band_factor) / bin_hz).floor() as usize).clamp(1, spec_w_g.len() - 2);
+        let k_hi =
+            (((fc * half_band_factor) / bin_hz).ceil() as usize).clamp(k_lo, spec_w_g.len() - 2);
         let mut pw = 0.0_f64;
         let mut px = 0.0_f64;
         let mut nb = 0usize;

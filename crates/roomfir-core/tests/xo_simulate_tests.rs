@@ -60,7 +60,12 @@ fn part_c(v: &str) -> ImpedanceExpr {
     })
 }
 
-fn block(kind: BlockKind, id: &str, order: Option<u8>, parts: &[(&str, ImpedanceExpr)]) -> NetworkItem {
+fn block(
+    kind: BlockKind,
+    id: &str,
+    order: Option<u8>,
+    parts: &[(&str, ImpedanceExpr)],
+) -> NetworkItem {
     let mut map = BTreeMap::new();
     for (k, v) in parts {
         map.insert((*k).to_string(), v.clone());
@@ -92,7 +97,12 @@ fn x10_closed_form_checks_and_ladder_vs_mna_netlist_equivalence() {
         driver: "woofer".into(),
         polarity: Polarity::Normal,
         alignment_intent: None,
-        network: vec![block(BlockKind::Lowpass, "LP1", Some(1), &[("L1", part_l("1mH"))])],
+        network: vec![block(
+            BlockKind::Lowpass,
+            "LP1",
+            Some(1),
+            &[("L1", part_l("1mH"))],
+        )],
     };
     let exp_lp1 = expand_way("woofer", &lp1).unwrap();
     for f in [100.0, 500.0, 1273.24, 5000.0] {
@@ -101,7 +111,10 @@ fn x10_closed_form_checks_and_ladder_vs_mna_netlist_equivalence() {
         let t_exact = r_load / (r_load + zl);
         let z_exact = r_load + zl;
         assert!((t - t_exact).norm() < 1e-9, "LP1 T mismatch at {f} Hz");
-        assert!((z_in - z_exact).norm() < 1e-9, "LP1 Z_in mismatch at {f} Hz");
+        assert!(
+            (z_in - z_exact).norm() < 1e-9,
+            "LP1 Z_in mismatch at {f} Hz"
+        );
     }
 
     // 2. 6 dB L-pad into 8 Ohm (R_ser = 4.0R, R_shunt = 8.0R): Z_in = 8.0 Ohm, |T| = 0.5 (-6.02 dB)
@@ -118,8 +131,15 @@ fn x10_closed_form_checks_and_ladder_vs_mna_netlist_equivalence() {
     };
     let exp_lpad = expand_way("tweeter", &lpad).unwrap();
     let (t_pad, z_pad) = eval_expanded_way_at_freq(&exp_lpad, 2000.0, r_load).unwrap();
-    assert!((t_pad.norm() - 0.5).abs() < 1e-9, "L-pad gain: {}", t_pad.norm());
-    assert!((z_pad.re - 8.0).abs() < 1e-9 && z_pad.im.abs() < 1e-9, "L-pad Z_in: {z_pad}");
+    assert!(
+        (t_pad.norm() - 0.5).abs() < 1e-9,
+        "L-pad gain: {}",
+        t_pad.norm()
+    );
+    assert!(
+        (z_pad.re - 8.0).abs() < 1e-9 && z_pad.im.abs() < 1e-9,
+        "L-pad Z_in: {z_pad}"
+    );
 
     // 3. Series-shunt notch (R=4.7R, L=0.4mH, C=2.86uF into 8 Ohm) at f0 = 1/(2*pi*sqrt(LC))
     let f0 = 1.0 / (2.0 * PI * (0.4e-3 * 2.86e-6_f64).sqrt());
@@ -147,7 +167,12 @@ fn x10_closed_form_checks_and_ladder_vs_mna_netlist_equivalence() {
         polarity: Polarity::Normal,
         alignment_intent: None,
         network: vec![
-            block(BlockKind::SeriesResistor, "RS", None, &[("R", part_r("8R"))]),
+            block(
+                BlockKind::SeriesResistor,
+                "RS",
+                None,
+                &[("R", part_r("8R"))],
+            ),
             NetworkItem::Block(notch_b),
         ],
     };
@@ -196,22 +221,34 @@ fn x10_closed_form_checks_and_ladder_vs_mna_netlist_equivalence() {
                     NetlistPart {
                         id: "C1".into(),
                         between: ["in".into(), "n1".into()],
-                        spec: PartSpec { c: Some(UnitField::text("6.8uF")), ..PartSpec::default() },
+                        spec: PartSpec {
+                            c: Some(UnitField::text("6.8uF")),
+                            ..PartSpec::default()
+                        },
                     },
                     NetlistPart {
                         id: "L1".into(),
                         between: ["n1".into(), "gnd".into()],
-                        spec: PartSpec { l: Some(UnitField::text("0.47mH")), ..PartSpec::default() },
+                        spec: PartSpec {
+                            l: Some(UnitField::text("0.47mH")),
+                            ..PartSpec::default()
+                        },
                     },
                     NetlistPart {
                         id: "R_ser".into(),
                         between: ["n1".into(), "out".into()],
-                        spec: PartSpec { r: Some(UnitField::text("2.2R")), ..PartSpec::default() },
+                        spec: PartSpec {
+                            r: Some(UnitField::text("2.2R")),
+                            ..PartSpec::default()
+                        },
                     },
                     NetlistPart {
                         id: "R_shunt".into(),
                         between: ["out".into(), "gnd".into()],
-                        spec: PartSpec { r: Some(UnitField::text("15R")), ..PartSpec::default() },
+                        spec: PartSpec {
+                            r: Some(UnitField::text("15R")),
+                            ..PartSpec::default()
+                        },
                     },
                 ],
                 intent: None,
@@ -225,19 +262,33 @@ fn x10_closed_form_checks_and_ladder_vs_mna_netlist_equivalence() {
     for f in [100.0, 500.0, 1500.0, 2200.0, 5000.0, 15_000.0] {
         let (tl, zl) = eval_expanded_way_at_freq(&exp_lad, f, z_complex).unwrap();
         let (tm, zm) = eval_expanded_way_at_freq(&exp_mna, f, z_complex).unwrap();
-        assert!((tl - tm).norm() < 1e-8, "ladder vs MNA T mismatch at {f} Hz: {tl} vs {tm}");
-        assert!((zl - zm).norm() < 1e-7, "ladder vs MNA Z_in mismatch at {f} Hz: {zl} vs {zm}");
+        assert!(
+            (tl - tm).norm() < 1e-8,
+            "ladder vs MNA T mismatch at {f} Hz: {tl} vs {tm}"
+        );
+        assert!(
+            (zl - zm).norm() < 1e-7,
+            "ladder vs MNA Z_in mismatch at {f} Hz: {zl} vs {zm}"
+        );
     }
 }
 
-fn write_synth_fr_txt(path: &Path, freqs: &[f64], resp: &[Complex64], noise_seed: u64, noise_sigma_db: f64) {
+fn write_synth_fr_txt(
+    path: &Path,
+    freqs: &[f64],
+    resp: &[Complex64],
+    noise_seed: u64,
+    noise_sigma_db: f64,
+) {
     let mut f = File::create(path).unwrap();
     writeln!(f, "* Synthetic X10 FR").unwrap();
     let mut rng = noise_seed;
     let mut next_gauss = || -> f64 {
         // Box-Muller deterministic LCG
         let mut u = || {
-            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (((rng >> 33) as f64) + 1.0) / ((u32::MAX as f64) + 2.0)
         };
         let u1 = u();
@@ -475,13 +526,26 @@ fn x10_impedance_estimation_hits_5pct_z_and_3pct_fs_targets_and_what_if_within_0
     let freqs: Vec<f64> = (0..480)
         .map(|i| 20.0 * (20_000.0 / 20.0_f64).powf(i as f64 / 479.0))
         .collect();
-    let naked_w: Vec<Complex64> = freqs.iter().map(|&f| woofer_true.acoustic_response(f)).collect();
-    let naked_t: Vec<Complex64> = freqs.iter().map(|&f| tweeter_true.acoustic_response(f)).collect();
+    let naked_w: Vec<Complex64> = freqs
+        .iter()
+        .map(|&f| woofer_true.acoustic_response(f))
+        .collect();
+    let naked_t: Vec<Complex64> = freqs
+        .iter()
+        .map(|&f| tweeter_true.acoustic_response(f))
+        .collect();
 
-    let import_fr = |fname: &str, resp: &[Complex64], seed: u64, noise: f64, mapping: ImportMappingItem| -> String {
+    let import_fr = |fname: &str,
+                     resp: &[Complex64],
+                     seed: u64,
+                     noise: f64,
+                     mapping: ImportMappingItem|
+     -> String {
         let p = data_dir.join(fname);
         write_synth_fr_txt(&p, &freqs, resp, seed, noise);
-        let m = import_measurements(&store, &p, &[mapping], AuthorKind::Cli).unwrap().value;
+        let m = import_measurements(&store, &p, &[mapping], AuthorKind::Cli)
+            .unwrap()
+            .value;
         compute_and_store_digest(&store, &m[0].id, false, AuthorKind::Cli).unwrap();
         m[0].id.clone()
     };
@@ -693,10 +757,23 @@ fn x10_impedance_estimation_hits_5pct_z_and_3pct_fs_targets_and_what_if_within_0
     )
     .unwrap();
     let exp_base = expand_state(&s3).unwrap();
-    let z_tw = DriverImpedanceModel::from_driver_spec(&store.load_project().unwrap().drivers["tweeter"], Side::Left);
+    let z_tw = DriverImpedanceModel::from_driver_spec(
+        &store.load_project().unwrap().drivers["tweeter"],
+        Side::Left,
+    );
     let f_mid_treble = (treble_band.range_hz[0] * treble_band.range_hz[1]).sqrt();
-    let (tb, _) = eval_expanded_way_at_freq(&exp_base.ways["tweeter"], f_mid_treble, z_tw.eval(f_mid_treble)).unwrap();
-    let (tc, _) = eval_expanded_way_at_freq(&exp_cand.ways["tweeter"], f_mid_treble, z_tw.eval(f_mid_treble)).unwrap();
+    let (tb, _) = eval_expanded_way_at_freq(
+        &exp_base.ways["tweeter"],
+        f_mid_treble,
+        z_tw.eval(f_mid_treble),
+    )
+    .unwrap();
+    let (tc, _) = eval_expanded_way_at_freq(
+        &exp_cand.ways["tweeter"],
+        f_mid_treble,
+        z_tw.eval(f_mid_treble),
+    )
+    .unwrap();
     let exact_delta_db = 20.0 * (tc.norm() / tb.norm()).log10();
     assert!(
         (treble_band.delta_mean_db - exact_delta_db).abs() < 0.3,
@@ -706,7 +783,14 @@ fn x10_impedance_estimation_hits_5pct_z_and_3pct_fs_targets_and_what_if_within_0
     );
 
     // Check `compute_sensitivity` reports negative treble sensitivity for T_R.R and ranks top levers
-    let sens = compute_sensitivity(&store, &s3.id, "band_mean_db", Some(&treble_band.id), Some("P1")).unwrap();
+    let sens = compute_sensitivity(
+        &store,
+        &s3.id,
+        "band_mean_db",
+        Some(&treble_band.id),
+        Some("P1"),
+    )
+    .unwrap();
     let tr_entry = sens
         .ranked
         .iter()
@@ -719,7 +803,11 @@ fn x10_impedance_estimation_hits_5pct_z_and_3pct_fs_targets_and_what_if_within_0
     let mm_ok = check_model_mismatch(&store, &s3.id, "woofer", "P1")
         .unwrap()
         .expect("expected mismatch check result");
-    assert!(!mm_ok.mismatch_detected, "accurate state should not flag mismatch: {}", mm_ok.message);
+    assert!(
+        !mm_ok.mismatch_detected,
+        "accurate state should not flag mismatch: {}",
+        mm_ok.message
+    );
 
     // Create S0006 claiming L1=0.33mH while importing measurement from L1=2.2mH -> big model mismatch!
     let s6 = store
@@ -745,7 +833,9 @@ fn x10_impedance_estimation_hits_5pct_z_and_3pct_fs_targets_and_what_if_within_0
         .iter()
         .zip(naked_w.iter())
         .map(|(&f, &d)| {
-            let (t, _) = eval_expanded_way_at_freq(&exp_s4.ways["woofer"], f, woofer_true.impedance(f)).unwrap();
+            let (t, _) =
+                eval_expanded_way_at_freq(&exp_s4.ways["woofer"], f, woofer_true.impedance(f))
+                    .unwrap();
             d * t
         })
         .collect();
@@ -779,7 +869,11 @@ fn x10_impedance_estimation_hits_5pct_z_and_3pct_fs_targets_and_what_if_within_0
     let mm_bad = check_model_mismatch(&store, &s6.id, "woofer", "P1")
         .unwrap()
         .expect("expected mismatch check result");
-    assert!(mm_bad.mismatch_detected, "wrong part must trigger model_mismatch: {}", mm_bad.message);
+    assert!(
+        mm_bad.mismatch_detected,
+        "wrong part must trigger model_mismatch: {}",
+        mm_bad.message
+    );
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -787,8 +881,8 @@ fn x10_impedance_estimation_hits_5pct_z_and_3pct_fs_targets_and_what_if_within_0
 #[test]
 fn r7_epdr_open_series_per_leaf_power_lr2_impedance_cross_session_and_tweeter_prior() {
     use roomfir_core::xover::impedance_fit::load_impedance_estimate;
-    use roomfir_core::xover::schema::state::{SeriesElement, ShuntElement};
     use roomfir_core::xover::schema::BypassMode;
+    use roomfir_core::xover::schema::state::{SeriesElement, ShuntElement};
     use roomfir_core::xover::simulate::benjamin_epdr_ohm;
 
     // 1. E-21: Exact Benjamin (1994) EPDR ratios at 0, 30, 45, 60 deg
@@ -850,8 +944,12 @@ fn r7_epdr_open_series_per_leaf_power_lr2_impedance_cross_session_and_tweeter_pr
         })],
     };
     let exp_bad_nl = expand_way("tweeter", &bad_netlist).unwrap();
-    let nl_err = eval_expanded_way_at_freq(&exp_bad_nl, 1000.0, Complex64::new(8.0, 0.0)).unwrap_err();
-    assert!(nl_err.contains("typo_node"), "E-33: expected undeclared node error, got: {nl_err}");
+    let nl_err =
+        eval_expanded_way_at_freq(&exp_bad_nl, 1000.0, Complex64::new(8.0, 0.0)).unwrap_err();
+    assert!(
+        nl_err.contains("typo_node"),
+        "E-33: expected undeclared node error, got: {nl_err}"
+    );
 
     // 4. E-23: Per-leaf resistor power rating (L-pad series=2W, shunt=10W -> series MUST flag over_rating!)
     let woofer_true = DriverModel::default_woofer();
@@ -914,16 +1012,26 @@ fn r7_epdr_open_series_per_leaf_power_lr2_impedance_cross_session_and_tweeter_pr
         .iter()
         .find(|s| s.way == "tweeter" && s.source_id.contains("series"))
         .expect("expected per-leaf PAD.series stress entry");
-    assert_eq!(ser_stress.rated_power_w, Some(2.0), "E-23: series must keep its own 2W rating");
-    assert!(ser_stress.over_rating, "E-23: 9W on 2W series resistor must flag over_rating=true");
+    assert_eq!(
+        ser_stress.rated_power_w,
+        Some(2.0),
+        "E-23: series must keep its own 2W rating"
+    );
+    assert!(
+        ser_stress.over_rating,
+        "E-23: 9W on 2W series resistor must flag over_rating=true"
+    );
 
     // 5. E-17: 0 observations must NOT persist a fake zest.yaml to disk
-    let empty_est = estimate_driver_impedance(&store, Side::Left, "woofer", Some("P1"), AuthorKind::Cli)
-        .unwrap()
-        .value;
+    let empty_est =
+        estimate_driver_impedance(&store, Side::Left, "woofer", Some("P1"), AuthorKind::Cli)
+            .unwrap()
+            .value;
     assert_eq!(empty_est.observations_count, 0);
     assert!(
-        load_impedance_estimate(&store, Side::Left, "woofer").unwrap().is_none(),
+        load_impedance_estimate(&store, Side::Left, "woofer")
+            .unwrap()
+            .is_none(),
         "E-17: 0-observation prior-only estimate must NOT persist zest.yaml"
     );
 
@@ -940,7 +1048,10 @@ fn r7_epdr_open_series_per_leaf_power_lr2_impedance_cross_session_and_tweeter_pr
     let freqs: Vec<f64> = (0..260)
         .map(|i| 20.0 * (20_000.0 / 20.0_f64).powf(i as f64 / 259.0))
         .collect();
-    let naked_w: Vec<Complex64> = freqs.iter().map(|&f| woofer_true.acoustic_response(f)).collect();
+    let naked_w: Vec<Complex64> = freqs
+        .iter()
+        .map(|&f| woofer_true.acoustic_response(f))
+        .collect();
 
     let import_fr_local = |name: &str, resp: &[Complex64], seed: u64, item: ImportMappingItem| {
         let p = root.join(name);
@@ -978,7 +1089,10 @@ fn r7_epdr_open_series_per_leaf_power_lr2_impedance_cross_session_and_tweeter_pr
 
     // Session SE0002 cross-session probes (+0.8 dB session level offset!) against LR-2 truth
     let gain_off = 10.0_f64.powf(0.8 / 20.0);
-    for (idx, (r_val, label)) in [(4.7_f64, "4.7R"), (10.0, "10R"), (22.0, "22R")].iter().enumerate() {
+    for (idx, (r_val, label)) in [(4.7_f64, "4.7R"), (10.0, "10R"), (22.0, "22R")]
+        .iter()
+        .enumerate()
+    {
         let probe_resp: Vec<Complex64> = freqs
             .iter()
             .zip(naked_w.iter())
@@ -1019,9 +1133,10 @@ fn r7_epdr_open_series_per_leaf_power_lr2_impedance_cross_session_and_tweeter_pr
         );
     }
 
-    let est_lr2 = estimate_driver_impedance(&store, Side::Left, "woofer", Some("P1"), AuthorKind::Cli)
-        .unwrap()
-        .value;
+    let est_lr2 =
+        estimate_driver_impedance(&store, Side::Left, "woofer", Some("P1"), AuthorKind::Cli)
+            .unwrap()
+            .value;
     let re_err_pct = ((est_lr2.model.re_ohm - lr2_truth.re_ohm) / lr2_truth.re_ohm).abs() * 100.0;
     let mut max_z_err_pct = 0.0_f64;
     for &f in &[100.0, 236.0, 500.0, 1000.0, 2200.0, 5000.0, 10_000.0] {
@@ -1043,7 +1158,10 @@ fn r7_epdr_open_series_per_leaf_power_lr2_impedance_cross_session_and_tweeter_pr
 
     // E-15: Tweeter swept >= 800 Hz (D11) with fs=680 Hz must flag fs_hz as prior_dominated!
     let tw_true = DriverModel::default_tweeter();
-    let naked_t: Vec<Complex64> = freqs.iter().map(|&f| tw_true.acoustic_response(f)).collect();
+    let naked_t: Vec<Complex64> = freqs
+        .iter()
+        .map(|&f| tw_true.acoustic_response(f))
+        .collect();
     let probe_t: Vec<Complex64> = freqs
         .iter()
         .zip(naked_t.iter())
@@ -1107,9 +1225,10 @@ fn r7_epdr_open_series_per_leaf_power_lr2_impedance_cross_session_and_tweeter_pr
             repeat_of: None,
         },
     );
-    let est_tw = estimate_driver_impedance(&store, Side::Left, "tweeter", Some("P1"), AuthorKind::Cli)
-        .unwrap()
-        .value;
+    let est_tw =
+        estimate_driver_impedance(&store, Side::Left, "tweeter", Some("P1"), AuthorKind::Cli)
+            .unwrap()
+            .value;
     let fs_param = est_tw
         .params
         .iter()

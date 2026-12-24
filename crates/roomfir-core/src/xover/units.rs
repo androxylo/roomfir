@@ -249,8 +249,8 @@ pub fn parse_any_quantity(input: &str) -> Result<ParsedUnit, UnitError> {
         return Err(UnitError::NonFinite(s.to_string()));
     }
 
-    let (kind, scale) = parse_unit_suffix(unit_str)
-        .ok_or_else(|| UnitError::InvalidSyntax(s.to_string()))?;
+    let (kind, scale) =
+        parse_unit_suffix(unit_str).ok_or_else(|| UnitError::InvalidSyntax(s.to_string()))?;
     finish_parsed(kind, num * scale, s)
 }
 
@@ -289,7 +289,11 @@ fn split_number_and_unit(s: &str) -> Result<(&str, &str), UnitError> {
     // Check for NaN / inf prefix followed by a unit (e.g. "NaNuF", "infR")
     if !saw_digit {
         let lower = s.to_ascii_lowercase();
-        if lower.starts_with("nan") || lower.starts_with("inf") || lower.starts_with("-inf") || lower.starts_with("+inf") {
+        if lower.starts_with("nan")
+            || lower.starts_with("inf")
+            || lower.starts_with("-inf")
+            || lower.starts_with("+inf")
+        {
             return Err(UnitError::NonFinite(s.to_string()));
         }
         return Err(UnitError::InvalidSyntax(s.to_string()));
@@ -310,10 +314,7 @@ fn try_parse_infix(s: &str) -> Result<Option<(QuantityKind, f64)>, UnitError> {
     };
 
     // Must start with ASCII digits and contain NO '.' before the infix marker
-    let int_end = rest
-        .bytes()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
+    let int_end = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
     if int_end == 0 || int_end == rest.len() {
         return Ok(None);
     }
@@ -357,7 +358,9 @@ fn try_parse_infix(s: &str) -> Result<Option<(QuantityKind, f64)>, UnitError> {
         ('n', "" | "F") => Some((QuantityKind::Capacitance, val * 1e-9)),
         ('p', "" | "F") => Some((QuantityKind::Capacitance, val * 1e-12)),
         // Frequency: 2k2Hz
-        ('k' | 'K', t) if t.eq_ignore_ascii_case("hz") => Some((QuantityKind::Frequency, val * 1e3)),
+        ('k' | 'K', t) if t.eq_ignore_ascii_case("hz") => {
+            Some((QuantityKind::Frequency, val * 1e3))
+        }
         _ => None,
     };
 

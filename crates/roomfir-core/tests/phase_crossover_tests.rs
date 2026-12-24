@@ -80,7 +80,10 @@ fn detects_2500hz_lr4_crossover_and_linearizes_excess_group_delay_smoothly() {
         max_corr_hz: 18_000.0,
     };
     let pc = build_crossover_phase_correction(&phase, &xo_cfg).expect("phase corr");
-    assert!(pc.last().unwrap().abs() < 1e-9, "ultrasonic phase corr must be 0");
+    assert!(
+        pc.last().unwrap().abs() < 1e-9,
+        "ultrasonic phase corr must be 0"
+    );
 
     // End-to-end design with crossover_phase_linearize = true: must pass C1-C7 and reduce excess GD!
     let make_m = |label: &str, ch: Channel| Measurement {
@@ -135,12 +138,9 @@ fn detects_2500hz_lr4_crossover_and_linearizes_excess_group_delay_smoothly() {
     );
 
     // Convolve synthetic LR4 speaker IR with downsampled 384k->48k FIR and confirm excess GD drops > 60%!
-    let fir_48k = roomfir_core::measure::session::resample_fft_exact(
-        &design.filter_384000.left,
-        384_000,
-        sr,
-    )
-    .expect("resample fir");
+    let fir_48k =
+        roomfir_core::measure::session::resample_fft_exact(&design.filter_384000.left, 384_000, sr)
+            .expect("resample fir");
     // Direct linear convolution (truncated to 4096 around peak).
     let mut conv = vec![0.0_f64; ir.len() + 2048];
     let f_len = fir_48k.len().min(2048);
@@ -280,12 +280,9 @@ fn asymmetric_three_way_left_and_two_way_right_topology_detected_and_linearized(
 
     // Convolve Left 3-way IR with its FIR and verify BOTH 500 Hz AND 2,400 Hz excess GD drop!
     let grid = LogFreqGrid::standard_audio();
-    let fir_l_48k = roomfir_core::measure::session::resample_fft_exact(
-        &design.filter_384000.left,
-        384_000,
-        sr,
-    )
-    .expect("resample L fir");
+    let fir_l_48k =
+        roomfir_core::measure::session::resample_fft_exact(&design.filter_384000.left, 384_000, sr)
+            .expect("resample L fir");
     let f_len = fir_l_48k.len().min(4_096);
     let mut conv_l = vec![0.0_f64; ir_l.len() + f_len];
     for (i, &a) in ir_l.iter().enumerate() {
@@ -303,7 +300,8 @@ fn asymmetric_three_way_left_and_two_way_right_topology_detected_and_linearized(
     let i500 = grid.nearest_index(500.0);
     let i2400 = grid.nearest_index(2_400.0);
     assert!(
-        ph_after.low_mid_excess_gd_ms[i500].abs() < ph_before.low_mid_excess_gd_ms[i500].abs() * 0.65,
+        ph_after.low_mid_excess_gd_ms[i500].abs()
+            < ph_before.low_mid_excess_gd_ms[i500].abs() * 0.65,
         "expected Left 500 Hz low/mid excess GD to drop cleanly (before={:.3} ms, after={:.3} ms)",
         ph_before.low_mid_excess_gd_ms[i500],
         ph_after.low_mid_excess_gd_ms[i500]
@@ -318,10 +316,10 @@ fn asymmetric_three_way_left_and_two_way_right_topology_detected_and_linearized(
 
 #[test]
 fn recursive_self_improving_experiment_reduces_error_on_perturbed_room() {
-    use std::sync::atomic::AtomicBool;
     use roomfir_core::design::optimize::{OptimizeConfig, run_recursive_optimization};
     use roomfir_core::io::cal::DualMicCalibration;
     use roomfir_core::measure::session::{PlaybackTier, SessionConfig, SimulatedRoomTransceiver};
+    use std::sync::atomic::AtomicBool;
 
     let sr = 48_000u32;
     // Seed IR: Left = 3-way (500 Hz + 2,400 Hz LR4), Right = 2-way (2,400 Hz LR4),

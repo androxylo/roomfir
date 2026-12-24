@@ -39,7 +39,12 @@ pub fn derive_band_plan(project: &XoProject) -> Vec<BandSpec> {
         // Compute clipped crossover windows [lo_i, hi_i]
         let mut xo_ranges: Vec<(f64, f64)> = xos
             .iter()
-            .map(|x| ((x.target_hz * 0.5).max(20.0), (x.target_hz * 2.0).min(20_000.0)))
+            .map(|x| {
+                (
+                    (x.target_hz * 0.5).max(20.0),
+                    (x.target_hz * 2.0).min(20_000.0),
+                )
+            })
             .collect();
 
         // Clip overlapping adjacent crossover bands at their geometric mean

@@ -160,7 +160,10 @@ fn svg_header(w: usize, h: usize, title: &str, subtitle: &str) -> String {
         s,
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">"#
     );
-    let _ = writeln!(s, r#"  <rect width="{w}" height="{h}" fill="{BG}" rx="10"/>"#);
+    let _ = writeln!(
+        s,
+        r#"  <rect width="{w}" height="{h}" fill="{BG}" rx="10"/>"#
+    );
     let _ = writeln!(
         s,
         r#"  <text x="24" y="30" fill="{TEXT}" font-size="17" font-weight="700">{}</text>"#,
@@ -245,8 +248,30 @@ pub fn render_frequency_response_svg(
     }
 
     // Bypass curves (dashed, muted).
-    let pts_lb = polyline_points(freqs_hz, left_bypass_rel_db, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
-    let pts_rb = polyline_points(freqs_hz, right_bypass_rel_db, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
+    let pts_lb = polyline_points(
+        freqs_hz,
+        left_bypass_rel_db,
+        f_min,
+        f_max,
+        y_min,
+        y_max,
+        x0,
+        y0,
+        pw,
+        ph,
+    );
+    let pts_rb = polyline_points(
+        freqs_hz,
+        right_bypass_rel_db,
+        f_min,
+        f_max,
+        y_min,
+        y_max,
+        x0,
+        y0,
+        pw,
+        ph,
+    );
     let _ = writeln!(
         svg,
         r#"  <polyline fill="none" stroke="{CYAN}" stroke-width="1.3" stroke-dasharray="5,4" opacity="0.45" points="{pts_lb}"/>"#
@@ -279,7 +304,18 @@ pub fn render_frequency_response_svg(
     }
 
     // Target curve(s).
-    let pts_tl = polyline_points(freqs_hz, left_target_rel_db, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
+    let pts_tl = polyline_points(
+        freqs_hz,
+        left_target_rel_db,
+        f_min,
+        f_max,
+        y_min,
+        y_max,
+        x0,
+        y0,
+        pw,
+        ph,
+    );
     let _ = writeln!(
         svg,
         r#"  <polyline fill="none" stroke="{GREEN}" stroke-width="2.0" stroke-dasharray="7,3" opacity="0.9" points="{pts_tl}"/>"#
@@ -293,8 +329,30 @@ pub fn render_frequency_response_svg(
     }
 
     // Final corrected curves (crisp solid).
-    let pts_la = polyline_points(freqs_hz, left_active_rel_db, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
-    let pts_ra = polyline_points(freqs_hz, right_active_rel_db, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
+    let pts_la = polyline_points(
+        freqs_hz,
+        left_active_rel_db,
+        f_min,
+        f_max,
+        y_min,
+        y_max,
+        x0,
+        y0,
+        pw,
+        ph,
+    );
+    let pts_ra = polyline_points(
+        freqs_hz,
+        right_active_rel_db,
+        f_min,
+        f_max,
+        y_min,
+        y_max,
+        x0,
+        y0,
+        pw,
+        ph,
+    );
     let _ = writeln!(
         svg,
         r#"  <polyline fill="none" stroke="{CYAN}" stroke-width="2.4" points="{pts_la}"/>"#
@@ -313,15 +371,27 @@ pub fn render_frequency_response_svg(
             (GREEN, r#"stroke-dasharray="6,3""#, "Left Target"),
             (YELLOW, r#"stroke-dasharray="3,3""#, "Right Target (<100Hz)"),
             (CYAN, r#"stroke-dasharray="4,4" opacity="0.55""#, "Left Raw"),
-            (ORANGE, r#"stroke-dasharray="4,4" opacity="0.55""#, "Right Raw"),
+            (
+                ORANGE,
+                r#"stroke-dasharray="4,4" opacity="0.55""#,
+                "Right Raw",
+            ),
         ]
     } else {
         vec![
             (CYAN, "", "Left Corrected"),
             (ORANGE, "", "Right Corrected"),
             (GREEN, r#"stroke-dasharray="6,3""#, "Adaptive Target"),
-            (CYAN, r#"stroke-dasharray="4,4" opacity="0.55""#, "Left Raw (Bypass)"),
-            (ORANGE, r#"stroke-dasharray="4,4" opacity="0.55""#, "Right Raw (Bypass)"),
+            (
+                CYAN,
+                r#"stroke-dasharray="4,4" opacity="0.55""#,
+                "Left Raw (Bypass)",
+            ),
+            (
+                ORANGE,
+                r#"stroke-dasharray="4,4" opacity="0.55""#,
+                "Right Raw (Bypass)",
+            ),
         ]
     };
     let step_x = 940.0 / (legend_items.len() as f64);
@@ -432,8 +502,30 @@ pub fn render_correction_dampening_svg(
     );
 
     // FIR curves.
-    let pts_l = polyline_points(freqs_hz, left_corr_db, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
-    let pts_r = polyline_points(freqs_hz, right_corr_db, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
+    let pts_l = polyline_points(
+        freqs_hz,
+        left_corr_db,
+        f_min,
+        f_max,
+        y_min,
+        y_max,
+        x0,
+        y0,
+        pw,
+        ph,
+    );
+    let pts_r = polyline_points(
+        freqs_hz,
+        right_corr_db,
+        f_min,
+        f_max,
+        y_min,
+        y_max,
+        x0,
+        y0,
+        pw,
+        ph,
+    );
     let _ = writeln!(
         svg,
         r#"  <polyline fill="none" stroke="{CYAN}" stroke-width="2.2" points="{pts_l}"/>"#
@@ -605,10 +697,54 @@ pub fn render_distortion_h2_h3_svg(
                 thd_dbc.push(thd);
                 nf_dbc.push(nf);
             }
-            let p_nf = polyline_points(&d.freqs_hz, &nf_dbc, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
-            let p_h2 = polyline_points(&d.freqs_hz, &h2_dbc, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
-            let p_h3 = polyline_points(&d.freqs_hz, &h3_dbc, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
-            let p_thd = polyline_points(&d.freqs_hz, &thd_dbc, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
+            let p_nf = polyline_points(
+                &d.freqs_hz,
+                &nf_dbc,
+                f_min,
+                f_max,
+                y_min,
+                y_max,
+                x0,
+                y0,
+                pw,
+                ph,
+            );
+            let p_h2 = polyline_points(
+                &d.freqs_hz,
+                &h2_dbc,
+                f_min,
+                f_max,
+                y_min,
+                y_max,
+                x0,
+                y0,
+                pw,
+                ph,
+            );
+            let p_h3 = polyline_points(
+                &d.freqs_hz,
+                &h3_dbc,
+                f_min,
+                f_max,
+                y_min,
+                y_max,
+                x0,
+                y0,
+                pw,
+                ph,
+            );
+            let p_thd = polyline_points(
+                &d.freqs_hz,
+                &thd_dbc,
+                f_min,
+                f_max,
+                y_min,
+                y_max,
+                x0,
+                y0,
+                pw,
+                ph,
+            );
             let _ = writeln!(
                 svg,
                 r#"  <polyline fill="none" stroke="{AXIS}" stroke-width="1.2" stroke-dasharray="3,3" points="{p_nf}"/>"#
@@ -639,7 +775,11 @@ pub fn render_distortion_h2_h3_svg(
     for (idx, (color, dash, text)) in [
         (CYAN, "", "2nd Harmonic (H2, even)"),
         (RED, "", "3rd Harmonic (H3, odd)"),
-        (YELLOW, r#"stroke-dasharray="6,3""#, "Total Harmonic Distortion (THD)"),
+        (
+            YELLOW,
+            r#"stroke-dasharray="6,3""#,
+            "Total Harmonic Distortion (THD)",
+        ),
         (AXIS, r#"stroke-dasharray="3,3""#, "Measurement Noise Floor"),
     ]
     .iter()
@@ -680,7 +820,11 @@ pub fn render_csd_waterfall_svg(
     subtitle: &str,
 ) -> String {
     let has_raw = waterfall_left_raw.is_some() && waterfall_right_raw.is_some();
-    let (w, h) = if has_raw { (1120usize, 880usize) } else { (1120usize, 490usize) };
+    let (w, h) = if has_raw {
+        (1120usize, 880usize)
+    } else {
+        (1120usize, 490usize)
+    };
     let mut svg = svg_header(
         w,
         h,
@@ -690,9 +834,21 @@ pub fn render_csd_waterfall_svg(
 
     let mut panels: Vec<(&str, &WaterfallMatrix, &[FusedRoomResonance], f64, f64)> = Vec::new();
     if let (Some(wf_lr), Some(wf_rr)) = (waterfall_left_raw, waterfall_right_raw) {
-        panels.push(("Left Speaker — Raw Room (Bypass)", wf_lr, dampened_left, 36.0, 68.0));
+        panels.push((
+            "Left Speaker — Raw Room (Bypass)",
+            wf_lr,
+            dampened_left,
+            36.0,
+            68.0,
+        ));
         panels.push((left_label, waterfall_left, dampened_left, 576.0, 68.0));
-        panels.push(("Right Speaker — Raw Room (Bypass)", wf_rr, dampened_right, 36.0, 472.0));
+        panels.push((
+            "Right Speaker — Raw Room (Bypass)",
+            wf_rr,
+            dampened_right,
+            36.0,
+            472.0,
+        ));
         panels.push((right_label, waterfall_right, dampened_right, 576.0, 472.0));
     } else {
         panels.push((left_label, waterfall_left, dampened_left, 36.0, 68.0));
@@ -925,10 +1081,54 @@ pub fn render_crossover_phase_gd_svg(
         }
     }
 
-    let p_lb = polyline_points(freqs_hz, left_gd_before_ms, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
-    let p_rb = polyline_points(freqs_hz, right_gd_before_ms, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
-    let p_la = polyline_points(freqs_hz, left_gd_after_ms, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
-    let p_ra = polyline_points(freqs_hz, right_gd_after_ms, f_min, f_max, y_min, y_max, x0, y0, pw, ph);
+    let p_lb = polyline_points(
+        freqs_hz,
+        left_gd_before_ms,
+        f_min,
+        f_max,
+        y_min,
+        y_max,
+        x0,
+        y0,
+        pw,
+        ph,
+    );
+    let p_rb = polyline_points(
+        freqs_hz,
+        right_gd_before_ms,
+        f_min,
+        f_max,
+        y_min,
+        y_max,
+        x0,
+        y0,
+        pw,
+        ph,
+    );
+    let p_la = polyline_points(
+        freqs_hz,
+        left_gd_after_ms,
+        f_min,
+        f_max,
+        y_min,
+        y_max,
+        x0,
+        y0,
+        pw,
+        ph,
+    );
+    let p_ra = polyline_points(
+        freqs_hz,
+        right_gd_after_ms,
+        f_min,
+        f_max,
+        y_min,
+        y_max,
+        x0,
+        y0,
+        pw,
+        ph,
+    );
     let _ = writeln!(
         svg,
         r#"  <polyline fill="none" stroke="{CYAN}" stroke-width="1.4" stroke-dasharray="5,4" opacity="0.50" points="{p_lb}"/>"#
@@ -950,8 +1150,16 @@ pub fn render_crossover_phase_gd_svg(
     for (idx, (color, dash, text)) in [
         (CYAN, "", "Left Corrected Excess GD"),
         (ORANGE, "", "Right Corrected Excess GD"),
-        (CYAN, r#"stroke-dasharray="5,4" opacity="0.55""#, "Left Raw (Bypass)"),
-        (ORANGE, r#"stroke-dasharray="5,4" opacity="0.55""#, "Right Raw (Bypass)"),
+        (
+            CYAN,
+            r#"stroke-dasharray="5,4" opacity="0.55""#,
+            "Left Raw (Bypass)",
+        ),
+        (
+            ORANGE,
+            r#"stroke-dasharray="5,4" opacity="0.55""#,
+            "Right Raw (Bypass)",
+        ),
     ]
     .iter()
     .enumerate()

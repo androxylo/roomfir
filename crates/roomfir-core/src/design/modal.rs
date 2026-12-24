@@ -231,7 +231,11 @@ pub fn design_modal_eq(
     }
 
     let mut notches_db = vec![0.0_f64; n];
-    if !cfg.enabled || per_position_raw_db.is_empty() || cfg.max_cut_db <= 0.0 || candidates.is_empty() {
+    if !cfg.enabled
+        || per_position_raw_db.is_empty()
+        || cfg.max_cut_db <= 0.0
+        || candidates.is_empty()
+    {
         return Ok(ModalEqResult {
             notches: Vec::new(),
             notches_db,
@@ -244,7 +248,11 @@ pub fn design_modal_eq(
     }
 
     let mut order: Vec<usize> = (0..candidates.len()).collect();
-    order.sort_by(|&a, &b| candidates[b].prominence_db.total_cmp(&candidates[a].prominence_db));
+    order.sort_by(|&a, &b| {
+        candidates[b]
+            .prominence_db
+            .total_cmp(&candidates[a].prominence_db)
+    });
 
     let mut notches = Vec::new();
     let mut excess_seats = vec![0.0_f64; pos_fine.len()];
@@ -261,7 +269,11 @@ pub fn design_modal_eq(
         let i0 = freqs_hz
             .iter()
             .enumerate()
-            .min_by(|(_, a), (_, b)| (**a - cand.freq_hz).abs().total_cmp(&(**b - cand.freq_hz).abs()))
+            .min_by(|(_, a), (_, b)| {
+                (**a - cand.freq_hz)
+                    .abs()
+                    .total_cmp(&(**b - cand.freq_hz).abs())
+            })
             .map(|(i, _)| i)
             .unwrap_or(0);
 
@@ -284,7 +296,10 @@ pub fn design_modal_eq(
             continue;
         }
 
-        let q_mode = cand.q_mode.unwrap_or(cand.fallback_q).clamp(2.0, cfg.max_q.max(2.0));
+        let q_mode = cand
+            .q_mode
+            .unwrap_or(cand.fallback_q)
+            .clamp(2.0, cfg.max_q.max(2.0));
         let q_biquad = (q_mode * 10.0_f64.powf(-depth / 40.0)).max(0.5);
         let predicted_t60_new_s = cand
             .t60_s
@@ -306,5 +321,8 @@ pub fn design_modal_eq(
         });
     }
 
-    Ok(ModalEqResult { notches, notches_db })
+    Ok(ModalEqResult {
+        notches,
+        notches_db,
+    })
 }

@@ -32,12 +32,15 @@ fn samples_dir() -> PathBuf {
 }
 
 fn sample_project() -> XoProject {
-    parse_project_yaml(&std::fs::read_to_string(samples_dir().join("project.yaml")).unwrap()).unwrap()
+    parse_project_yaml(&std::fs::read_to_string(samples_dir().join("project.yaml")).unwrap())
+        .unwrap()
 }
 
 fn sample_state(id: &str) -> XoState {
-    parse_state_yaml(&std::fs::read_to_string(samples_dir().join(format!("states/{id}.yaml"))).unwrap())
-        .unwrap()
+    parse_state_yaml(
+        &std::fs::read_to_string(samples_dir().join(format!("states/{id}.yaml"))).unwrap(),
+    )
+    .unwrap()
 }
 
 /// YAML-hostile strings: document markers, directives, flow/indicator characters, implicit typed
@@ -101,7 +104,18 @@ where
 fn review_project_yaml_roundtrip_generated_strings_and_floats() {
     let strs = yaml_nasty_strings();
     let mut rng = XorShift::new(1);
-    let floats = [0.0, -0.0, 5e-324, f64::MIN_POSITIVE, 1e300, f64::MAX, f64::MIN, 0.1, 1.0 / 3.0, 2200.000_000_000_1];
+    let floats = [
+        0.0,
+        -0.0,
+        5e-324,
+        f64::MIN_POSITIVE,
+        1e300,
+        f64::MAX,
+        f64::MIN,
+        0.1,
+        1.0 / 3.0,
+        2200.000_000_000_1,
+    ];
     for (i, s) in strs.iter().enumerate() {
         let mut p = sample_project();
         p.name = s.clone();
@@ -121,7 +135,10 @@ fn review_project_yaml_roundtrip_generated_strings_and_floats() {
                 nearfield: true,
             },
         );
-        let ctx = format!("project case {i} ({:?})", s.chars().take(20).collect::<String>());
+        let ctx = format!(
+            "project case {i} ({:?})",
+            s.chars().take(20).collect::<String>()
+        );
         assert_yaml_roundtrip(&p, &ctx, parse_project_yaml);
         // -0.0 is preserved bit-exactly
         let y = serde_yaml::to_string(&p).unwrap();
@@ -169,8 +186,12 @@ fn review_state_yaml_roundtrip_generated_strings() {
 
 fn temp_root(tag: &str) -> PathBuf {
     let p = std::env::temp_dir().join(
-        format!("roomfir_review_xo_{tag}_{}_{:?}", std::process::id(), std::thread::current().id())
-            .replace(['(', ')', ' '], "_"),
+        format!(
+            "roomfir_review_xo_{tag}_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )
+        .replace(['(', ')', ' '], "_"),
     );
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
@@ -233,21 +254,43 @@ fn review_store_notes_sessions_journal_roundtrip() {
     for (i, text) in nasty.iter().enumerate() {
         let temp = [None, Some(-0.0), Some(5e-324), Some(f64::MAX), Some(23.5)][i % 5];
         let n = store
-            .add_note(text.clone(), Some(Side::Left), Some("S0001".into()), None, Some(3), Some(text.clone()), temp, AuthorKind::Human)
+            .add_note(
+                text.clone(),
+                Some(Side::Left),
+                Some("S0001".into()),
+                None,
+                Some(3),
+                Some(text.clone()),
+                temp,
+                AuthorKind::Human,
+            )
             .unwrap_or_else(|e| panic!("note {i}: {e}"))
             .value;
         expected_notes.push(n);
     }
     for n in &expected_notes {
-        let y = std::fs::read_to_string(store.root().join("notes").join(format!("{}.yaml", n.id))).unwrap();
+        let y = std::fs::read_to_string(store.root().join("notes").join(format!("{}.yaml", n.id)))
+            .unwrap();
         let back: NoteEntry = serde_yaml::from_str(&y).unwrap();
         assert_eq!(&back, n, "note {} roundtrip", n.id);
-        assert_eq!(back.ambient_temp_c.map(f64::to_bits), n.ambient_temp_c.map(f64::to_bits));
+        assert_eq!(
+            back.ambient_temp_c.map(f64::to_bits),
+            n.ambient_temp_c.map(f64::to_bits)
+        );
     }
 
     let mut sessions = Vec::new();
     for pos in &positions {
-        sessions.push(start_session(&store, Side::Right, pos.clone(), Some(nasty[0].clone()), AuthorKind::Mcp).unwrap());
+        sessions.push(
+            start_session(
+                &store,
+                Side::Right,
+                pos.clone(),
+                Some(nasty[0].clone()),
+                AuthorKind::Mcp,
+            )
+            .unwrap(),
+        );
     }
     let idx = load_sessions(&store).unwrap();
     assert_eq!(idx.sessions, sessions, "sessions.yaml roundtrip");
@@ -255,11 +298,22 @@ fn review_store_notes_sessions_journal_roundtrip() {
     let (events, skipped) = store.read_journal_tolerant().unwrap();
     assert_eq!(skipped, 0);
     let notes_ev = events.iter().filter(|e| e.action == "note_added").count();
-    let sess_ev: Vec<_> = events.iter().filter(|e| e.action == "session_started").collect();
-    assert_eq!(notes_ev, nasty.len(), "every note_added event must read back");
+    let sess_ev: Vec<_> = events
+        .iter()
+        .filter(|e| e.action == "session_started")
+        .collect();
+    assert_eq!(
+        notes_ev,
+        nasty.len(),
+        "every note_added event must read back"
+    );
     assert_eq!(sess_ev.len(), positions.len());
     for (ev, pos) in sess_ev.iter().zip(positions.iter()) {
-        assert!(ev.summary.contains(pos.as_str()), "session summary lost position {pos:?}: {:?}", ev.summary);
+        assert!(
+            ev.summary.contains(pos.as_str()),
+            "session summary lost position {pos:?}: {:?}",
+            ev.summary
+        );
     }
 }
 
@@ -270,20 +324,38 @@ fn review_journal_torn_tail_repair_preserves_non_ascii_events() {
     let positions: Vec<String> = vec!["Sitz-ü→Ω🎧".into()];
     let store = init_store("torn", &positions);
     for _ in 0..3 {
-        start_session(&store, Side::Left, positions[0].clone(), None, AuthorKind::Cli).unwrap();
+        start_session(
+            &store,
+            Side::Left,
+            positions[0].clone(),
+            None,
+            AuthorKind::Cli,
+        )
+        .unwrap();
     }
     let (before, skipped0) = store.read_journal_tolerant().unwrap();
     assert_eq!(skipped0, 0);
     let jp = store.root().join("journal.yaml");
     let mut text = std::fs::read_to_string(&jp).unwrap();
-    text.push_str("\n---\ntimestamp: '2026-12-20T00:00:00Z'\naction: [unterminated\nsummary: \"Ω🎧");
+    text.push_str(
+        "\n---\ntimestamp: '2026-12-20T00:00:00Z'\naction: [unterminated\nsummary: \"Ω🎧",
+    );
     std::fs::write(&jp, &text).unwrap();
     let (torn, skipped) = store.read_journal_tolerant().unwrap();
     assert_eq!(skipped, 1, "torn tail must be detected");
     assert_eq!(torn, before, "complete events must all survive a torn tail");
     // Next append repairs the tail; all prior events + the new one must remain.
     store
-        .add_note("after repair ü".into(), None, None, None, None, None, None, AuthorKind::Cli)
+        .add_note(
+            "after repair ü".into(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            AuthorKind::Cli,
+        )
         .unwrap();
     let (after, skipped2) = store.read_journal_tolerant().unwrap();
     assert_eq!(skipped2, 0);

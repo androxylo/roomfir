@@ -120,7 +120,12 @@ pub fn build_adaptive_target(
     let base_curve_db = if let Some(ref path_str) = target_cfg.custom_curve_path {
         load_rew_target_curve(Path::new(path_str), freqs_hz, bass.midband_ref_db)?
     } else {
-        base_psychoacoustic_curve(freqs_hz, bass.midband_ref_db, bass.lf_rolloff_hz, target_cfg)
+        base_psychoacoustic_curve(
+            freqs_hz,
+            bass.midband_ref_db,
+            bass.lf_rolloff_hz,
+            target_cfg,
+        )
     };
 
     // 2. Bass resonance anti-boom penalty (smooth log-Gaussian bells around detected resonances).
@@ -235,9 +240,8 @@ pub fn build_adaptive_target(
     };
 
     for i in 0..n {
-        let sum_pen =
-            (bass_resonance_penalty_db[i] + decay_penalty_db[i] + harmonic_penalty_db[i])
-                .clamp(-max_cap, 0.0);
+        let sum_pen = (bass_resonance_penalty_db[i] + decay_penalty_db[i] + harmonic_penalty_db[i])
+            .clamp(-max_cap, 0.0);
         total_penalty_db.push(sum_pen);
         target_db.push(base_curve_db[i] + sum_pen + inter_resonance_lift_db[i]);
 
@@ -356,31 +360,32 @@ pub fn apply_asymmetric_sub100_targets(
         })
         .collect();
 
-    let build_cap_profile = |meas_sm: &[f64], tgt: &AdaptiveTarget| -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-        let mut full_tgt = Vec::with_capacity(n);
-        let mut achievable = Vec::with_capacity(n);
-        let mut raw_cap = Vec::with_capacity(n);
-        for i in 0..n {
-            let ft = full_base[i] + tgt.total_penalty_db[i] + tgt.inter_resonance_lift_db[i];
-            let safe_boost = tgt.max_boost_cap_db[i].min(max_boost_db).max(0.0);
-            let ach = meas_sm[i] + safe_boost;
-            full_tgt.push(ft);
-            achievable.push(ach);
-            raw_cap.push(ft.min(ach));
-        }
-        // Smooth capability envelope at 1/6-oct so transitions stay gentle, then re-enforce
-        // `<= full_tgt` everywhere and `<= achievable` below LF rolloff (strict C3 safety!).
-        let mut cap_sm = smooth_db_hann(freqs_hz, &raw_cap, 1.0 / 6.0);
-        for i in 0..n {
-            let ceil = if freqs_hz[i] <= tgt.lf_rolloff_hz * 1.05 {
-                full_tgt[i].min(achievable[i])
-            } else {
-                full_tgt[i]
-            };
-            cap_sm[i] = cap_sm[i].min(ceil);
-        }
-        (full_tgt, achievable, cap_sm)
-    };
+    let build_cap_profile =
+        |meas_sm: &[f64], tgt: &AdaptiveTarget| -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+            let mut full_tgt = Vec::with_capacity(n);
+            let mut achievable = Vec::with_capacity(n);
+            let mut raw_cap = Vec::with_capacity(n);
+            for i in 0..n {
+                let ft = full_base[i] + tgt.total_penalty_db[i] + tgt.inter_resonance_lift_db[i];
+                let safe_boost = tgt.max_boost_cap_db[i].min(max_boost_db).max(0.0);
+                let ach = meas_sm[i] + safe_boost;
+                full_tgt.push(ft);
+                achievable.push(ach);
+                raw_cap.push(ft.min(ach));
+            }
+            // Smooth capability envelope at 1/6-oct so transitions stay gentle, then re-enforce
+            // `<= full_tgt` everywhere and `<= achievable` below LF rolloff (strict C3 safety!).
+            let mut cap_sm = smooth_db_hann(freqs_hz, &raw_cap, 1.0 / 6.0);
+            for i in 0..n {
+                let ceil = if freqs_hz[i] <= tgt.lf_rolloff_hz * 1.05 {
+                    full_tgt[i].min(achievable[i])
+                } else {
+                    full_tgt[i]
+                };
+                cap_sm[i] = cap_sm[i].min(ceil);
+            }
+            (full_tgt, achievable, cap_sm)
+        };
 
     let (full_l, ach_l, cap_l) = build_cap_profile(left_meas_smooth_db, left_target);
     let (full_r, ach_r, cap_r) = build_cap_profile(right_meas_smooth_db, right_target);
@@ -395,8 +400,16 @@ pub fn apply_asymmetric_sub100_targets(
     let mut blended_r = vec![0.0_f64; n];
     for i in 0..n {
         let w = w_omni[i];
-        let hi_l = if l_use_full_above { full_l[i] } else { left_target.target_db[i] };
-        let hi_r = if r_use_full_above { full_r[i] } else { right_target.target_db[i] };
+        let hi_l = if l_use_full_above {
+            full_l[i]
+        } else {
+            left_target.target_db[i]
+        };
+        let hi_r = if r_use_full_above {
+            full_r[i]
+        } else {
+            right_target.target_db[i]
+        };
         blended_l[i] = hi_l * (1.0 - w) + cap_l[i] * w;
         blended_r[i] = hi_r * (1.0 - w) + cap_r[i] * w;
     }
@@ -408,26 +421,39 @@ pub fn apply_asymmetric_sub100_targets(
     let mut raw_comp_l = vec![0.0_f64; n];
     let mut raw_comp_r = vec![0.0_f64; n];
     if max_comp > 1e-6 {
-        let calc_comp = |opp_shortfall: f64, own_shortfall: f64, own_pen: f64, own_cap: f64, w: f64| -> f64 {
-            if w <= 0.0 || opp_shortfall <= 0.25 || own_shortfall > 0.25 || own_cap <= 0.25 {
-                return 0.0;
-            }
-            // Never lift a penalized room resonance / slow-decay / harmonic peak.
-            let clean_factor = (1.0 + own_pen / 1.5).clamp(0.0, 1.0);
-            if clean_factor <= 0.0 {
-                return 0.0;
-            }
-            let opp_power = 10.0_f64.powf(-opp_shortfall / 10.0);
-            let ideal_lift = 10.0 * (2.0 - opp_power).max(1.0).log10();
-            (ideal_lift * w * clean_factor).min(max_comp)
-        };
+        let calc_comp =
+            |opp_shortfall: f64, own_shortfall: f64, own_pen: f64, own_cap: f64, w: f64| -> f64 {
+                if w <= 0.0 || opp_shortfall <= 0.25 || own_shortfall > 0.25 || own_cap <= 0.25 {
+                    return 0.0;
+                }
+                // Never lift a penalized room resonance / slow-decay / harmonic peak.
+                let clean_factor = (1.0 + own_pen / 1.5).clamp(0.0, 1.0);
+                if clean_factor <= 0.0 {
+                    return 0.0;
+                }
+                let opp_power = 10.0_f64.powf(-opp_shortfall / 10.0);
+                let ideal_lift = 10.0 * (2.0 - opp_power).max(1.0).log10();
+                (ideal_lift * w * clean_factor).min(max_comp)
+            };
         for i in 0..n {
             let sf_l = (full_l[i] - cap_l[i]).max(0.0);
             let sf_r = (full_r[i] - cap_r[i]).max(0.0);
             let cap_lim_l = left_target.max_boost_cap_db[i].min(max_boost_db);
             let cap_lim_r = right_target.max_boost_cap_db[i].min(max_boost_db);
-            raw_comp_l[i] = calc_comp(sf_r, sf_l, left_target.total_penalty_db[i], cap_lim_l, w_omni[i]);
-            raw_comp_r[i] = calc_comp(sf_l, sf_r, right_target.total_penalty_db[i], cap_lim_r, w_omni[i]);
+            raw_comp_l[i] = calc_comp(
+                sf_r,
+                sf_l,
+                left_target.total_penalty_db[i],
+                cap_lim_l,
+                w_omni[i],
+            );
+            raw_comp_r[i] = calc_comp(
+                sf_l,
+                sf_r,
+                right_target.total_penalty_db[i],
+                cap_lim_r,
+                w_omni[i],
+            );
         }
     }
 
@@ -458,8 +484,9 @@ pub fn apply_asymmetric_sub100_targets(
         right_target.omni_bass_compensation_db[i] = realized_comp_r;
         left_target.base_curve_db[i] =
             blended_l[i] - left_target.total_penalty_db[i] - left_target.inter_resonance_lift_db[i];
-        right_target.base_curve_db[i] =
-            blended_r[i] - right_target.total_penalty_db[i] - right_target.inter_resonance_lift_db[i];
+        right_target.base_curve_db[i] = blended_r[i]
+            - right_target.total_penalty_db[i]
+            - right_target.inter_resonance_lift_db[i];
         left_target.target_db[i] = final_l;
         right_target.target_db[i] = final_r;
     }

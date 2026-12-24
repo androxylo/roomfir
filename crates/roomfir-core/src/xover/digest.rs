@@ -96,7 +96,15 @@ pub fn analysis_config_sha_for(meta: &XoMeasurementMeta, project: &XoProject) ->
     let xos_part: String = project
         .crossovers
         .iter()
-        .map(|x| format!("{}:{}-{}:{:.1}", x.id, x.between[0], x.between[1], round1(x.target_hz)))
+        .map(|x| {
+            format!(
+                "{}:{}-{}:{:.1}",
+                x.id,
+                x.between[0],
+                x.between[1],
+                round1(x.target_hz)
+            )
+        })
         .collect::<Vec<_>>()
         .join("|");
     let drv_part: String = project
@@ -128,7 +136,10 @@ pub fn alignment_intent_sha(state: Option<&XoState>, project: &XoProject) -> Str
         }
     }
     for xo in &project.crossovers {
-        parts.push(format!("{}:{}:{:?}", xo.id, xo.target_hz, xo.alignment_intent));
+        parts.push(format!(
+            "{}:{}:{:?}",
+            xo.id, xo.target_hz, xo.alignment_intent
+        ));
     }
     sha256_bytes(parts.join("|").as_bytes())[..16].to_string()
 }
@@ -313,8 +324,14 @@ pub fn compute_and_store_digest(
     let capture_clipped = load_capture_meta_clipped(store, measurement_id);
 
     let data = load_measurement_data(store, &meta)?;
-    let (quality, facts, curves) =
-        compute_facts_and_curves(&meta, &project, state.as_ref(), &bands, &data, capture_clipped)?;
+    let (quality, facts, curves) = compute_facts_and_curves(
+        &meta,
+        &project,
+        state.as_ref(),
+        &bands,
+        &data,
+        capture_clipped,
+    )?;
 
     // C3-6 / G3-8: For `null_reverse` measurements, automatically compute an authoritative
     // normalized `null_test` at digest time (paired with latest matching summed/pair_sum if its
@@ -325,7 +342,9 @@ pub fn compute_and_store_digest(
         && let Some(xo_id) = meta.crossover.as_deref()
         && let Some(xo) = project.crossovers.iter().find(|x| x.id == xo_id)
     {
-        let paired = crate::xover::null_test::find_paired_sum(store, &meta).ok().flatten();
+        let paired = crate::xover::null_test::find_paired_sum(store, &meta)
+            .ok()
+            .flatten();
         let paired_curves = paired
             .as_ref()
             .and_then(|sm| load_curves(store, &sm.id).ok());
@@ -389,8 +408,10 @@ pub fn compute_and_store_digest(
     // Auto-record repeatability baseline when `repeat_of` points to a fully comparable sweep (C-13, C2-4)
     if let Some(ref orig_id) = meta.repeat_of
         && orig_id != &meta.id
-        && let (Ok(orig_meta), Ok(orig_curves)) =
-            (load_measurement_meta(store, orig_id), load_curves(store, orig_id))
+        && let (Ok(orig_meta), Ok(orig_curves)) = (
+            load_measurement_meta(store, orig_id),
+            load_curves(store, orig_id),
+        )
     {
         let ways_a: std::collections::BTreeSet<&str> =
             orig_meta.active_ways.iter().map(String::as_str).collect();
@@ -444,7 +465,11 @@ pub fn compute_and_store_digest(
                     Some(meta.id.clone()),
                     format!(
                         "auto-updated {} repeatability at {} ({}) from {} vs {}: sigma={:.2} dB",
-                        if repositioned { "repositioned" } else { "static" },
+                        if repositioned {
+                            "repositioned"
+                        } else {
+                            "static"
+                        },
                         meta.position,
                         meta.side.as_str(),
                         orig_id,
@@ -540,13 +565,11 @@ pub fn format_digest_detail(
             .retain(|b| filter.iter().any(|f| f == &b.id || f == &b.name));
         if let Some(ref mut dist) = out.facts.distortion {
             dist.by_band.retain(|k, _| {
-                filter.iter().any(|f| f == k)
-                    || out.evaluation.bands.iter().any(|b| &b.id == k)
+                filter.iter().any(|f| f == k) || out.evaluation.bands.iter().any(|b| &b.id == k)
             });
         }
         out.facts.phase.excess_gd_ms_by_band.retain(|k, _| {
-            filter.iter().any(|f| f == k)
-                || out.evaluation.bands.iter().any(|b| &b.id == k)
+            filter.iter().any(|f| f == k) || out.evaluation.bands.iter().any(|b| &b.id == k)
         });
     }
 
@@ -598,7 +621,9 @@ pub fn compute_repeatability_sigma(
     }
 
     if all_sq.is_empty() {
-        return Err("no overlapping valid frequency bins for repeatability computation".to_string());
+        return Err(
+            "no overlapping valid frequency bins for repeatability computation".to_string(),
+        );
     }
     let broad_rms = (all_sq.iter().sum::<f64>() / all_sq.len() as f64).sqrt();
     Ok(RepeatabilityReport {
@@ -635,7 +660,11 @@ pub fn record_repeatability_baseline(
         Some(report.measurement_b.clone()),
         format!(
             "updated {} repeatability at {position} ({}): sigma={:.2} dB",
-            if report.repositioned { "repositioned" } else { "static" },
+            if report.repositioned {
+                "repositioned"
+            } else {
+                "static"
+            },
             side.as_str(),
             report.broadband_sigma_db
         ),
@@ -721,7 +750,11 @@ fn compute_facts_and_curves(
                 .map(|(z, _)| *z)
                 .fold((0.0, 0usize), |acc, v| (acc.0 + v, acc.1 + 1));
             let facts = DigestFacts {
-                ref_level_db: round2(if ref_z.1 > 0 { ref_z.0 / ref_z.1 as f64 } else { 8.0 }),
+                ref_level_db: round2(if ref_z.1 > 0 {
+                    ref_z.0 / ref_z.1 as f64
+                } else {
+                    8.0
+                }),
                 bandwidth: BandwidthSummary {
                     f6_low_hz: Some(round_freq(f_lo)),
                     f6_high_hz: Some(round_freq(f_hi)),
@@ -780,169 +813,172 @@ fn compute_acoustic_facts_and_curves(
     let mut gate_valid_above_hz: f64;
     let mut resonances: Vec<DigestResonance> = Vec::new();
 
-    let (spl_raw, measured_phase_opt, data_f_lo, data_f_hi) =
-        if let (Some(ir), Some(fs)) = (&m.ir, m.sample_rate_hz) {
-            let arrival = find_direct_arrival(ir, m.ir_peak_index)?;
-            let peak_abs = ir.iter().fold(0.0_f64, |acc, &x| acc.max(x.abs()));
-            // C-10: only apply IR flat-top clipping heuristic when capture.yaml wasn't present,
-            // requiring >= 3 consecutive samples at >= 0.999 so normalized 1.0 peak IRs aren't
-            // falsely flagged as clipped!
-            if capture_clipped.is_none() && (0.999..=1.05).contains(&peak_abs) {
-                let mut run = 0usize;
-                let mut flat_top_samples = 0usize;
-                for &x in ir {
-                    if x.abs() >= 0.999 {
-                        run += 1;
-                    } else {
-                        if run >= 3 {
-                            flat_top_samples += run;
-                        }
-                        run = 0;
-                    }
-                }
-                if run >= 3 {
-                    flat_top_samples += run;
-                }
-                clipped_samples = flat_top_samples;
-            }
-            // C-22: estimate IR SNR from direct peak vs quieter half of the late tail
-            let min_after_peak = arrival.peak_index + (fs as usize / 20);
-            let late_start = (ir.len() * 3 / 4).max(min_after_peak);
-            let tail_start = if late_start + 32 < ir.len() {
-                late_start
-            } else {
-                min_after_peak.min(ir.len().saturating_sub(64))
-            };
-            if tail_start + 32 < ir.len() {
-                let tail = &ir[tail_start..];
-                let chunk_len = (tail.len() / 4).max(16);
-                let mut chunk_rms: Vec<f64> = tail
-                    .chunks(chunk_len)
-                    .filter(|c| c.len() >= 16)
-                    .map(|c| (c.iter().map(|x| x * x).sum::<f64>() / c.len() as f64).sqrt())
-                    .collect();
-                chunk_rms.sort_by(|a, b| a.total_cmp(b));
-                let rms_noise = if chunk_rms.is_empty() {
-                    (tail.iter().map(|x| x * x).sum::<f64>() / tail.len() as f64).sqrt()
+    let (spl_raw, measured_phase_opt, data_f_lo, data_f_hi) = if let (Some(ir), Some(fs)) =
+        (&m.ir, m.sample_rate_hz)
+    {
+        let arrival = find_direct_arrival(ir, m.ir_peak_index)?;
+        let peak_abs = ir.iter().fold(0.0_f64, |acc, &x| acc.max(x.abs()));
+        // C-10: only apply IR flat-top clipping heuristic when capture.yaml wasn't present,
+        // requiring >= 3 consecutive samples at >= 0.999 so normalized 1.0 peak IRs aren't
+        // falsely flagged as clipped!
+        if capture_clipped.is_none() && (0.999..=1.05).contains(&peak_abs) {
+            let mut run = 0usize;
+            let mut flat_top_samples = 0usize;
+            for &x in ir {
+                if x.abs() >= 0.999 {
+                    run += 1;
                 } else {
-                    // Use the lower-median (2nd quietest of 4) chunk so a single reflection spike doesn't crush SNR
-                    chunk_rms[chunk_rms.len() / 4]
-                };
-                if peak_abs > 0.0 && rms_noise > 0.0 {
-                    snr_db = Some(round1((20.0 * (peak_abs / rms_noise).log10()).clamp(0.0, 120.0)));
-                } else if peak_abs > 0.0 {
-                    snr_db = Some(96.0);
-                }
-            }
-
-            // Detect first reflection to infer gate window when gating not explicitly set
-            if gate_ms.is_none()
-                && let Ok(etc) = analyze_reflections(ir, fs)
-                && let Some(first_ms) = etc.first_reflection_ms
-                && first_ms >= 1.5
-            {
-                gate_ms = Some(round1((first_ms - 0.2).max(1.5)));
-            }
-
-            let fdw_cfg = if let Some(gms) = gate_ms {
-                FdwConfig {
-                    max_window_s: (gms / 1000.0).max(0.002),
-                    ..FdwConfig::default()
-                }
-            } else {
-                FdwConfig::default()
-            };
-
-            let spec = compute_fdw_spectrum(ir, fs, arrival.peak_index, grid, &fdw_cfg)?;
-            let phase_an = analyze_direct_phase(ir, fs, arrival, grid)?;
-            let mut measured_phase_rad = phase_an.measured_phase_rad;
-            if meta.timing.reference == TimingBasis::Acoustic {
-                // Preserve exact inter-measurement arrival timing relative to a shared origin
-                // instead of zeroing each measurement on its own impulse peak (X9 / §6.3).
-                let ref_sample = 2_048.0_f64;
-                let delta_s = (arrival.fractional_peak_index - ref_sample) / f64::from(fs);
-                for (i, &f) in grid.freqs_hz.iter().enumerate() {
-                    measured_phase_rad[i] -= 2.0 * std::f64::consts::PI * f * delta_s;
-                }
-            }
-
-            let mut raw_decay_peaks: Vec<(f64, f64, f64)> = Vec::new();
-            if let Ok(decay) = analyze_decay(ir, fs, arrival.peak_index, grid, &DecayConfig::default()) {
-                for pk in decay.peaks.into_iter().take(16) {
-                    if pk.freq_hz >= 100.0 && pk.excess_db >= 4.5 {
-                        raw_decay_peaks.push((pk.freq_hz, pk.excess_db, pk.bandwidth_oct));
+                    if run >= 3 {
+                        flat_top_samples += run;
                     }
+                    run = 0;
                 }
             }
-
-            gate_valid_above_hz = match gate_ms {
-                Some(gms) => round_freq((1500.0 / gms).clamp(20.0, 2000.0)),
-                None => {
-                    let avail_ms = ((ir.len().saturating_sub(arrival.peak_index)) as f64
-                        / f64::from(fs))
-                        * 1000.0;
-                    round_freq((1500.0 / avail_ms.max(2.0)).clamp(20.0, 2000.0))
-                }
-            };
-
-            // G3-2: Respect `meta.sweep` start/end (with 5%/4% edge margin) so bins beyond the
-            // actual swept excitation (e.g. 20480 Hz on a 20 kHz sweep) are marked invalid.
-            let nyq_cap = (f64::from(fs) * 0.45).min(22_000.0);
-            let ir_f_lo = meta
-                .sweep
-                .as_ref()
-                .and_then(|s| s.start_hz)
-                .filter(|f| f.is_finite() && *f > 0.0)
-                .map(|f| (f * 1.05).max(20.0))
-                .unwrap_or(20.0);
-            let ir_f_hi = meta
-                .sweep
-                .as_ref()
-                .and_then(|s| s.end_hz)
-                .filter(|f| f.is_finite() && *f > 0.0)
-                .map(|f| (f * 0.96).min(nyq_cap))
-                .unwrap_or(nyq_cap)
-                .max(ir_f_lo * 1.2);
-
-            let eff_res_lo = gate_valid_above_hz
-                .max(tweeter_floor_hz.unwrap_or(0.0))
-                .max(ir_f_lo)
-                .max(100.0);
-            let eff_res_hi = ir_f_hi * 0.98;
-            for (f_hz, excess_db, bw_oct) in raw_decay_peaks {
-                if f_hz >= eff_res_lo && f_hz <= eff_res_hi {
-                    resonances.push(DigestResonance {
-                        f_hz: round_freq(f_hz),
-                        excess_db: round1(excess_db),
-                        bandwidth_oct: round2(bw_oct),
-                    });
-                    if resonances.len() >= 8 {
-                        break;
-                    }
-                }
+            if run >= 3 {
+                flat_top_samples += run;
             }
-
-            (spec.mag_db, Some(measured_phase_rad), ir_f_lo, ir_f_hi)
-        } else if let Some(fr) = &m.fr {
-            let f_lo = fr.freqs_hz.first().copied().unwrap_or(20.0);
-            let f_hi = fr.freqs_hz.last().copied().unwrap_or(20_000.0);
-            let spl = interp_log_freq(&fr.freqs_hz, &fr.spl_db, freqs);
-            let meas_unw_opt = fr.phase_deg.as_ref().map(|ph_deg| {
-                let raw_rad: Vec<f64> = ph_deg.iter().map(|d| d.to_radians()).collect();
-                let unw_src = unwrap_phase(&raw_rad);
-                interp_log_freq(&fr.freqs_hz, &unw_src, freqs)
-            });
-            gate_valid_above_hz = match gate_ms {
-                Some(gms) => round_freq((1500.0 / gms).max(f_lo)),
-                None => round_freq(f_lo.max(20.0)),
-            };
-            (spl, meas_unw_opt, f_lo, f_hi)
+            clipped_samples = flat_top_samples;
+        }
+        // C-22: estimate IR SNR from direct peak vs quieter half of the late tail
+        let min_after_peak = arrival.peak_index + (fs as usize / 20);
+        let late_start = (ir.len() * 3 / 4).max(min_after_peak);
+        let tail_start = if late_start + 32 < ir.len() {
+            late_start
         } else {
-            return Err(format!(
-                "measurement '{}' contains neither an IR nor a frequency response curve",
-                meta.id
-            ));
+            min_after_peak.min(ir.len().saturating_sub(64))
         };
+        if tail_start + 32 < ir.len() {
+            let tail = &ir[tail_start..];
+            let chunk_len = (tail.len() / 4).max(16);
+            let mut chunk_rms: Vec<f64> = tail
+                .chunks(chunk_len)
+                .filter(|c| c.len() >= 16)
+                .map(|c| (c.iter().map(|x| x * x).sum::<f64>() / c.len() as f64).sqrt())
+                .collect();
+            chunk_rms.sort_by(|a, b| a.total_cmp(b));
+            let rms_noise = if chunk_rms.is_empty() {
+                (tail.iter().map(|x| x * x).sum::<f64>() / tail.len() as f64).sqrt()
+            } else {
+                // Use the lower-median (2nd quietest of 4) chunk so a single reflection spike doesn't crush SNR
+                chunk_rms[chunk_rms.len() / 4]
+            };
+            if peak_abs > 0.0 && rms_noise > 0.0 {
+                snr_db = Some(round1(
+                    (20.0 * (peak_abs / rms_noise).log10()).clamp(0.0, 120.0),
+                ));
+            } else if peak_abs > 0.0 {
+                snr_db = Some(96.0);
+            }
+        }
+
+        // Detect first reflection to infer gate window when gating not explicitly set
+        if gate_ms.is_none()
+            && let Ok(etc) = analyze_reflections(ir, fs)
+            && let Some(first_ms) = etc.first_reflection_ms
+            && first_ms >= 1.5
+        {
+            gate_ms = Some(round1((first_ms - 0.2).max(1.5)));
+        }
+
+        let fdw_cfg = if let Some(gms) = gate_ms {
+            FdwConfig {
+                max_window_s: (gms / 1000.0).max(0.002),
+                ..FdwConfig::default()
+            }
+        } else {
+            FdwConfig::default()
+        };
+
+        let spec = compute_fdw_spectrum(ir, fs, arrival.peak_index, grid, &fdw_cfg)?;
+        let phase_an = analyze_direct_phase(ir, fs, arrival, grid)?;
+        let mut measured_phase_rad = phase_an.measured_phase_rad;
+        if meta.timing.reference == TimingBasis::Acoustic {
+            // Preserve exact inter-measurement arrival timing relative to a shared origin
+            // instead of zeroing each measurement on its own impulse peak (X9 / §6.3).
+            let ref_sample = 2_048.0_f64;
+            let delta_s = (arrival.fractional_peak_index - ref_sample) / f64::from(fs);
+            for (i, &f) in grid.freqs_hz.iter().enumerate() {
+                measured_phase_rad[i] -= 2.0 * std::f64::consts::PI * f * delta_s;
+            }
+        }
+
+        let mut raw_decay_peaks: Vec<(f64, f64, f64)> = Vec::new();
+        if let Ok(decay) = analyze_decay(ir, fs, arrival.peak_index, grid, &DecayConfig::default())
+        {
+            for pk in decay.peaks.into_iter().take(16) {
+                if pk.freq_hz >= 100.0 && pk.excess_db >= 4.5 {
+                    raw_decay_peaks.push((pk.freq_hz, pk.excess_db, pk.bandwidth_oct));
+                }
+            }
+        }
+
+        gate_valid_above_hz = match gate_ms {
+            Some(gms) => round_freq((1500.0 / gms).clamp(20.0, 2000.0)),
+            None => {
+                let avail_ms =
+                    ((ir.len().saturating_sub(arrival.peak_index)) as f64 / f64::from(fs)) * 1000.0;
+                round_freq((1500.0 / avail_ms.max(2.0)).clamp(20.0, 2000.0))
+            }
+        };
+
+        // G3-2: Respect `meta.sweep` start/end (with 5%/4% edge margin) so bins beyond the
+        // actual swept excitation (e.g. 20480 Hz on a 20 kHz sweep) are marked invalid.
+        let nyq_cap = (f64::from(fs) * 0.45).min(22_000.0);
+        let ir_f_lo = meta
+            .sweep
+            .as_ref()
+            .and_then(|s| s.start_hz)
+            .filter(|f| f.is_finite() && *f > 0.0)
+            .map(|f| (f * 1.05).max(20.0))
+            .unwrap_or(20.0);
+        let ir_f_hi = meta
+            .sweep
+            .as_ref()
+            .and_then(|s| s.end_hz)
+            .filter(|f| f.is_finite() && *f > 0.0)
+            .map(|f| (f * 0.96).min(nyq_cap))
+            .unwrap_or(nyq_cap)
+            .max(ir_f_lo * 1.2);
+
+        let eff_res_lo = gate_valid_above_hz
+            .max(tweeter_floor_hz.unwrap_or(0.0))
+            .max(ir_f_lo)
+            .max(100.0);
+        let eff_res_hi = ir_f_hi * 0.98;
+        for (f_hz, excess_db, bw_oct) in raw_decay_peaks {
+            if f_hz >= eff_res_lo && f_hz <= eff_res_hi {
+                resonances.push(DigestResonance {
+                    f_hz: round_freq(f_hz),
+                    excess_db: round1(excess_db),
+                    bandwidth_oct: round2(bw_oct),
+                });
+                if resonances.len() >= 8 {
+                    break;
+                }
+            }
+        }
+
+        (spec.mag_db, Some(measured_phase_rad), ir_f_lo, ir_f_hi)
+    } else if let Some(fr) = &m.fr {
+        let f_lo = fr.freqs_hz.first().copied().unwrap_or(20.0);
+        let f_hi = fr.freqs_hz.last().copied().unwrap_or(20_000.0);
+        let spl = interp_log_freq(&fr.freqs_hz, &fr.spl_db, freqs);
+        let meas_unw_opt = fr.phase_deg.as_ref().map(|ph_deg| {
+            let raw_rad: Vec<f64> = ph_deg.iter().map(|d| d.to_radians()).collect();
+            let unw_src = unwrap_phase(&raw_rad);
+            interp_log_freq(&fr.freqs_hz, &unw_src, freqs)
+        });
+        gate_valid_above_hz = match gate_ms {
+            Some(gms) => round_freq((1500.0 / gms).max(f_lo)),
+            None => round_freq(f_lo.max(20.0)),
+        };
+        (spl, meas_unw_opt, f_lo, f_hi)
+    } else {
+        return Err(format!(
+            "measurement '{}' contains neither an IR nor a frequency response curve",
+            meta.id
+        ));
+    };
 
     if let Some(floor) = tweeter_floor_hz {
         gate_valid_above_hz = gate_valid_above_hz.max(floor);
@@ -953,7 +989,10 @@ fn compute_acoustic_facts_and_curves(
         .iter()
         .map(|&f| {
             let above_floor = tweeter_floor_hz.map(|fl| f >= fl).unwrap_or(true);
-            above_floor && f >= data_f_lo * 0.999 && f <= data_f_hi * 1.001 && f >= gate_valid_above_hz
+            above_floor
+                && f >= data_f_lo * 0.999
+                && f <= data_f_hi * 1.001
+                && f >= gate_valid_above_hz
         })
         .collect();
 
@@ -968,13 +1007,14 @@ fn compute_acoustic_facts_and_curves(
     } else {
         (None, None)
     };
-    let minphase_rad = crate::xover::timing_fit::reconstruct_band_min_phase_rad_from_arrays_with_qts(
-        freqs,
-        &spl_raw,
-        &valid_mask,
-        single_way_fs,
-        single_way_qts,
-    );
+    let minphase_rad =
+        crate::xover::timing_fit::reconstruct_band_min_phase_rad_from_arrays_with_qts(
+            freqs,
+            &spl_raw,
+            &valid_mask,
+            single_way_fs,
+            single_way_qts,
+        );
     let (phase_unwrapped_rad, excess_gd_ms) = match measured_phase_opt {
         Some(meas_unw) => {
             let excess: Vec<f64> = meas_unw
@@ -1012,19 +1052,25 @@ fn compute_acoustic_facts_and_curves(
             .iter()
             .filter(|c| &c.between[1] == w)
             .map(|c| c.target_hz)
-            .fold(None, |acc: Option<f64>, f| Some(acc.map_or(f, |a| a.max(f))));
+            .fold(None, |acc: Option<f64>, f| {
+                Some(acc.map_or(f, |a| a.max(f)))
+            });
         let xo_hi = project
             .crossovers
             .iter()
             .filter(|c| &c.between[0] == w)
             .map(|c| c.target_hz)
-            .fold(None, |acc: Option<f64>, f| Some(acc.map_or(f, |a| a.min(f))));
+            .fold(None, |acc: Option<f64>, f| {
+                Some(acc.map_or(f, |a| a.min(f)))
+            });
         let pb_lo = xo_lo
             .map(|f| f * 1.5)
             .unwrap_or_else(|| {
                 // Lowest way (woofer): anchor below its upper crossover even when xo_hi < ref_band[0]
                 let default_lo = match xo_hi {
-                    Some(hi) if hi / 1.5 <= ref_band[0] * 1.3 => (hi / 4.0).clamp(60.0, ref_band[0]),
+                    Some(hi) if hi / 1.5 <= ref_band[0] * 1.3 => {
+                        (hi / 4.0).clamp(60.0, ref_band[0])
+                    }
                     _ => ref_band[0],
                 };
                 default_lo
@@ -1047,7 +1093,13 @@ fn compute_acoustic_facts_and_curves(
         .unwrap_or(0.0);
 
     // Bandwidth (-6 dB points relative to ref_level_db within valid data)
-    let (f6_low, f6_high, bw_note) = compute_bandwidth_f6(freqs, &spl_s6, &valid_mask, ref_level_db, gate_valid_above_hz);
+    let (f6_low, f6_high, bw_note) = compute_bandwidth_f6(
+        freqs,
+        &spl_s6,
+        &valid_mask,
+        ref_level_db,
+        gate_valid_above_hz,
+    );
 
     // Peak/dip feature finder on 1/24-oct smoothed data
     let features = find_spectral_features(freqs, &spl_s24, &valid_mask);
@@ -1059,7 +1111,13 @@ fn compute_acoustic_facts_and_curves(
     // Excess GD per band
     let mut excess_gd_by_band = BTreeMap::new();
     for b in bands {
-        if let Some(med) = median_in_range(freqs, &excess_gd_ms, &valid_mask, b.range_hz[0], b.range_hz[1]) {
+        if let Some(med) = median_in_range(
+            freqs,
+            &excess_gd_ms,
+            &valid_mask,
+            b.range_hz[0],
+            b.range_hz[1],
+        ) {
             excess_gd_by_band.insert(b.id.clone(), round2(med));
         }
     }
@@ -1241,7 +1299,10 @@ fn compute_evaluation(
         if total_in_band == 0 || (idxs.len() as f64) < 0.30 * (total_in_band as f64) {
             let is_farfield_lf = band.name == "lf"
                 && !is_meta_tweeter_only(meta, project)
-                && !matches!(meta.kind, MeasurementKind::Nearfield | MeasurementKind::Port)
+                && !matches!(
+                    meta.kind,
+                    MeasurementKind::Nearfield | MeasurementKind::Port
+                )
                 && !project
                     .measurement
                     .positions
@@ -1361,8 +1422,8 @@ fn compute_evaluation(
         }
 
         let target_mean = idxs.iter().map(|&i| target_curve[i]).sum::<f64>() / cnt;
-        let is_solo_deep_stopband = meta.kind == MeasurementKind::DriverSolo
-            && target_mean < facts.ref_level_db - 22.0;
+        let is_solo_deep_stopband =
+            meta.kind == MeasurementKind::DriverSolo && target_mean < facts.ref_level_db - 22.0;
 
         let verdict = if meta.kind == MeasurementKind::Impedance
             || meta.kind == MeasurementKind::DriverNaked
@@ -1582,8 +1643,16 @@ pub fn find_spectral_features(
             if !valid[j] {
                 break;
             }
-            let cur = if is_peak { diff_clean[j] } else { -diff_clean[j] };
-            let prev = if is_peak { diff_clean[j - 1] } else { -diff_clean[j - 1] };
+            let cur = if is_peak {
+                diff_clean[j]
+            } else {
+                -diff_clean[j]
+            };
+            let prev = if is_peak {
+                diff_clean[j - 1]
+            } else {
+                -diff_clean[j - 1]
+            };
             if cur >= half_thresh_abs && prev < half_thresh_abs {
                 let frac = ((half_thresh_abs - prev) / (cur - prev).max(1e-9)).clamp(0.0, 1.0);
                 f_lo = freqs[j - 1] * (freqs[j] / freqs[j - 1]).powf(frac);
@@ -1595,8 +1664,16 @@ pub fn find_spectral_features(
             if !valid[j] {
                 break;
             }
-            let cur = if is_peak { diff_clean[j] } else { -diff_clean[j] };
-            let next = if is_peak { diff_clean[j + 1] } else { -diff_clean[j + 1] };
+            let cur = if is_peak {
+                diff_clean[j]
+            } else {
+                -diff_clean[j]
+            };
+            let next = if is_peak {
+                diff_clean[j + 1]
+            } else {
+                -diff_clean[j + 1]
+            };
             if cur >= half_thresh_abs && next < half_thresh_abs {
                 let frac = ((cur - half_thresh_abs) / (cur - next).max(1e-9)).clamp(0.0, 1.0);
                 f_hi = freqs[j] * (freqs[j + 1] / freqs[j]).powf(frac);
@@ -1664,8 +1741,7 @@ pub fn find_spectral_features(
     let mut kept: Vec<SpectralFeature> = Vec::new();
     for (_, feat) in merged {
         let too_close = kept.iter().any(|k| {
-            k.feature_type == feat.feature_type
-                && (feat.f_hz / k.f_hz).log2().abs() < (1.0 / 6.0)
+            k.feature_type == feat.feature_type && (feat.f_hz / k.f_hz).log2().abs() < (1.0 / 6.0)
         });
         if !too_close {
             kept.push(feat);
@@ -1890,18 +1966,15 @@ fn compute_whittaker_baseline_diff(
                 let mut extrema: Vec<(usize, f64, bool)> = Vec::new();
                 for k in anchor_bins..m.saturating_sub(anchor_bins) {
                     let r = y[k] - base[k];
-                    let is_peak = r > 0.0
-                        && r >= (y[k - 1] - base[k - 1])
-                        && r >= (y[k + 1] - base[k + 1]);
-                    let is_dip = r < 0.0
-                        && r <= (y[k - 1] - base[k - 1])
-                        && r <= (y[k + 1] - base[k + 1]);
+                    let is_peak =
+                        r > 0.0 && r >= (y[k - 1] - base[k - 1]) && r >= (y[k + 1] - base[k + 1]);
+                    let is_dip =
+                        r < 0.0 && r <= (y[k - 1] - base[k - 1]) && r <= (y[k + 1] - base[k + 1]);
                     let is_broad_nm = k >= broad_span && k + broad_span < m && {
                         let rb = y[k] - base_broad[k];
                         let strong_non_mono = (y[k] > y[k - broad_span] + 2.0
                             && y[k] > y[k + broad_span] + 2.0)
-                            || (y[k] < y[k - broad_span] - 2.0
-                                && y[k] < y[k + broad_span] - 2.0);
+                            || (y[k] < y[k - broad_span] - 2.0 && y[k] < y[k + broad_span] - 2.0);
                         rb.abs() >= 1.8 && strong_non_mono
                     };
                     if r.abs() >= 1.35 && (is_peak || is_dip) {
@@ -1936,7 +2009,11 @@ fn compute_whittaker_baseline_diff(
                     if total_masked >= max_total_masked {
                         break;
                     }
-                    let ref_curve: &[f64] = if from_broad && pass == 0 { &base_broad } else { &base };
+                    let ref_curve: &[f64] = if from_broad && pass == 0 {
+                        &base_broad
+                    } else {
+                        &base
+                    };
                     let sign = r_peak.signum();
                     let half_cap = if from_broad { 96usize } else { max_half_width };
                     let stop_thresh = if from_broad && pass == 0 { -1.50 } else { 0.05 };
@@ -1992,7 +2069,11 @@ fn compute_whittaker_baseline_diff(
                 }
 
                 // Enforce max contiguous masked run so D2 never drifts wildly.
-                let max_run = if any_broad_accepted { 200usize } else { 116usize };
+                let max_run = if any_broad_accepted {
+                    200usize
+                } else {
+                    116usize
+                };
                 let mut run = 0usize;
                 let mut exceeded_run = false;
                 for &mk in &skirt_mask {
@@ -2093,10 +2174,22 @@ fn extract_distortion_grid_and_bands(
 ) {
     let n = freqs.len();
     let Some(hd) = &m.distortion else {
-        return (vec![None; n], vec![None; n], vec![None; n], vec![None; n], None);
+        return (
+            vec![None; n],
+            vec![None; n],
+            vec![None; n],
+            vec![None; n],
+            None,
+        );
     };
     if hd.freqs_hz.len() < 2 {
-        return (vec![None; n], vec![None; n], vec![None; n], vec![None; n], None);
+        return (
+            vec![None; n],
+            vec![None; n],
+            vec![None; n],
+            vec![None; n],
+            None,
+        );
     }
 
     // C-12: interpolate each distortion metric only over its own valid finite source bins
@@ -2327,7 +2420,9 @@ fn compute_bandwidth_f6(
     };
 
     let note = if f6_low.is_none() && gate_valid_above_hz > 60.0 {
-        Some(format!("LF below gate/floor validity ({gate_valid_above_hz:.0} Hz)"))
+        Some(format!(
+            "LF below gate/floor validity ({gate_valid_above_hz:.0} Hz)"
+        ))
     } else {
         None
     };
@@ -2342,7 +2437,12 @@ fn build_evaluation_summary(
 ) -> String {
     let valid_bands: Vec<&BandEvaluation> = bands
         .iter()
-        .filter(|b| !matches!(b.verdict, BandVerdict::InvalidData | BandVerdict::NotApplicable))
+        .filter(|b| {
+            !matches!(
+                b.verdict,
+                BandVerdict::InvalidData | BandVerdict::NotApplicable
+            )
+        })
         .collect();
     if valid_bands.is_empty() {
         return format!(
@@ -2381,13 +2481,7 @@ fn build_evaluation_summary(
     )
 }
 
-fn mean_in_range(
-    freqs: &[f64],
-    vals: &[f64],
-    valid: &[bool],
-    f_lo: f64,
-    f_hi: f64,
-) -> Option<f64> {
+fn mean_in_range(freqs: &[f64], vals: &[f64], valid: &[bool], f_lo: f64, f_hi: f64) -> Option<f64> {
     let mut sum = 0.0;
     let mut cnt = 0usize;
     for i in 0..freqs.len() {
@@ -2396,7 +2490,11 @@ fn mean_in_range(
             cnt += 1;
         }
     }
-    if cnt > 0 { Some(sum / cnt as f64) } else { None }
+    if cnt > 0 {
+        Some(sum / cnt as f64)
+    } else {
+        None
+    }
 }
 
 fn median_in_range(

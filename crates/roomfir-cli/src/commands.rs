@@ -61,9 +61,9 @@ pub fn parse_vec3_csv(raw: &str, flag_name: &str) -> Result<[f64; 3], String> {
     }
     let mut out = [0.0_f64; 3];
     for (i, p) in parts.iter().enumerate() {
-        let v: f64 = p.parse().map_err(|_| {
-            format!("invalid number '{p}' in {flag_name} '{raw}'")
-        })?;
+        let v: f64 = p
+            .parse()
+            .map_err(|_| format!("invalid number '{p}' in {flag_name} '{raw}'"))?;
         if !v.is_finite() {
             return Err(format!("non-finite number in {flag_name} '{raw}'"));
         }
@@ -412,7 +412,11 @@ pub struct RoomReportArgs {
     pub guard_existing_dir: bool,
 }
 
-fn guard_non_roomfir_file(out_dir: &Path, filename: &str, expected_marker: &str) -> Result<(), String> {
+fn guard_non_roomfir_file(
+    out_dir: &Path,
+    filename: &str,
+    expected_marker: &str,
+) -> Result<(), String> {
     let target = out_dir.join(filename);
     if target.exists() {
         let content = fs::read_to_string(&target).unwrap_or_default();
@@ -791,7 +795,11 @@ pub fn format_design_human(out: &DesignOutput) -> String {
             hr.distortion_seats_left,
             hr.distortion_seats_right,
             margin_txt,
-            if hr.level_scaling_applied { "on" } else { "off" },
+            if hr.level_scaling_applied {
+                "on"
+            } else {
+                "off"
+            },
             lvl_txt
         );
     }
@@ -822,7 +830,11 @@ pub fn format_verify_human(v: &WavVerificationReport) -> String {
         "roomfir verify: {}\n  rate: {} Hz (8fS: {}) | taps: {} (active: {})\n  G_c: {:.3} dB (ap-dsp parity err: {:.2e} dB) | L1: {:.2} dB\n  worst 1/3-oct peak expansion: {:+.2} dB\n  UPOLS streaming: {} (max err: {:.2e}) | profile parity: {} | hash: {}\n",
         v.path,
         v.sample_rate_hz,
-        if v.rate_supported_8fs { "OK" } else { "UNSUPPORTED" },
+        if v.rate_supported_8fs {
+            "OK"
+        } else {
+            "UNSUPPORTED"
+        },
         v.taps,
         v.active_taps,
         v.max_boost_db,
@@ -966,22 +978,18 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
     let stop = AtomicBool::new(false);
 
     let session = if args.simulate_seed {
-        let l_meas = seed_set
-            .left
-            .first()
-            .ok_or_else(|| "seed measurements contain no Left channel for --simulate-seed".to_string())?;
-        let r_meas = seed_set
-            .right
-            .first()
-            .ok_or_else(|| "seed measurements contain no Right channel for --simulate-seed".to_string())?;
-        let ir_l = l_meas
-            .ir
-            .as_ref()
-            .ok_or_else(|| "seed Left measurement lacks time-domain IR for --simulate-seed".to_string())?;
-        let ir_r = r_meas
-            .ir
-            .as_ref()
-            .ok_or_else(|| "seed Right measurement lacks time-domain IR for --simulate-seed".to_string())?;
+        let l_meas = seed_set.left.first().ok_or_else(|| {
+            "seed measurements contain no Left channel for --simulate-seed".to_string()
+        })?;
+        let r_meas = seed_set.right.first().ok_or_else(|| {
+            "seed measurements contain no Right channel for --simulate-seed".to_string()
+        })?;
+        let ir_l = l_meas.ir.as_ref().ok_or_else(|| {
+            "seed Left measurement lacks time-domain IR for --simulate-seed".to_string()
+        })?;
+        let ir_r = r_meas.ir.as_ref().ok_or_else(|| {
+            "seed Right measurement lacks time-domain IR for --simulate-seed".to_string()
+        })?;
         let cap_sr = l_meas
             .sample_rate_hz
             .or(r_meas.sample_rate_hz)
@@ -1027,7 +1035,11 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
     let report = evaluate_acoustic_verification(&session, &reference, &cfg)?;
     let out_dir = args.out_dir.as_deref().unwrap_or(&args.profile_dir);
     if args.guard_existing_dir {
-        guard_non_roomfir_file(out_dir, "verify_report.md", "roomfir Acoustic Self-Verification Report")?;
+        guard_non_roomfir_file(
+            out_dir,
+            "verify_report.md",
+            "roomfir Acoustic Self-Verification Report",
+        )?;
     }
     let exported = export_acoustic_verification_report(out_dir, &report)?;
     let abs_prof = fs::canonicalize(&args.profile_dir).unwrap_or_else(|_| args.profile_dir.clone());
@@ -1065,7 +1077,11 @@ pub fn format_verify_acoustic_human(out: &VerifyAcousticOutput) -> String {
     let _ = writeln!(
         s,
         "roomfir verify-acoustic ({}) -> {}",
-        if out.simulated { "simulated-seed" } else { "live-hardware" },
+        if out.simulated {
+            "simulated-seed"
+        } else {
+            "live-hardware"
+        },
         out.profile_dir
     );
     let _ = writeln!(
@@ -1079,11 +1095,7 @@ pub fn format_verify_acoustic_human(out: &VerifyAcousticOutput) -> String {
         r.capture_rate_hz,
         r.mic_angle_deg
     );
-    let _ = writeln!(
-        s,
-        "  report:  {} | {}",
-        out.report_md, out.report_json
-    );
+    let _ = writeln!(s, "  report:  {} | {}", out.report_md, out.report_json);
     for c in &r.checks {
         let _ = writeln!(
             s,
@@ -1198,8 +1210,8 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
         ));
     }
     let inv_gain = 1.0 / gain_lin;
-    let p0_end_idx = (((pass_start_s[1] + 0.15) * cap_sr_f).round() as usize)
-        .min(full_cap.samples.len());
+    let p0_end_idx =
+        (((pass_start_s[1] + 0.15) * cap_sr_f).round() as usize).min(full_cap.samples.len());
     let p0_scaled: Vec<f64> = full_cap.samples[..p0_end_idx]
         .iter()
         .map(|&s| s * inv_gain)
@@ -1323,8 +1335,12 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
         ir_l.resize(ir_r.len(), 0.0);
     }
 
-    fs::create_dir_all(&args.out_dir)
-        .map_err(|e| format!("failed to create capture dir '{}': {e}", args.out_dir.display()))?;
+    fs::create_dir_all(&args.out_dir).map_err(|e| {
+        format!(
+            "failed to create capture dir '{}': {e}",
+            args.out_dir.display()
+        )
+    })?;
     let left_wav = args.out_dir.join("L_umik.wav");
     let right_wav = args.out_dir.join("R_umik.wav");
     write_mono_f32_wav(&left_wav, capture_rate_hz, &ir_l)?;
@@ -1340,7 +1356,10 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
     }
     .to_string();
     let inspect = InspectOutput {
-        inputs: vec![left_wav.display().to_string(), right_wav.display().to_string()],
+        inputs: vec![
+            left_wav.display().to_string(),
+            right_wav.display().to_string(),
+        ],
         lr_level_mismatch_db: insp.alignment.lr_level_mismatch_db,
         headroom_shift_db: insp.alignment.headroom_shift_db,
         delay_source,
@@ -1428,20 +1447,25 @@ fn write_mono_f32_wav(path: &Path, sample_rate_hz: u32, samples: &[f64]) -> Resu
         .map_err(|e| format!("failed to create '{}': {e}", path.display()))?;
     let mut write_err = |e: std::io::Error| format!("failed writing '{}': {e}", path.display());
     f.write_all(b"RIFF").map_err(&mut write_err)?;
-    f.write_all(&riff_size.to_le_bytes()).map_err(&mut write_err)?;
+    f.write_all(&riff_size.to_le_bytes())
+        .map_err(&mut write_err)?;
     f.write_all(b"WAVE").map_err(&mut write_err)?;
     f.write_all(b"fmt ").map_err(&mut write_err)?;
     f.write_all(&16u32.to_le_bytes()).map_err(&mut write_err)?;
     f.write_all(&3u16.to_le_bytes()).map_err(&mut write_err)?; // IEEE float
     f.write_all(&1u16.to_le_bytes()).map_err(&mut write_err)?; // mono
-    f.write_all(&sample_rate_hz.to_le_bytes()).map_err(&mut write_err)?;
-    f.write_all(&(sample_rate_hz * 4).to_le_bytes()).map_err(&mut write_err)?;
+    f.write_all(&sample_rate_hz.to_le_bytes())
+        .map_err(&mut write_err)?;
+    f.write_all(&(sample_rate_hz * 4).to_le_bytes())
+        .map_err(&mut write_err)?;
     f.write_all(&4u16.to_le_bytes()).map_err(&mut write_err)?;
     f.write_all(&32u16.to_le_bytes()).map_err(&mut write_err)?;
     f.write_all(b"data").map_err(&mut write_err)?;
-    f.write_all(&data_bytes.to_le_bytes()).map_err(&mut write_err)?;
+    f.write_all(&data_bytes.to_le_bytes())
+        .map_err(&mut write_err)?;
     for &s in samples {
-        f.write_all(&(s as f32).to_le_bytes()).map_err(&mut write_err)?;
+        f.write_all(&(s as f32).to_le_bytes())
+            .map_err(&mut write_err)?;
     }
     f.sync_all().map_err(write_err)?;
     Ok(())
@@ -1536,22 +1560,19 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
     let stop = AtomicBool::new(false);
 
     let exp = if args.simulate_seed {
-        let l_meas = seed_set
-            .left
-            .first()
-            .ok_or_else(|| "seed measurements contain no Left channel for --simulate-seed".to_string())?;
-        let r_meas = seed_set
-            .right
-            .first()
-            .ok_or_else(|| "seed measurements contain no Right channel for --simulate-seed".to_string())?;
+        let l_meas = seed_set.left.first().ok_or_else(|| {
+            "seed measurements contain no Left channel for --simulate-seed".to_string()
+        })?;
+        let r_meas = seed_set.right.first().ok_or_else(|| {
+            "seed measurements contain no Right channel for --simulate-seed".to_string()
+        })?;
         let ir_l = l_meas
             .ir
             .clone()
             .ok_or_else(|| "simulated optimize requires time-domain IR on Left seed".to_string())?;
-        let ir_r = r_meas
-            .ir
-            .clone()
-            .ok_or_else(|| "simulated optimize requires time-domain IR on Right seed".to_string())?;
+        let ir_r = r_meas.ir.clone().ok_or_else(|| {
+            "simulated optimize requires time-domain IR on Right seed".to_string()
+        })?;
         let sr = l_meas
             .sample_rate_hz
             .or(r_meas.sample_rate_hz)
@@ -1593,8 +1614,16 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
         .collect::<Vec<_>>()
         .join(", ");
     if args.guard_existing_dir {
-        guard_non_roomfir_file(&args.out_dir, "verify_report.md", "roomfir Acoustic Self-Verification Report")?;
-        guard_non_roomfir_file(&args.out_dir, "experiment_report.md", "Recursive Self-Improving")?;
+        guard_non_roomfir_file(
+            &args.out_dir,
+            "verify_report.md",
+            "roomfir Acoustic Self-Verification Report",
+        )?;
+        guard_non_roomfir_file(
+            &args.out_dir,
+            "experiment_report.md",
+            "Recursive Self-Improving",
+        )?;
     }
     let (_manifest, _peak_exp, paths, published) = export_room_profile_with_options(
         &args.out_dir,
@@ -1638,7 +1667,11 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
 
 pub fn format_optimize_human(out: &OptimizeOutput) -> String {
     let mut s = String::new();
-    let mode = if out.simulated { "SIMULATED" } else { "LIVE HARDWARE" };
+    let mode = if out.simulated {
+        "SIMULATED"
+    } else {
+        "LIVE HARDWARE"
+    };
     let _ = writeln!(
         s,
         "roomfir recursive self-improving experiment [{mode}] -> {} (published={})",
@@ -1691,9 +1724,7 @@ pub fn run_devices() -> Result<DevicesOutput, String> {
         .map(PathBuf::from)
         .map(|p| p.join("audiophile-player").join("config.toml"))
         .filter(|p| p.is_file());
-    let player_config_toml = player_cfg
-        .as_ref()
-        .and_then(|p| fs::read_to_string(p).ok());
+    let player_config_toml = player_cfg.as_ref().and_then(|p| fs::read_to_string(p).ok());
     Ok(DevicesOutput {
         render_dacs,
         capture_mics,
@@ -1851,22 +1882,18 @@ pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> 
         };
         let stop = AtomicBool::new(false);
         let session = if args.simulate_seed {
-            let l_meas = seed_set
-                .left
-                .first()
-                .ok_or_else(|| "seed measurements contain no Left channel for --simulate-seed".to_string())?;
-            let r_meas = seed_set
-                .right
-                .first()
-                .ok_or_else(|| "seed measurements contain no Right channel for --simulate-seed".to_string())?;
-            let ir_l = l_meas
-                .ir
-                .clone()
-                .ok_or_else(|| "simulated room-report requires time-domain IR on Left seed".to_string())?;
-            let ir_r = r_meas
-                .ir
-                .clone()
-                .ok_or_else(|| "simulated room-report requires time-domain IR on Right seed".to_string())?;
+            let l_meas = seed_set.left.first().ok_or_else(|| {
+                "seed measurements contain no Left channel for --simulate-seed".to_string()
+            })?;
+            let r_meas = seed_set.right.first().ok_or_else(|| {
+                "seed measurements contain no Right channel for --simulate-seed".to_string()
+            })?;
+            let ir_l = l_meas.ir.clone().ok_or_else(|| {
+                "simulated room-report requires time-domain IR on Left seed".to_string()
+            })?;
+            let ir_r = r_meas.ir.clone().ok_or_else(|| {
+                "simulated room-report requires time-domain IR on Right seed".to_string()
+            })?;
             let sr = l_meas
                 .sample_rate_hz
                 .or(r_meas.sample_rate_hz)
@@ -1912,7 +1939,11 @@ pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> 
         .clone()
         .unwrap_or_else(|| default_report_dir(&args.profile_dir));
     if args.guard_existing_dir {
-        guard_non_roomfir_file(&out_dir, "speakers_room_report.md", "## 1. Detected Speaker Topology")?;
+        guard_non_roomfir_file(
+            &out_dir,
+            "speakers_room_report.md",
+            "## 1. Detected Speaker Topology",
+        )?;
     }
     let title = args
         .title
@@ -1942,7 +1973,11 @@ pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> 
 
 pub fn format_room_report_human(r: &RoomReportData) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "roomfir speakers & room report generated -> {}", r.markdown_path);
+    let _ = writeln!(
+        s,
+        "roomfir speakers & room report generated -> {}",
+        r.markdown_path
+    );
     let _ = writeln!(
         s,
         "  DAC: '{}' | Mic: '{}' ({:.0} deg, cal={})",
@@ -2127,12 +2162,24 @@ fn summarize_channel(ch: &ChannelAnalysis) -> ChannelInspectSummary {
         top_decay_peaks_hz: ch
             .decay
             .as_ref()
-            .map(|d| d.peaks.iter().take(5).map(|p| (p.freq_hz * 10.0).round() / 10.0).collect())
+            .map(|d| {
+                d.peaks
+                    .iter()
+                    .take(5)
+                    .map(|p| (p.freq_hz * 10.0).round() / 10.0)
+                    .collect()
+            })
             .unwrap_or_default(),
         top_harmonic_peaks_hz: ch
             .harmonics
             .as_ref()
-            .map(|h| h.peaks.iter().take(5).map(|p| (p.freq_hz * 10.0).round() / 10.0).collect())
+            .map(|h| {
+                h.peaks
+                    .iter()
+                    .take(5)
+                    .map(|p| (p.freq_hz * 10.0).round() / 10.0)
+                    .collect()
+            })
             .unwrap_or_default(),
         guarded_null_bins,
     }
@@ -2157,7 +2204,12 @@ pub fn run_plan_measurements(args: &PlanMeasurementsArgs) -> Result<MeasurementP
         .as_ref()
         .and_then(|g| predict_modes(g, DEFAULT_MODAL_FMAX_HZ).ok())
         .unwrap_or_default();
-    build_measurement_plan(cfg.geometry.as_ref(), args.goal, &args.flagged_null_hz, &modes)
+    build_measurement_plan(
+        cfg.geometry.as_ref(),
+        args.goal,
+        &args.flagged_null_hz,
+        &modes,
+    )
 }
 
 pub fn format_plan_measurements_human(plan: &MeasurementPlan) -> String {
@@ -2171,7 +2223,11 @@ pub fn format_plan_measurements_human(plan: &MeasurementPlan) -> String {
         plan.estimated_passes_verify
     );
     for st in &plan.steps {
-        let frame = if st.coordinates_absolute { "room" } else { "rel" };
+        let frame = if st.coordinates_absolute {
+            "room"
+        } else {
+            "rel"
+        };
         let _ = writeln!(
             s,
             "  {}. {} [{:.2}, {:.2}, {:.2}] m ({frame}, {:.0} deg, {:?}) — {}",
@@ -2203,7 +2259,9 @@ pub struct PanelExperimentPlanArgs {
 }
 
 /// Generate and persist a greedy [`PanelExperiment`] candidate plan from room geometry + seed IRs.
-pub fn run_panel_experiment_plan(args: &PanelExperimentPlanArgs) -> Result<PanelExperiment, String> {
+pub fn run_panel_experiment_plan(
+    args: &PanelExperimentPlanArgs,
+) -> Result<PanelExperiment, String> {
     let mut cfg = load_or_default_config(args.config_path.as_deref())?;
     args.geometry.apply_to_config(&mut cfg)?;
     cfg.validate()?;
@@ -2289,14 +2347,23 @@ pub fn run_panel_experiment_record(
         .iter()
         .find(|c| c.candidate_id == args.candidate_id)
         .cloned()
-        .ok_or_else(|| format!("candidate_id '{}' not found in '{}'", args.candidate_id, args.state_path.display()))?;
+        .ok_or_else(|| {
+            format!(
+                "candidate_id '{}' not found in '{}'",
+                args.candidate_id,
+                args.state_path.display()
+            )
+        })?;
 
     let base_set = load_input_paths(&args.baseline_inputs, None, false, args.timing_ref)?;
     let cand_set = load_input_paths(&args.candidate_inputs, None, false, args.timing_ref)?;
     let bl = base_set
         .left
         .first()
-        .and_then(|m| m.ir.as_deref().map(|ir| (ir, m.sample_rate_hz.unwrap_or(48_000))))
+        .and_then(|m| {
+            m.ir.as_deref()
+                .map(|ir| (ir, m.sample_rate_hz.unwrap_or(48_000)))
+        })
         .ok_or_else(|| "baseline_inputs missing Left time-domain IR".to_string())?;
     let br = base_set
         .right
@@ -2325,7 +2392,8 @@ pub fn run_panel_experiment_record(
         args.spatial_variance_delta_db,
     )?;
     let measured_positions = cand_set.left.len().min(cand_set.right.len()).max(1);
-    let _ = record_panel_candidate_result(&mut exp, &args.candidate_id, metrics, measured_positions)?;
+    let _ =
+        record_panel_candidate_result(&mut exp, &args.candidate_id, metrics, measured_positions)?;
     save_panel_experiment(&args.state_path, &exp)?;
     Ok(exp)
 }

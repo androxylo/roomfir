@@ -195,7 +195,10 @@ fn boost_block_smooth_isolated_and_broadband_scores() {
     for (i, &f) in grid.freqs_hz.iter().enumerate() {
         let cap = t_rolloff.max_boost_cap_db[i];
         if f <= 700.0 {
-            assert_eq!(cap, 0.0, "expected 0 dB cap at {f:.1} Hz <= 700 Hz, got {cap}");
+            assert_eq!(
+                cap, 0.0,
+                "expected 0 dB cap at {f:.1} Hz <= 700 Hz, got {cap}"
+            );
         } else if f >= 1_000.0 {
             assert!(
                 (cap - max_boost).abs() < 1e-12,
@@ -233,8 +236,18 @@ fn boost_block_no_hf_dropouts_on_synth_dips_and_modes() {
         let grid = &design.inspection.grid;
 
         for (label, ch, target, corr) in [
-            ("L", &design.inspection.left, &design.inspection.left_target, &design.left_correction),
-            ("R", &design.inspection.right, &design.inspection.right_target, &design.right_correction),
+            (
+                "L",
+                &design.inspection.left,
+                &design.inspection.left_target,
+                &design.left_correction,
+            ),
+            (
+                "R",
+                &design.inspection.right,
+                &design.inspection.right_target,
+                &design.right_correction,
+            ),
         ] {
             let step_1_24 = max_step(&target.max_boost_cap_db, 4);
             assert!(
@@ -266,7 +279,9 @@ fn boost_block_no_hf_dropouts_on_synth_dips_and_modes() {
                     .freqs_hz
                     .iter()
                     .zip(target.max_boost_cap_db.iter())
-                    .filter(|&(&f, &cap)| f >= 1_000.0 && (cap - cfg.design.max_boost_db).abs() > 1e-9)
+                    .filter(|&(&f, &cap)| {
+                        f >= 1_000.0 && (cap - cfg.design.max_boost_db).abs() > 1e-9
+                    })
                     .count();
                 assert_eq!(
                     hf_blocked, 0,

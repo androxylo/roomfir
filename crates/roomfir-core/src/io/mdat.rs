@@ -55,7 +55,11 @@ pub fn parse_mdat_entries_bytes(bytes: &[u8]) -> Result<Vec<MdatEntry>, String> 
         let date = stream
             .field(obj, "date")
             .and_then(|v| stream.as_str(v))
-            .or_else(|| stream.field(obj, "timeStamp").and_then(|v| stream.as_str(v)))
+            .or_else(|| {
+                stream
+                    .field(obj, "timeStamp")
+                    .and_then(|v| stream.as_str(v))
+            })
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string);
         entries.push(MdatEntry {
@@ -114,9 +118,12 @@ fn extract_measurement(
     let sample_rate_opt: Option<u32> = stream
         .field(obj, "sampleRate")
         .and_then(|v| {
-            stream
-                .as_i64(v)
-                .or_else(|| stream.as_f64(v).filter(|x| x.is_finite()).map(|x| x.round() as i64))
+            stream.as_i64(v).or_else(|| {
+                stream
+                    .as_f64(v)
+                    .filter(|x| x.is_finite())
+                    .map(|x| x.round() as i64)
+            })
         })
         .and_then(|sr| u32::try_from(sr).ok())
         .filter(|&sr| (8_000..=768_000).contains(&sr));
@@ -148,7 +155,10 @@ fn extract_measurement(
     let mut timing_offset_s = 0.0;
     let mut ir_derived_sr: Option<u32> = None;
 
-    if let Some(ir_data) = stream.field(obj, "irData").and_then(|v| stream.as_object(v)) {
+    if let Some(ir_data) = stream
+        .field(obj, "irData")
+        .and_then(|v| stream.as_object(v))
+    {
         used_timing_ref = stream
             .field(ir_data, "usedTimingRef")
             .and_then(|v| stream.as_bool(v))
@@ -159,7 +169,10 @@ fn extract_measurement(
             .filter(|v| v.is_finite())
             .unwrap_or(0.0);
 
-        if let Some(sampled) = stream.field(ir_data, "ir").and_then(|v| stream.as_object(v)) {
+        if let Some(sampled) = stream
+            .field(ir_data, "ir")
+            .and_then(|v| stream.as_object(v))
+        {
             if let Some(dt) = stream
                 .field(sampled, "T")
                 .and_then(|v| stream.as_f64(v))
@@ -178,7 +191,9 @@ fn extract_measurement(
                 ir_start_time_s = start_t;
             }
             if let Some(data_val) = stream.field(sampled, "data") {
-                let samples_opt: Option<Vec<f64>> = if let Some(raw_f32) = stream.as_f32_slice(data_val) {
+                let samples_opt: Option<Vec<f64>> = if let Some(raw_f32) =
+                    stream.as_f32_slice(data_val)
+                {
                     Some(raw_f32.iter().map(|&s| f64::from(s)).collect())
                 } else if let Some(raw_f64) = stream.as_f64_slice(data_val) {
                     Some(raw_f64.to_vec())
@@ -373,7 +388,10 @@ fn extract_distortion(stream: &JavaStream, obj: &JavaObject) -> Option<HarmonicD
     let n = freqs_f32.len();
     let freqs_hz: Vec<f64> = freqs_f32.iter().map(|&v| f64::from(v)).collect();
 
-    let harm_arr = match stream.field(dd, "harmData").and_then(|v| stream.as_array(v))? {
+    let harm_arr = match stream
+        .field(dd, "harmData")
+        .and_then(|v| stream.as_array(v))?
+    {
         JavaArray::Object { elements, .. } => elements,
         _ => return None,
     };

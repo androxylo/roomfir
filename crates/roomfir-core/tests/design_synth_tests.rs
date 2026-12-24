@@ -17,7 +17,14 @@ use roomfir_core::io::mdat::load_mdat;
 use roomfir_core::io::{CalibrationState, Channel, Measurement, MeasurementSet};
 
 /// Build a synthetic 2nd-order peaking EQ biquad IR at `fs` (minimum-phase).
-fn synth_peaking_ir(fs: f64, f0_hz: f64, gain_db: f64, q: f64, len: usize, lead: usize) -> Vec<f64> {
+fn synth_peaking_ir(
+    fs: f64,
+    f0_hz: f64,
+    gain_db: f64,
+    q: f64,
+    len: usize,
+    lead: usize,
+) -> Vec<f64> {
     let a = 10.0_f64.powf(gain_db / 40.0);
     let w0 = 2.0 * PI * f0_hz / fs;
     let alpha = w0.sin() / (2.0 * q);
@@ -122,8 +129,8 @@ fn review1_d6_prefer_cuts_prevents_broadband_bass_boost_on_flat_speakers() {
     }
     let res_cal = design_stereo_filters(&set_cal, &cfg).unwrap();
     let i_10k = res.inspection.grid.nearest_index(10_000.0);
-    let delta_10k = res_cal.left_correction.correction_db[i_10k]
-        - res.left_correction.correction_db[i_10k];
+    let delta_10k =
+        res_cal.left_correction.correction_db[i_10k] - res.left_correction.correction_db[i_10k];
     assert!(
         (delta_10k - 4.0).abs() < 0.5,
         "IO1/AN2: +4 dB mic cal at 10 kHz must shift IR correction by ~+4 dB, got {delta_10k:+.2} dB"
@@ -136,7 +143,10 @@ fn review1_d6_prefer_cuts_prevents_broadband_bass_boost_on_flat_speakers() {
         res.filter_384000.truncation_error_db
     );
     // Unreferenced sweeps must skip delay folding.
-    assert_eq!(res.inspection.alignment.delay_source, DelaySource::UnreferencedSkipped);
+    assert_eq!(
+        res.inspection.alignment.delay_source,
+        DelaySource::UnreferencedSkipped
+    );
     assert_eq!(res.filter_384000.folded_delay_samples, (0.0, 0.0));
 }
 
@@ -164,11 +174,17 @@ fn c6_lr_level_matching_and_conditional_8fs_delay_folding_and_ap_verify_cross_ch
     cfg.target.bass_bump_db = 0.0;
 
     let res = design_stereo_filters(&set, &cfg).unwrap();
-    assert_eq!(res.inspection.alignment.delay_source, DelaySource::TimingReference);
+    assert_eq!(
+        res.inspection.alignment.delay_source,
+        DelaySource::TimingReference
+    );
     // L arrived 0.25 ms later -> R must be delayed by ~96.0 samples @ 384 kHz (within 1 sample, C6).
     let (dl, dr) = res.filter_384000.folded_delay_samples;
     assert_eq!(dl, 0.0);
-    assert!((dr - 96.0).abs() < 1.0, "expected ~96 samples R delay @ 384k, got {dr:.2}");
+    assert!(
+        (dr - 96.0).abs() < 1.0,
+        "expected ~96 samples R delay @ 384k, got {dr:.2}"
+    );
 
     // Confirm realized impulse peak positions reflect the folded delay within 1 sample!
     let peak_l = argmax_abs(&res.filter_384000.left).unwrap();
@@ -183,7 +199,8 @@ fn c6_lr_level_matching_and_conditional_8fs_delay_folding_and_ap_verify_cross_ch
     let mut max_lr_diff = 0.0_f64;
     for (i, &f) in res.inspection.grid.freqs_hz.iter().enumerate() {
         if (200.0..=10_000.0).contains(&f) {
-            let d = (res.left_correction.predicted_db[i] - res.right_correction.predicted_db[i]).abs();
+            let d =
+                (res.left_correction.predicted_db[i] - res.right_correction.predicted_db[i]).abs();
             if d > max_lr_diff {
                 max_lr_diff = d;
             }
@@ -196,8 +213,8 @@ fn c6_lr_level_matching_and_conditional_8fs_delay_folding_and_ap_verify_cross_ch
 
     // Realized FIR must load into ap-dsp UPOLS, agree on G_c to < 1e-12 dB, and match ap-verify!
     let f384 = &res.filter_384000;
-    let prepared = PreparedStereoIr::from_stereo_ir("synth-384k", 384_000, &f384.left, &f384.right)
-        .unwrap();
+    let prepared =
+        PreparedStereoIr::from_stereo_ir("synth-384k", 384_000, &f384.left, &f384.right).unwrap();
     assert!((f384.realized_gains.max_boost_db - prepared.max_boost_db).abs() < 1e-12);
 
     let mut conv = PartitionedStereoConvolver::new(Arc::new(prepared));

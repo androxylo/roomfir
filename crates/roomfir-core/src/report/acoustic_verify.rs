@@ -27,9 +27,7 @@ use crate::design::kirkeby::{
 use crate::design::modal::{ModalEqConfig, design_modal_eq};
 use crate::design::{DesignResult, InspectionResult};
 use crate::measure::session::{CapturedPass, CapturedSession, PlaybackTier};
-use crate::report::criteria::{
-    CriterionCheck, DEFAULT_SCHROEDER_HZ, realized_response_db_on_grid,
-};
+use crate::report::criteria::{CriterionCheck, DEFAULT_SCHROEDER_HZ, realized_response_db_on_grid};
 
 static VERIFY_STAGE_NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -194,12 +192,8 @@ impl AcousticReference {
                                 modal_db: &[f64],
                                 ng: &crate::design::null_guard::NullGuardMap|
          -> Vec<bool> {
-            let bb_cut = broadband_cut_offset_db(
-                &grid.freqs_hz,
-                tgt,
-                meas_sm,
-                cfg.design.max_cut_db,
-            );
+            let bb_cut =
+                broadband_cut_offset_db(&grid.freqs_hz, tgt, meas_sm, cfg.design.max_cut_db);
             let max_cut_ceil = cfg.design.max_cut_db.abs().max(cfg.design.modal_max_cut_db);
             (0..grid.len())
                 .map(|i| {
@@ -516,8 +510,18 @@ pub fn evaluate_acoustic_verification(
     let mut active_sq_err_sum = 0.0_f64;
     let mut active_sq_err_cnt = 0usize;
     for (act, byp, pred, ch_lo) in [
-        (&la_oct6, &lb_oct6, &reference.predicted_corr_left_db, active_lo_l),
-        (&ra_oct6, &rb_oct6, &reference.predicted_corr_right_db, active_lo_r),
+        (
+            &la_oct6,
+            &lb_oct6,
+            &reference.predicted_corr_left_db,
+            active_lo_l,
+        ),
+        (
+            &ra_oct6,
+            &rb_oct6,
+            &reference.predicted_corr_right_db,
+            active_lo_r,
+        ),
     ] {
         let pred6 = smooth_fractional_octave(freqs, pred, 1.0 / 6.0)?;
         for (i, &f) in freqs.iter().enumerate() {
@@ -544,8 +548,8 @@ pub fn evaluate_acoustic_verification(
         0.0
     };
     let t3_delta_rms_err_db = full_rms.max(active_rms);
-    let t3_passed = sq_err_cnt >= MIN_EVAL_BINS
-        && t3_delta_rms_err_db <= cfg.verify.t3_delta_rms_tol_db;
+    let t3_passed =
+        sq_err_cnt >= MIN_EVAL_BINS && t3_delta_rms_err_db <= cfg.verify.t3_delta_rms_tol_db;
 
     // ── T4 / Real acoustic C5: Pre-ringing & excess group delay on active IRs ─────────────
     let ir_la = pass_ir(&session.left_active)?;
@@ -555,7 +559,11 @@ pub fn evaluate_acoustic_verification(
     let prering_l = measure_acoustic_prering_db(ir_la, session.capture_rate_hz)?;
     let prering_r = measure_acoustic_prering_db(ir_ra, session.capture_rate_hz)?;
     let t4_non_finite = !prering_l.is_finite() || !prering_r.is_finite();
-    let t4_pre_ringing_db = if t4_non_finite { f64::NAN } else { prering_l.max(prering_r) };
+    let t4_pre_ringing_db = if t4_non_finite {
+        f64::NAN
+    } else {
+        prering_l.max(prering_r)
+    };
 
     let egd_l = measure_excess_gd_median_ms(ir_la, session.capture_rate_hz)?;
     let egd_r = measure_excess_gd_median_ms(ir_ra, session.capture_rate_hz)?;
@@ -596,8 +604,16 @@ pub fn evaluate_acoustic_verification(
         if !(200.0..=10_000.0).contains(&f) {
             continue;
         }
-        let guarded = reference.guarded_or_capped_left.get(i).copied().unwrap_or(false)
-            || reference.guarded_or_capped_right.get(i).copied().unwrap_or(false);
+        let guarded = reference
+            .guarded_or_capped_left
+            .get(i)
+            .copied()
+            .unwrap_or(false)
+            || reference
+                .guarded_or_capped_right
+                .get(i)
+                .copied()
+                .unwrap_or(false);
         let tgt_diff = (reference.target_left_db[i] - reference.target_right_db[i]).abs();
         if !tgt_diff.is_finite() {
             t6_non_finite = true;
@@ -638,7 +654,11 @@ pub fn evaluate_acoustic_verification(
     let t7_comb_warning = t7_worst_comb_null_db > 6.0;
 
     // ── T8: Harmonic distortion (H2/H3/THD) & zero capture clipping ───────────────────────
-    let active_passes = [&session.left_active, &session.right_active, &session.both_active];
+    let active_passes = [
+        &session.left_active,
+        &session.right_active,
+        &session.both_active,
+    ];
     let t8_max_thd_percent = active_passes
         .iter()
         .map(|p| p.distortion.broadband_thd_percent)
@@ -696,17 +716,18 @@ pub fn evaluate_acoustic_verification(
     } else {
         20.0 * max_play_peak.max(1e-15).log10()
     };
-    let t9_playback_clipped_samples: usize = all_passes
-        .iter()
-        .map(|p| p.playback_clipped_samples)
-        .sum();
+    let t9_playback_clipped_samples: usize =
+        all_passes.iter().map(|p| p.playback_clipped_samples).sum();
     let t9_passed = !t9_non_finite
         && t9_playback_clipped_samples == 0
         && t8_capture_clipped_samples == 0
         && t9_playback_peak_dbfs <= 0.0;
 
     // ── C9: Aggregate closed-loop acoustic PASS with active_profile_hash provenance ───────
-    let hash_ok = match (&session.active_profile_hash, &reference.expected_profile_hash) {
+    let hash_ok = match (
+        &session.active_profile_hash,
+        &reference.expected_profile_hash,
+    ) {
         (Some(actual), Some(expected)) => actual == expected,
         (Some(actual), None) => !actual.trim().is_empty(),
         (None, _) => false,
@@ -772,9 +793,15 @@ pub fn evaluate_acoustic_verification(
             summary: format!(
                 "ETC reflections (report-only): L={} (first={}), R={} (first={}), T20={:.0}/{:.0} ms",
                 t5_etc_left.reflections.len(),
-                fmt_opt_refl(t5_etc_left.first_reflection_ms, t5_etc_left.first_reflection_level_db),
+                fmt_opt_refl(
+                    t5_etc_left.first_reflection_ms,
+                    t5_etc_left.first_reflection_level_db
+                ),
                 t5_etc_right.reflections.len(),
-                fmt_opt_refl(t5_etc_right.first_reflection_ms, t5_etc_right.first_reflection_level_db),
+                fmt_opt_refl(
+                    t5_etc_right.first_reflection_ms,
+                    t5_etc_right.first_reflection_level_db
+                ),
                 t5_etc_left.t20_ms,
                 t5_etc_right.t20_ms
             ),
@@ -797,7 +824,11 @@ pub fn evaluate_acoustic_verification(
                 "stereo sum vs L+R power sum worst comb dip = {:.2} dB at {:.0} Hz{}",
                 t7_worst_comb_null_db,
                 t7_worst_comb_null_hz,
-                if t7_comb_warning { " [WARN > 6 dB]" } else { "" }
+                if t7_comb_warning {
+                    " [WARN > 6 dB]"
+                } else {
+                    ""
+                }
             ),
         },
         CriterionCheck {
@@ -910,8 +941,12 @@ pub fn export_acoustic_verification_report(
     out_dir: &Path,
     report: &AcousticVerificationReport,
 ) -> Result<ExportedVerifyPaths, String> {
-    fs::create_dir_all(out_dir)
-        .map_err(|e| format!("failed to create verify output dir '{}': {e}", out_dir.display()))?;
+    fs::create_dir_all(out_dir).map_err(|e| {
+        format!(
+            "failed to create verify output dir '{}': {e}",
+            out_dir.display()
+        )
+    })?;
     let parent = out_dir.parent().unwrap_or_else(|| Path::new("."));
     let nonce = VERIFY_STAGE_NONCE.fetch_add(1, Ordering::Relaxed);
     let stage_dir = parent.join(format!(
@@ -920,8 +955,12 @@ pub fn export_acoustic_verification_report(
         nonce
     ));
     let stage_rew = stage_dir.join("rew");
-    fs::create_dir_all(&stage_rew)
-        .map_err(|e| format!("failed to create verify staging dir '{}': {e}", stage_rew.display()))?;
+    fs::create_dir_all(&stage_rew).map_err(|e| {
+        format!(
+            "failed to create verify staging dir '{}': {e}",
+            stage_rew.display()
+        )
+    })?;
 
     let write_and_sync = |p: &Path, data: &[u8]| -> Result<(), String> {
         fs::write(p, data).map_err(|e| format!("failed to write '{}': {e}", p.display()))?;
@@ -942,12 +981,36 @@ pub fn export_acoustic_verification_report(
         write_and_sync(&stage_dir.join("verify_report.md"), md_text.as_bytes())?;
 
         let overlays = [
-            ("verified_left_bypass.txt", "Left Bypass", &report.left_bypass_db),
-            ("verified_right_bypass.txt", "Right Bypass", &report.right_bypass_db),
-            ("verified_both_bypass.txt", "Both Bypass", &report.both_bypass_db),
-            ("verified_left_active.txt", "Left Active", &report.left_active_db),
-            ("verified_right_active.txt", "Right Active", &report.right_active_db),
-            ("verified_both_active.txt", "Both Active", &report.both_active_db),
+            (
+                "verified_left_bypass.txt",
+                "Left Bypass",
+                &report.left_bypass_db,
+            ),
+            (
+                "verified_right_bypass.txt",
+                "Right Bypass",
+                &report.right_bypass_db,
+            ),
+            (
+                "verified_both_bypass.txt",
+                "Both Bypass",
+                &report.both_bypass_db,
+            ),
+            (
+                "verified_left_active.txt",
+                "Left Active",
+                &report.left_active_db,
+            ),
+            (
+                "verified_right_active.txt",
+                "Right Active",
+                &report.right_active_db,
+            ),
+            (
+                "verified_both_active.txt",
+                "Both Active",
+                &report.both_active_db,
+            ),
         ];
         for (name, title, curve) in overlays {
             let txt = format_rew_overlay(title, &report.freqs_hz, curve);
@@ -1015,7 +1078,11 @@ fn render_verify_markdown(r: &AcousticVerificationReport) -> String {
         r.cal_source_name.as_deref().unwrap_or("none"),
         r.cal_content_hash.as_deref().unwrap_or("none")
     );
-    let _ = writeln!(s, "- **Recorded Playback Gain:** {:.2} dB", r.playback_gain_db);
+    let _ = writeln!(
+        s,
+        "- **Recorded Playback Gain:** {:.2} dB",
+        r.playback_gain_db
+    );
     let _ = writeln!(
         s,
         "- **Active Profile Hash:** `{}`",
@@ -1073,10 +1140,12 @@ fn format_rew_overlay(title: &str, freqs: &[f64], mag_db: &[f64]) -> String {
 }
 
 fn pass_ir(pass: &CapturedPass) -> Result<&[f64], String> {
-    pass.measurement
-        .ir
-        .as_deref()
-        .ok_or_else(|| format!("captured pass '{}' missing deconvolved IR", pass.measurement.label))
+    pass.measurement.ir.as_deref().ok_or_else(|| {
+        format!(
+            "captured pass '{}' missing deconvolved IR",
+            pass.measurement.label
+        )
+    })
 }
 
 fn pass_fdw_mag_db(
@@ -1085,10 +1154,12 @@ fn pass_fdw_mag_db(
     fdw_cfg: &crate::analysis::fdw::FdwConfig,
 ) -> Result<Vec<f64>, String> {
     let ir = pass_ir(pass)?;
-    let sr = pass
-        .measurement
-        .sample_rate_hz
-        .ok_or_else(|| format!("captured pass '{}' missing sample_rate_hz", pass.measurement.label))?;
+    let sr = pass.measurement.sample_rate_hz.ok_or_else(|| {
+        format!(
+            "captured pass '{}' missing sample_rate_hz",
+            pass.measurement.label
+        )
+    })?;
     let arr = find_direct_arrival(ir, pass.measurement.ir_peak_index)?;
     let fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, grid, fdw_cfg)?;
     Ok(fdw.mag_db)
@@ -1102,13 +1173,7 @@ fn total_arrival_seconds(pass: &CapturedPass, sr: u32) -> Result<f64, String> {
     Ok(exact_lag_samples / f64::from(sr))
 }
 
-fn median_diff_in_band(
-    freqs: &[f64],
-    a: &[f64],
-    b: &[f64],
-    f_lo: f64,
-    f_hi: f64,
-) -> f64 {
+fn median_diff_in_band(freqs: &[f64], a: &[f64], b: &[f64], f_lo: f64, f_hi: f64) -> f64 {
     let mut diffs: Vec<f64> = freqs
         .iter()
         .enumerate()

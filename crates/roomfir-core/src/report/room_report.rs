@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::decay::{DecayAnalysis, DecayConfig, WaterfallMatrix, analyze_decay, compute_csd_waterfall};
+use crate::analysis::decay::{
+    DecayAnalysis, DecayConfig, WaterfallMatrix, analyze_decay, compute_csd_waterfall,
+};
 use crate::analysis::harmonics::{HarmonicAnalysis, HarmonicConfig, analyze_harmonics};
 use crate::analysis::phase::{PhaseAnalysis, SpeakerTopology, analyze_direct_phase};
 use crate::analysis::resonance::{
@@ -205,8 +207,10 @@ pub fn generate_room_report(
 
     let grid = &input.inspection.grid;
     let freqs = &grid.freqs_hz;
-    let fir_l_db = realized_response_db_on_grid(input.fir_left_8fs, input.fir_sample_rate_hz, freqs)?;
-    let fir_r_db = realized_response_db_on_grid(input.fir_right_8fs, input.fir_sample_rate_hz, freqs)?;
+    let fir_l_db =
+        realized_response_db_on_grid(input.fir_left_8fs, input.fir_sample_rate_hz, freqs)?;
+    let fir_r_db =
+        realized_response_db_on_grid(input.fir_right_8fs, input.fir_sample_rate_hz, freqs)?;
     let max_boost_db = fir_l_db
         .iter()
         .chain(fir_r_db.iter())
@@ -214,7 +218,12 @@ pub fn generate_room_report(
         .fold(0.0_f64, f64::max);
 
     // 1. Align frequency response curves to 0 dB midband reference (300-2000 Hz) for crisp plotting.
-    let target_ref = median_in_band(freqs, &input.inspection.left_target.target_db, 300.0, 2_000.0);
+    let target_ref = median_in_band(
+        freqs,
+        &input.inspection.left_target.target_db,
+        300.0,
+        2_000.0,
+    );
     let left_target_rel: Vec<f64> = input
         .inspection
         .left_target
@@ -280,10 +289,26 @@ pub fn generate_room_report(
             (lb, rb, la, ra, Some(dl), Some(dr))
         } else {
             // Predicted curves when no live verification session was run.
-            let lb_sm = smooth_fractional_octave(freqs, &input.inspection.left.spatial.power_avg_db, 1.0 / 6.0)?;
-            let rb_sm = smooth_fractional_octave(freqs, &input.inspection.right.spatial.power_avg_db, 1.0 / 6.0)?;
-            let la_raw: Vec<f64> = lb_sm.iter().zip(fir_l_db.iter()).map(|(&m, &c)| m + c).collect();
-            let ra_raw: Vec<f64> = rb_sm.iter().zip(fir_r_db.iter()).map(|(&m, &c)| m + c).collect();
+            let lb_sm = smooth_fractional_octave(
+                freqs,
+                &input.inspection.left.spatial.power_avg_db,
+                1.0 / 6.0,
+            )?;
+            let rb_sm = smooth_fractional_octave(
+                freqs,
+                &input.inspection.right.spatial.power_avg_db,
+                1.0 / 6.0,
+            )?;
+            let la_raw: Vec<f64> = lb_sm
+                .iter()
+                .zip(fir_l_db.iter())
+                .map(|(&m, &c)| m + c)
+                .collect();
+            let ra_raw: Vec<f64> = rb_sm
+                .iter()
+                .zip(fir_r_db.iter())
+                .map(|(&m, &c)| m + c)
+                .collect();
             let off_l = median_in_band(freqs, &la_raw, 300.0, 2_000.0);
             let off_r = median_in_band(freqs, &ra_raw, 300.0, 2_000.0);
             (
@@ -316,21 +341,21 @@ pub fn generate_room_report(
     let dist_spec_l: Option<&HarmonicDistortion> = input
         .session
         .and_then(|s| {
-            s.left_active
+            s.left_active.measurement.distortion.as_ref().or(s
+                .left_bypass
                 .measurement
                 .distortion
-                .as_ref()
-                .or(s.left_bypass.measurement.distortion.as_ref())
+                .as_ref())
         })
         .or_else(|| input.seed_left.and_then(|m| m.distortion.as_ref()));
     let dist_spec_r: Option<&HarmonicDistortion> = input
         .session
         .and_then(|s| {
-            s.right_active
+            s.right_active.measurement.distortion.as_ref().or(s
+                .right_bypass
                 .measurement
                 .distortion
-                .as_ref()
-                .or(s.right_bypass.measurement.distortion.as_ref())
+                .as_ref())
         })
         .or_else(|| input.seed_right.and_then(|m| m.distortion.as_ref()));
 
@@ -420,7 +445,9 @@ pub fn generate_room_report(
 
     // 5. Compute CSD Waterfalls (20-500 Hz, 0..350 ms) for Left & Right (using FilterActive if live,
     //    or Bypass/seed when offline — plus if live, render Left Active vs Right Active or Bypass vs Active).
-    let wf_times = [0.0, 25.0, 50.0, 75.0, 100.0, 130.0, 165.0, 200.0, 240.0, 280.0, 320.0, 350.0];
+    let wf_times = [
+        0.0, 25.0, 50.0, 75.0, 100.0, 130.0, 165.0, 200.0, 240.0, 280.0, 320.0, 350.0,
+    ];
     let wf_l_raw = input
         .session
         .and_then(|s| compute_wf_for_meas(&s.left_bypass.measurement, &wf_times));
@@ -431,13 +458,21 @@ pub fn generate_room_report(
         .session
         .and_then(|s| compute_wf_for_meas(&s.left_active.measurement, &wf_times))
         .or_else(|| wf_l_raw.clone())
-        .or_else(|| input.seed_left.and_then(|m| compute_wf_for_meas(m, &wf_times)))
+        .or_else(|| {
+            input
+                .seed_left
+                .and_then(|m| compute_wf_for_meas(m, &wf_times))
+        })
         .unwrap_or_else(|| flat_fallback_waterfall(&wf_times));
     let wf_r = input
         .session
         .and_then(|s| compute_wf_for_meas(&s.right_active.measurement, &wf_times))
         .or_else(|| wf_r_raw.clone())
-        .or_else(|| input.seed_right.and_then(|m| compute_wf_for_meas(m, &wf_times)))
+        .or_else(|| {
+            input
+                .seed_right
+                .and_then(|m| compute_wf_for_meas(m, &wf_times))
+        })
         .unwrap_or_else(|| flat_fallback_waterfall(&wf_times));
 
     // 6. Render all 5 crisp vector SVG charts!
@@ -449,8 +484,14 @@ pub fn generate_room_report(
                 mid_high_crossover_hz,
                 ..
             } => {
-                xo_markers.push((*low_mid_crossover_hz, format!("L 3-way Low/Mid {:.0}Hz", low_mid_crossover_hz)));
-                xo_markers.push((*mid_high_crossover_hz, format!("Mid/High XO {:.0}Hz", mid_high_crossover_hz)));
+                xo_markers.push((
+                    *low_mid_crossover_hz,
+                    format!("L 3-way Low/Mid {:.0}Hz", low_mid_crossover_hz),
+                ));
+                xo_markers.push((
+                    *mid_high_crossover_hz,
+                    format!("Mid/High XO {:.0}Hz", mid_high_crossover_hz),
+                ));
             }
             SpeakerTopology::TwoWay { crossover_hz, .. } => {
                 xo_markers.push((*crossover_hz, format!("XO {:.0}Hz", crossover_hz)));
@@ -485,7 +526,12 @@ pub fn generate_room_report(
             (
                 d.freq_hz,
                 d.fir_cut_db,
-                format!("{} {:.0}Hz ({:.1}dB)", &d.channel[..1], d.freq_hz, d.fir_cut_db),
+                format!(
+                    "{} {:.0}Hz ({:.1}dB)",
+                    &d.channel[..1],
+                    d.freq_hz,
+                    d.fir_cut_db
+                ),
             )
         })
         .collect();
@@ -623,8 +669,18 @@ pub fn generate_room_report(
         active_profile_hash: input
             .verify_report
             .and_then(|v| v.active_profile_hash.clone()),
-        left_topology: input.inspection.left.phase.as_ref().map(|p| p.topology.clone()),
-        right_topology: input.inspection.right.phase.as_ref().map(|p| p.topology.clone()),
+        left_topology: input
+            .inspection
+            .left
+            .phase
+            .as_ref()
+            .map(|p| p.topology.clone()),
+        right_topology: input
+            .inspection
+            .right
+            .phase
+            .as_ref()
+            .map(|p| p.topology.clone()),
         left_lf_rolloff_hz: input.inspection.left.bass.lf_rolloff_hz,
         right_lf_rolloff_hz: input.inspection.right.bass.lf_rolloff_hz,
         left_eq_lf_floor_hz: input.inspection.left_target.lf_rolloff_hz,
@@ -662,8 +718,7 @@ pub fn generate_room_report(
     };
 
     let md = format_room_report_markdown(&report_data);
-    fs::write(&md_path, md)
-        .map_err(|e| format!("failed to write '{}': {e}", md_path.display()))?;
+    fs::write(&md_path, md).map_err(|e| format!("failed to write '{}': {e}", md_path.display()))?;
     let json_text = serde_json::to_string_pretty(&report_data)
         .map_err(|e| format!("failed to serialize speakers_room_report.json: {e}"))?;
     fs::write(&json_path, json_text)
@@ -692,7 +747,10 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
     let _ = writeln!(md);
 
     // 1. Detected Speaker Architecture
-    let _ = writeln!(md, "## 1. Detected Speaker Topology & Low-Frequency Capabilities\n");
+    let _ = writeln!(
+        md,
+        "## 1. Detected Speaker Topology & Low-Frequency Capabilities\n"
+    );
     for (name, topo, f6, eq_f6, corner_src, pair, sub50) in [
         (
             "Left",
@@ -768,7 +826,10 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
     let _ = writeln!(md);
 
     if !r.sub100_target_profile.is_empty() {
-        let _ = writeln!(md, "### Asymmetric Sub-100 Hz Omnidirectional Bass Targets\n");
+        let _ = writeln!(
+            md,
+            "### Asymmetric Sub-100 Hz Omnidirectional Bass Targets\n"
+        );
         let _ = writeln!(
             md,
             "Below `100 Hz`, bass radiation is strictly omnidirectional; each speaker uses its own capability-adapted target curve (with smooth power-sum compensation when one speaker extends deeper than the other), while targets `>= 100 Hz` remain matched for stereo imaging.\n"
@@ -816,7 +877,10 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
     }
 
     // 3. Multi-Method Room Resonances & Dampened Frequencies
-    let _ = writeln!(md, "## 3. Multi-Method Room Resonances & Dampened Frequencies\n");
+    let _ = writeln!(
+        md,
+        "## 3. Multi-Method Room Resonances & Dampened Frequencies\n"
+    );
     let _ = writeln!(
         md,
         "Room resonances are cross-validated across **four independent acoustic methods**: `magnitude_prominence` (1/12-oct + sub-100 Hz dual/sub-50 Hz scan), `csd_slow_decay` (8-cycle waterfall lingering energy), `excess_group_delay` (phase/GD anomaly), and `harmonic_excitation` (H2/H3 cabinet/driver stress).\n"
@@ -861,7 +925,10 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
     }
 
     // 4. Harmonic Distortion (H2 & H3)
-    let _ = writeln!(md, "## 4. Harmonic Distortion Analysis (2nd & 3rd Harmonics)\n");
+    let _ = writeln!(
+        md,
+        "## 4. Harmonic Distortion Analysis (2nd & 3rd Harmonics)\n"
+    );
     let _ = writeln!(
         md,
         "![Harmonic Distortion H2 and H3]({})\n",
@@ -873,7 +940,10 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
     );
     let _ = writeln!(md, "|---|---:|---:|---:|---:|---:|");
     for (name, ds) in [("Left", &r.distortion_left), ("Right", &r.distortion_right)] {
-        let fmt_opt_pct = |o: Option<f64>| o.map(|v| format!("{v:.2}%")).unwrap_or_else(|| "—".to_string());
+        let fmt_opt_pct = |o: Option<f64>| {
+            o.map(|v| format!("{v:.2}%"))
+                .unwrap_or_else(|| "—".to_string())
+        };
         let fmt_mid = |dbc: Option<f64>, pct: Option<f64>| match (dbc, pct) {
             (Some(d), Some(p)) => format!("{d:.1} dBc ({p:.2}%)"),
             _ => "—".to_string(),
@@ -902,8 +972,14 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
         r.charts.room_waterfall_svg
     );
     for (name, wf) in [("Left", &r.waterfall_left), ("Right", &r.waterfall_right)] {
-        let edt = wf.edt_ms.map(|v| format!("{v:.1} ms")).unwrap_or_else(|| "—".to_string());
-        let t20 = wf.t20_ms.map(|v| format!("{v:.1} ms")).unwrap_or_else(|| "—".to_string());
+        let edt = wf
+            .edt_ms
+            .map(|v| format!("{v:.1} ms"))
+            .unwrap_or_else(|| "—".to_string());
+        let t20 = wf
+            .t20_ms
+            .map(|v| format!("{v:.1} ms"))
+            .unwrap_or_else(|| "—".to_string());
         let _ = writeln!(
             md,
             "- **{name} Room Decay:** EDT = `{edt}` · T20 = `{t20}` · Raw decay ridges: `{:?}` Hz · Corrected ridges: `{:?}` Hz",
@@ -933,7 +1009,11 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
         );
         let _ = writeln!(md, "|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
         for it in &exp.iterations {
-            let best_tag = if it.iteration == exp.best_iteration { " (BEST)" } else { "" };
+            let best_tag = if it.iteration == exp.best_iteration {
+                " (BEST)"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 md,
                 "| {}{} | {:.3} | {:.2} / {:.2} | {:.2} / {:.2} | {:.2} | {:.3} / {:.3} | {:.2} | {:.1} | {:.2} |",
@@ -958,7 +1038,10 @@ fn format_room_report_markdown(r: &RoomReportData) -> String {
     // 8. Closed-Loop Acoustic Verification Scorecard (if live/simulated session present)
     if !r.verification_checks.is_empty() {
         let sec = if r.experiment_summary.is_some() { 8 } else { 7 };
-        let _ = writeln!(md, "## {sec}. Closed-Loop Acoustic Verification Scorecard\n");
+        let _ = writeln!(
+            md,
+            "## {sec}. Closed-Loop Acoustic Verification Scorecard\n"
+        );
         let _ = writeln!(md, "| Check | Status | Summary |");
         let _ = writeln!(md, "|---|:---:|---|");
         for c in &r.verification_checks {
@@ -1162,9 +1245,7 @@ fn collect_dampened_frequencies(
             let cut = fir_db[idx];
             if cut <= -1.5 {
                 let dec_imp = match (raw_dec, act_dec) {
-                    (Some(rd), Some(ad)) => {
-                        Some(rd.excess_db[idx] - ad.excess_db[idx])
-                    }
+                    (Some(rd), Some(ad)) => Some(rd.excess_db[idx] - ad.excess_db[idx]),
                     _ => None,
                 };
                 out.push(DampenedFrequencyEntry {
@@ -1187,9 +1268,9 @@ fn collect_dampened_frequencies(
                 continue;
             }
             if fir_db[i] <= fir_db[i - 1] && fir_db[i] <= fir_db[i + 1] && fir_db[i] <= -4.0 {
-                let already = out.iter().any(|e| {
-                    e.channel == ch_name && (e.freq_hz / f).log2().abs() < 0.20
-                });
+                let already = out
+                    .iter()
+                    .any(|e| e.channel == ch_name && (e.freq_hz / f).log2().abs() < 0.20);
                 if !already {
                     out.push(DampenedFrequencyEntry {
                         channel: ch_name.to_string(),

@@ -499,12 +499,7 @@ pub fn resolve_driver_impedance(
     if let Some(drv) = project.drivers.get(way) {
         let is_tw = crate::xover::is_tweeter_way(project, way);
         let model = DriverImpedanceModel::from_driver_spec_with_role(drv, side, is_tw);
-        let src = if drv
-            .units
-            .get(&side)
-            .and_then(|u| u.re_dmm_ohm)
-            .is_some()
-        {
+        let src = if drv.units.get(&side).and_then(|u| u.re_dmm_ohm).is_some() {
             "dmm_re+datasheet".to_string()
         } else if drv.datasheet.is_some() {
             "datasheet".to_string()
@@ -513,7 +508,10 @@ pub fn resolve_driver_impedance(
         };
         return (model, src);
     }
-    (DriverImpedanceModel::nominal_8ohm(), "nominal_8ohm".to_string())
+    (
+        DriverImpedanceModel::nominal_8ohm(),
+        "nominal_8ohm".to_string(),
+    )
 }
 
 /// Compute exact Benjamin (1994) Equivalent Peak Dissipation Resistance (EPDR, Ohms) for a
@@ -740,7 +738,10 @@ pub fn predict_what_if(
 
     let mut way_models: BTreeMap<String, DriverImpedanceModel> = BTreeMap::new();
     for w in &project.speaker.ways {
-        way_models.insert(w.clone(), resolve_driver_impedance(store, &project, side, w).0);
+        way_models.insert(
+            w.clone(),
+            resolve_driver_impedance(store, &project, side, w).0,
+        );
     }
 
     let timing_fits = load_stored_timing_fits(store).unwrap_or_default();
@@ -853,7 +854,10 @@ pub fn compute_sensitivity(
     let grid = LogFreqGrid::new(20.0, 20_000.0, 24.0)?;
     let mut way_models = BTreeMap::new();
     for w in &project.speaker.ways {
-        way_models.insert(w.clone(), resolve_driver_impedance(store, &project, side, w).0);
+        way_models.insert(
+            w.clone(),
+            resolve_driver_impedance(store, &project, side, w).0,
+        );
     }
     let timing_fits = load_stored_timing_fits(store).unwrap_or_default();
     // E-26: hoist measurement I/O & Hilbert min-phase reconstructions outside the perturbation loop!
@@ -883,7 +887,11 @@ pub fn compute_sensitivity(
         )?;
         match target_metric {
             "null_freq_hz" => {
-                let xo_target = project.crossovers.first().map(|c| c.target_hz).unwrap_or(2200.0);
+                let xo_target = project
+                    .crossovers
+                    .first()
+                    .map(|c| c.target_hz)
+                    .unwrap_or(2200.0);
                 let (nf, _) = null_cand
                     .as_ref()
                     .map(|nv| find_predicted_null(&grid.freqs_hz, &sum_cand, nv, xo_target))
@@ -891,7 +899,11 @@ pub fn compute_sensitivity(
                 Ok(nf.unwrap_or(xo_target))
             }
             "null_depth_db" => {
-                let xo_target = project.crossovers.first().map(|c| c.target_hz).unwrap_or(2200.0);
+                let xo_target = project
+                    .crossovers
+                    .first()
+                    .map(|c| c.target_hz)
+                    .unwrap_or(2200.0);
                 let (_, nd) = null_cand
                     .as_ref()
                     .map(|nv| find_predicted_null(&grid.freqs_hz, &sum_cand, nv, xo_target))
@@ -899,7 +911,11 @@ pub fn compute_sensitivity(
                 Ok(nd.unwrap_or(0.0))
             }
             "xo_freq_hz" => Ok(xo_hz.unwrap_or(
-                project.crossovers.first().map(|c| c.target_hz).unwrap_or(2200.0),
+                project
+                    .crossovers
+                    .first()
+                    .map(|c| c.target_hz)
+                    .unwrap_or(2200.0),
             )),
             "band_mean_db" => {
                 let bands = derive_band_plan(&project);
@@ -939,16 +955,27 @@ pub fn compute_sensitivity(
             if let crate::xover::schema::NetworkItem::Block(block) = item {
                 for (pname, expr) in &block.parts {
                     if let crate::xover::schema::ImpedanceExpr::Part(spec) = expr {
-                        let (qty, cur_val, cur_str) =
-                            if let Some(ref f) = spec.r {
-                                (QuantityKind::Resistance, f.parse(QuantityKind::Resistance).ok(), f.as_str().to_string())
-                            } else if let Some(ref f) = spec.l {
-                                (QuantityKind::Inductance, f.parse(QuantityKind::Inductance).ok(), f.as_str().to_string())
-                            } else if let Some(ref f) = spec.c {
-                                (QuantityKind::Capacitance, f.parse(QuantityKind::Capacitance).ok(), f.as_str().to_string())
-                            } else {
-                                continue;
-                            };
+                        let (qty, cur_val, cur_str) = if let Some(ref f) = spec.r {
+                            (
+                                QuantityKind::Resistance,
+                                f.parse(QuantityKind::Resistance).ok(),
+                                f.as_str().to_string(),
+                            )
+                        } else if let Some(ref f) = spec.l {
+                            (
+                                QuantityKind::Inductance,
+                                f.parse(QuantityKind::Inductance).ok(),
+                                f.as_str().to_string(),
+                            )
+                        } else if let Some(ref f) = spec.c {
+                            (
+                                QuantityKind::Capacitance,
+                                f.parse(QuantityKind::Capacitance).ok(),
+                                f.as_str().to_string(),
+                            )
+                        } else {
+                            continue;
+                        };
                         let Some(v0) = cur_val.filter(|v| *v > 0.0) else {
                             continue;
                         };
@@ -1392,9 +1419,7 @@ fn predict_acoustic_pair_cached(
             let ha = rca[i] * Complex64::from_polar(1.0, -2.0 * PI * f * da);
             let hb = rcb[i] * Complex64::from_polar(1.0, -2.0 * PI * f * db);
             null_v.push(ha - hb);
-            diff_db.push(
-                20.0 * ha.norm().max(1e-9).log10() - 20.0 * hb.norm().max(1e-9).log10(),
-            );
+            diff_db.push(20.0 * ha.norm().max(1e-9).log10() - 20.0 * hb.norm().max(1e-9).log10());
         }
         // E-26: sub-grid linear log-f crossing interpolation for smooth sensitivity derivatives
         let lo = xo.target_hz / 3.0;
@@ -1490,7 +1515,11 @@ fn interp_complex_min_phase(
         let slope = ols_slope_pts(&pts).clamp(-6.0, 48.0);
         (fl, sl, slope)
     } else {
-        (src_f.first().copied().unwrap_or(20.0), src_spl.first().copied().unwrap_or(85.0), 0.0)
+        (
+            src_f.first().copied().unwrap_or(20.0),
+            src_spl.first().copied().unwrap_or(85.0),
+            0.0,
+        )
     };
     let (f_hi_valid, spl_hi_valid, hi_slope) = if let Some(hi) = hi_idx {
         let fh = src_f[hi];
@@ -1504,9 +1533,17 @@ fn interp_complex_min_phase(
         let slope = ols_slope_pts(&pts).clamp(-48.0, 6.0);
         (fh, sh, slope)
     } else {
-        (src_f.last().copied().unwrap_or(20_000.0), src_spl.last().copied().unwrap_or(85.0), 0.0)
+        (
+            src_f.last().copied().unwrap_or(20_000.0),
+            src_spl.last().copied().unwrap_or(85.0),
+            0.0,
+        )
     };
-    let abs_floor = if peak_spl.is_finite() { peak_spl - 120.0 } else { -120.0 };
+    let abs_floor = if peak_spl.is_finite() {
+        peak_spl - 120.0
+    } else {
+        -120.0
+    };
 
     let mut out = Vec::with_capacity(target_freqs.len());
     for &f in target_freqs {
@@ -1550,7 +1587,10 @@ fn interp_log_x(xs: &[f64], ys: &[f64], x: f64) -> f64 {
     if x >= xs[last] {
         return ys[last];
     }
-    let idx = xs.partition_point(|&v| v < x).saturating_sub(1).min(last - 1);
+    let idx = xs
+        .partition_point(|&v| v < x)
+        .saturating_sub(1)
+        .min(last - 1);
     let t = ((x / xs[idx]).ln() / (xs[idx + 1] / xs[idx]).ln().max(1e-12)).clamp(0.0, 1.0);
     ys[idx] + t * (ys[idx + 1] - ys[idx])
 }
@@ -1719,10 +1759,12 @@ fn compute_way_element_stress(
             for el in &exp_way.elements[..open_idx] {
                 match el {
                     ExpandedElement::Series { impedance, .. } => {
-                        prefix = prefix.mul(AbcdMatrix::series(eval_expanded_impedance(impedance, f)?));
+                        prefix =
+                            prefix.mul(AbcdMatrix::series(eval_expanded_impedance(impedance, f)?));
                     }
                     ExpandedElement::Shunt { impedance, .. } => {
-                        prefix = prefix.mul(AbcdMatrix::shunt(eval_expanded_impedance(impedance, f)?));
+                        prefix =
+                            prefix.mul(AbcdMatrix::shunt(eval_expanded_impedance(impedance, f)?));
                     }
                     ExpandedElement::ShortSeries { .. } | ExpandedElement::OpenSeries { .. } => {}
                     ExpandedElement::Netlist { nodes, parts, .. } => {
@@ -1771,7 +1813,9 @@ fn compute_way_element_stress(
                     let p_in = (v_in * i_in.conj()).re;
                     let p_out = (v_right * i_right.conj()).re;
                     let p_diss = (p_in - p_out).max(0.0);
-                    let entry = netlist_stats.entry(id.clone()).or_insert((0.0, 0.0, 0.0, f));
+                    let entry = netlist_stats
+                        .entry(id.clone())
+                        .or_insert((0.0, 0.0, 0.0, f));
                     entry.0 = entry.0.max(v_in.norm());
                     entry.1 = entry.1.max(i_in.norm());
                     if p_diss > entry.2 {

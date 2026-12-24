@@ -66,9 +66,7 @@ pub fn parse_zma(text: &str, source_name: &str) -> Result<ImpedanceCurve, String
         mag_ohm.push(z);
         if let (Some(pv), Some(ph)) = (&mut phase_deg, p) {
             if !ph.is_finite() {
-                return Err(format!(
-                    "ZMA '{source_name}' non-finite phase at {f} Hz"
-                ));
+                return Err(format!("ZMA '{source_name}' non-finite phase at {f} Hz"));
             }
             pv.push(ph);
         }
@@ -137,10 +135,7 @@ pub fn load_ir_wav(
 ///
 /// Detects REW calibration header comments (`* Calibration: ...`) when present, otherwise defaults
 /// to [`CalibrationState::Unknown`] so calibration is never accidentally applied twice (M3).
-pub fn load_fr_txt(
-    path: &Path,
-    channel_override: Option<Channel>,
-) -> Result<Measurement, String> {
+pub fn load_fr_txt(path: &Path, channel_override: Option<Channel>) -> Result<Measurement, String> {
     let text = fs::read_to_string(path)
         .map_err(|e| format!("failed to read REW FR .txt '{}': {e}", path.display()))?;
     let label = path
@@ -221,7 +216,11 @@ fn detect_rew_txt_cal_state(text: &str) -> CalibrationState {
             || body.starts_with("mic cal file:");
         if is_cal_key {
             let val = body.split_once(':').map(|(_, v)| v.trim()).unwrap_or("");
-            if val.is_empty() || val == "none" || val.starts_with("no cal") || val.starts_with("none ") {
+            if val.is_empty()
+                || val == "none"
+                || val.starts_with("no cal")
+                || val.starts_with("none ")
+            {
                 return CalibrationState::Uncalibrated;
             }
             return CalibrationState::Embedded;

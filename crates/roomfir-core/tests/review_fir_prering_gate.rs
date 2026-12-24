@@ -138,9 +138,15 @@ fn prering_gate_full_window() {
     let clean = evaluate_criteria(&design, &cfg).expect("clean criteria");
     let clean_c5 = clean.checks.iter().find(|c| c.id == "C5").expect("C5");
     let clean_gate = clean.c5_prering_gate.as_ref().expect("c5_prering_gate");
-    assert!(clean.all_passed && clean_c5.passed, "clean LR4 design must pass C5: {clean_c5:?}");
+    assert!(
+        clean.all_passed && clean_c5.passed,
+        "clean LR4 design must pass C5: {clean_c5:?}"
+    );
     assert_eq!(clean_gate.seats_evaluated, 2);
-    assert!(clean_gate.worst_excess_db <= 0.0, "clean gate: {clean_gate:?}");
+    assert!(
+        clean_gate.worst_excess_db <= 0.0,
+        "clean gate: {clean_gate:?}"
+    );
 
     // Inject a -14.9 dB (+0.18) pre-echo 1.0 ms before onset into 384 kHz Left (inside the old
     // excluded 2 ms tail of the 8 ms bulk window).
@@ -160,7 +166,10 @@ fn prering_gate_full_window() {
     let crit_384 = evaluate_criteria(&mutated_384, &cfg).expect("mutated 384 criteria");
     let c5_384 = crit_384.checks.iter().find(|c| c.id == "C5").expect("C5");
     let gate_384 = crit_384.c5_prering_gate.as_ref().expect("gate");
-    assert!(!c5_384.passed && !crit_384.all_passed, "C5 must fail on 384 kHz -1 ms pre-echo: {c5_384:?}");
+    assert!(
+        !c5_384.passed && !crit_384.all_passed,
+        "C5 must fail on 384 kHz -1 ms pre-echo: {c5_384:?}"
+    );
     assert!(
         gate_384.seat_conv_worst_excess_db.unwrap_or(-1.0) > 0.0,
         "seat convolution must also catch 384 kHz -1 ms pre-echo: {gate_384:?}"
@@ -233,7 +242,10 @@ fn prering_gate_narrowband_burst_and_multi_seat_rooms() {
         let c5 = crit.checks.iter().find(|c| c.id == "C5").expect("C5");
         let gate = crit.c5_prering_gate.as_ref().expect("c5_prering_gate");
         assert!(c5.passed, "{scenario:?} must pass C5: {c5:?}");
-        assert_eq!(gate.seats_evaluated, 10, "{scenario:?} must evaluate all 10 seats");
+        assert_eq!(
+            gate.seats_evaluated, 10,
+            "{scenario:?} must evaluate all 10 seats"
+        );
         assert!(
             gate.fir_worst_excess_db < -100.0,
             "{scenario:?} min-phase FIR should have < -100 dB excess: {gate:?}"

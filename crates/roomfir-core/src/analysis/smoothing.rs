@@ -80,7 +80,9 @@ pub fn smooth_erb(freqs_hz: &[f64], mag_db: &[f64], erb_scale: f64) -> Result<Ve
     if erb_scale <= 0.0 || !erb_scale.is_finite() {
         return Err(format!("invalid erb_scale={erb_scale}"));
     }
-    smooth_variable_octave(freqs_hz, mag_db, |f| (erb_octaves(f) * erb_scale).clamp(1.0 / 24.0, 0.5))
+    smooth_variable_octave(freqs_hz, mag_db, |f| {
+        (erb_octaves(f) * erb_scale).clamp(1.0 / 24.0, 0.5)
+    })
 }
 
 /// Psychoacoustic smoothing width in octaves as a continuous function of frequency.

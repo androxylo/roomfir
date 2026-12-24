@@ -5,9 +5,9 @@
 
 use crate::xover::provenance::JournalEvent;
 use crate::xover::schema::{
-    AuthorKind, BandSpec, BandVerdict, ConfidenceLevel, FeatureType, MeasurementKind,
-    ProblemEntry, ProblemHistoryEntry, ProblemKind, ProblemSeverity, ProblemSide, ProblemSnapshot,
-    ProblemStatus, ProblemsDelta, ProblemsLedger, XO_PROBLEMS_SCHEMA, XoDigest, XoProject,
+    AuthorKind, BandSpec, BandVerdict, ConfidenceLevel, FeatureType, MeasurementKind, ProblemEntry,
+    ProblemHistoryEntry, ProblemKind, ProblemSeverity, ProblemSide, ProblemSnapshot, ProblemStatus,
+    ProblemsDelta, ProblemsLedger, XO_PROBLEMS_SCHEMA, XoDigest, XoProject,
 };
 use crate::xover::store::{ProjectLock, XoProjectStore, atomic_write_str};
 
@@ -33,10 +33,10 @@ pub fn load_problems_ledger(store: &XoProjectStore) -> Result<ProblemsLedger, St
     if !p.is_file() {
         return Ok(ProblemsLedger::default());
     }
-    let text = std::fs::read_to_string(&p)
-        .map_err(|e| format!("failed to read problems.yaml: {e}"))?;
-    let mut ledger: ProblemsLedger = serde_yaml::from_str(&text)
-        .map_err(|e| format!("failed to parse problems.yaml: {e}"))?;
+    let text =
+        std::fs::read_to_string(&p).map_err(|e| format!("failed to read problems.yaml: {e}"))?;
+    let mut ledger: ProblemsLedger =
+        serde_yaml::from_str(&text).map_err(|e| format!("failed to parse problems.yaml: {e}"))?;
     if ledger.schema.is_empty() {
         ledger.schema = XO_PROBLEMS_SCHEMA.to_string();
     }
@@ -45,8 +45,8 @@ pub fn load_problems_ledger(store: &XoProjectStore) -> Result<ProblemsLedger, St
 
 /// Save `problems.yaml` atomically.
 pub fn save_problems_ledger(store: &XoProjectStore, ledger: &ProblemsLedger) -> Result<(), String> {
-    let yaml = serde_yaml::to_string(ledger)
-        .map_err(|e| format!("serialize problems.yaml: {e}"))?;
+    let yaml =
+        serde_yaml::to_string(ledger).map_err(|e| format!("serialize problems.yaml: {e}"))?;
     atomic_write_str(&store.root().join("problems.yaml"), &yaml)
 }
 
@@ -160,9 +160,7 @@ pub fn detect_problems_from_digest(
                 crossover: Some(ce.crossover.clone()),
                 band: Some(format!("xo:{}", ce.crossover)),
                 range_hz: xo_range,
-                title: format!(
-                    "Acoustic slope asymmetry {sym:.1} dB/oct ({sa} vs {sb} dB/oct)"
-                ),
+                title: format!("Acoustic slope asymmetry {sym:.1} dB/oct ({sa} vs {sb} dB/oct)"),
                 severity: ProblemSeverity::Medium,
                 value: sym.abs(),
                 initial_status: ProblemStatus::Open,
@@ -825,7 +823,10 @@ fn is_problem_observable_in_digest(
             .bands
             .iter()
             .find(|b| &b.name == b_name || &b.id == b_name)
-        && matches!(be.verdict, BandVerdict::InvalidData | BandVerdict::NotApplicable)
+        && matches!(
+            be.verdict,
+            BandVerdict::InvalidData | BandVerdict::NotApplicable
+        )
     {
         return false;
     }

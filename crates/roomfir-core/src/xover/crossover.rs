@@ -16,9 +16,7 @@ use crate::xover::digest::{
 };
 use crate::xover::ingest::list_measurements;
 use crate::xover::is_tweeter_way;
-use crate::xover::null_test::{
-    driver_center_spacing_m, effective_xo_is_quadrature, meas_id_num,
-};
+use crate::xover::null_test::{driver_center_spacing_m, effective_xo_is_quadrature, meas_id_num};
 use crate::xover::schema::{
     AuthorKind, CrossoverSummary, FeatureType, MeasurementKind, Polarity, Side, TimingBasis,
     XoMeasurementMeta,
@@ -106,7 +104,9 @@ pub fn evaluate_crossover_with_opts(
             && &m.active_ways[0] == way_a
     })
     .ok_or_else(|| {
-        format!("missing driver_solo measurement for way '{way_a}' (state={state_id}, pos={position})")
+        format!(
+            "missing driver_solo measurement for way '{way_a}' (state={state_id}, pos={position})"
+        )
     })?;
 
     let solo_b = find_latest(&|m| {
@@ -118,7 +118,9 @@ pub fn evaluate_crossover_with_opts(
             && &m.active_ways[0] == way_b
     })
     .ok_or_else(|| {
-        format!("missing driver_solo measurement for way '{way_b}' (state={state_id}, pos={position})")
+        format!(
+            "missing driver_solo measurement for way '{way_b}' (state={state_id}, pos={position})"
+        )
     })?;
 
     let sum_meta = {
@@ -186,7 +188,8 @@ pub fn evaluate_crossover_with_opts(
         .collect();
 
     // 1. Acoustic crossover frequency: intersection of solo magnitudes in [fx/3 .. 3*fx]
-    let acoustic_xo_hz = find_crossover_intersection(&freqs, &mag_a, &mag_b, &valid_both, xo.target_hz)?;
+    let acoustic_xo_hz =
+        find_crossover_intersection(&freqs, &mag_a, &mag_b, &valid_both, xo.target_hz)?;
 
     let mut warnings = Vec::new();
 
@@ -307,8 +310,14 @@ pub fn evaluate_crossover_with_opts(
         .unwrap_or(Polarity::Normal);
     let rel_pol = pol_a.xor(pol_b);
 
-    let ds_a = project.drivers.get(way_a).and_then(|d| d.datasheet.as_ref());
-    let ds_b = project.drivers.get(way_b).and_then(|d| d.datasheet.as_ref());
+    let ds_a = project
+        .drivers
+        .get(way_a)
+        .and_then(|d| d.datasheet.as_ref());
+    let ds_b = project
+        .drivers
+        .get(way_b)
+        .and_then(|d| d.datasheet.as_ref());
     let driver_fs_a = ds_a.and_then(|ds| ds.fs_hz);
     let driver_qts_a = ds_a.and_then(effective_driver_qts);
     let driver_fs_b = ds_b.and_then(|ds| ds.fs_hz);
@@ -327,55 +336,55 @@ pub fn evaluate_crossover_with_opts(
 
     let mut timing_fit_res: Option<TimingFitResult> = None;
 
-    let (timing_basis, fitted_tau_s, level_drift_db) =
-        if solo_a.timing.reference == TimingBasis::Acoustic
-            && solo_b.timing.reference == TimingBasis::Acoustic
-        {
-            (TimingBasis::Acoustic, Some(0.0), 0.0)
-        } else if let Some(ref sc) = sum_curves {
-            if is_tweeter_way(&project, way_b) && driver_fs_b.is_none() {
-                warnings.push(format!(
+    let (timing_basis, fitted_tau_s, level_drift_db) = if solo_a.timing.reference
+        == TimingBasis::Acoustic
+        && solo_b.timing.reference == TimingBasis::Acoustic
+    {
+        (TimingBasis::Acoustic, Some(0.0), 0.0)
+    } else if let Some(ref sc) = sum_curves {
+        if is_tweeter_way(&project, way_b) && driver_fs_b.is_none() {
+            warnings.push(format!(
                     "tweeter '{way_b}' phase below 800 Hz is extrapolated; add drivers.{way_b}.datasheet.fs_hz for best timing-fit accuracy (C3-3)"
                 ));
-            }
-            let spacing_m = driver_center_spacing_m(&project, way_a, way_b).unwrap_or(0.2);
-            let search_half = spacing_m / SPEED_OF_SOUND_M_S + 0.0005;
-            let prior = geometric_prior_delay_s(&project, way_a, way_b, position);
-            // C3-4: Anchor timing fit band on measured `acoustic_xo_hz` rather than nominal `target_hz`.
-            match fit_relative_delay_with_fs_qts(
-                &curves_a,
-                &curves_b,
-                sc,
-                null_curves.as_ref(),
-                rel_pol,
-                acoustic_xo_hz,
-                search_half,
-                prior,
-                driver_fs_a,
-                driver_qts_a,
-                driver_fs_b,
-                driver_qts_b,
-            ) {
-                Ok(mut fit) => {
-                    if fit.ambiguous {
-                        // C-5: do not publish guessed Estimated phase metrics or overwrite stored tau
-                        warnings.push(
+        }
+        let spacing_m = driver_center_spacing_m(&project, way_a, way_b).unwrap_or(0.2);
+        let search_half = spacing_m / SPEED_OF_SOUND_M_S + 0.0005;
+        let prior = geometric_prior_delay_s(&project, way_a, way_b, position);
+        // C3-4: Anchor timing fit band on measured `acoustic_xo_hz` rather than nominal `target_hz`.
+        match fit_relative_delay_with_fs_qts(
+            &curves_a,
+            &curves_b,
+            sc,
+            null_curves.as_ref(),
+            rel_pol,
+            acoustic_xo_hz,
+            search_half,
+            prior,
+            driver_fs_a,
+            driver_qts_a,
+            driver_fs_b,
+            driver_qts_b,
+        ) {
+            Ok(mut fit) => {
+                if fit.ambiguous {
+                    // C-5: do not publish guessed Estimated phase metrics or overwrite stored tau
+                    warnings.push(
                             "timing_fit is cycle-ambiguous; phase metrics withheld (add baffle_position_mm/acoustic_depth_mm prior or a null_reverse measurement)".to_string(),
                         );
-                        timing_fit_res = Some(fit);
-                        (TimingBasis::None, None, 0.0)
-                    } else {
-                        let _ = record_timing_fit_with_opts(
-                            store,
-                            side,
-                            crossover_id,
-                            position,
-                            state_id,
-                            &mut fit,
-                            accept_drift,
-                        );
-                        if fit.position_drift_detected {
-                            warnings.push(format!(
+                    timing_fit_res = Some(fit);
+                    (TimingBasis::None, None, 0.0)
+                } else {
+                    let _ = record_timing_fit_with_opts(
+                        store,
+                        side,
+                        crossover_id,
+                        position,
+                        state_id,
+                        &mut fit,
+                        accept_drift,
+                    );
+                    if fit.position_drift_detected {
+                        warnings.push(format!(
                                 "position_drift: fitted tau jumped from {:?} ms to {:.4} ms (> 0.02 ms){}",
                                 fit.previous_tau_ms,
                                 fit.tau_ms,
@@ -385,42 +394,43 @@ pub fn evaluate_crossover_with_opts(
                                     " — baseline kept; pass accept_drift=true if mic/rig was intentionally moved"
                                 }
                             ));
-                        }
-                        let tau_s = fit.tau_ms * 1e-3;
-                        let g_db = fit.level_drift_db;
-                        timing_fit_res = Some(fit);
-                        (TimingBasis::Estimated, Some(tau_s), g_db)
                     }
-                }
-                Err(e) => {
-                    // C-17: fall back to a previously stored unambiguous tau if available
-                    let stored = load_stored_timing_fits(store).unwrap_or_default();
-                    let key = StoredTimingFits::key(side, crossover_id, position);
-                    if let Some(entry) = stored.entries.get(&key) {
-                        warnings.push(format!(
-                            "timing_fit failed ({e}); fell back to stored tau {:.4} ms from {}",
-                            entry.tau_ms, entry.state_id
-                        ));
-                        (TimingBasis::Estimated, Some(entry.tau_ms * 1e-3), 0.0)
-                    } else {
-                        warnings.push(format!("timing_fit unavailable: {e}"));
-                        (TimingBasis::None, None, 0.0)
-                    }
+                    let tau_s = fit.tau_ms * 1e-3;
+                    let g_db = fit.level_drift_db;
+                    timing_fit_res = Some(fit);
+                    (TimingBasis::Estimated, Some(tau_s), g_db)
                 }
             }
+            Err(e) => {
+                // C-17: fall back to a previously stored unambiguous tau if available
+                let stored = load_stored_timing_fits(store).unwrap_or_default();
+                let key = StoredTimingFits::key(side, crossover_id, position);
+                if let Some(entry) = stored.entries.get(&key) {
+                    warnings.push(format!(
+                        "timing_fit failed ({e}); fell back to stored tau {:.4} ms from {}",
+                        entry.tau_ms, entry.state_id
+                    ));
+                    (TimingBasis::Estimated, Some(entry.tau_ms * 1e-3), 0.0)
+                } else {
+                    warnings.push(format!("timing_fit unavailable: {e}"));
+                    (TimingBasis::None, None, 0.0)
+                }
+            }
+        }
+    } else {
+        // Check if a previously stored τ exists for (side, crossover, position) (§6.3 reuse)
+        let stored = load_stored_timing_fits(store).unwrap_or_default();
+        let key = StoredTimingFits::key(side, crossover_id, position);
+        if let Some(entry) = stored.entries.get(&key) {
+            (TimingBasis::Estimated, Some(entry.tau_ms * 1e-3), 0.0)
         } else {
-            // Check if a previously stored τ exists for (side, crossover, position) (§6.3 reuse)
-            let stored = load_stored_timing_fits(store).unwrap_or_default();
-            let key = StoredTimingFits::key(side, crossover_id, position);
-            if let Some(entry) = stored.entries.get(&key) {
-                (TimingBasis::Estimated, Some(entry.tau_ms * 1e-3), 0.0)
-            } else {
-                warnings.push(
-                    "timing_basis is none and no sum/stored tau exists; phase metrics unavailable (D1)".to_string(),
-                );
-                (TimingBasis::None, None, 0.0)
-            }
-        };
+            warnings.push(
+                "timing_basis is none and no sum/stored tau exists; phase metrics unavailable (D1)"
+                    .to_string(),
+            );
+            (TimingBasis::None, None, 0.0)
+        }
+    };
 
     // 6. Phase difference, tracking bandwidth, and summation error when phase-valid (C-9)
     let intended_phase_deg = if effective_xo_is_quadrature(xo, Some(&state)) {
@@ -429,106 +439,109 @@ pub fn evaluate_crossover_with_opts(
         0.0
     };
 
-    let (phase_diff_at_xo_deg, phase_tracking_bw_oct, summation_error_rms_db) =
-        if timing_basis != TimingBasis::None
-            && let Some(tau_s) = fitted_tau_s
-        {
-            let use_measured_phase = timing_basis == TimingBasis::Acoustic;
-            let mp_a = if use_measured_phase {
-                Vec::new()
-            } else {
-                reconstruct_band_min_phase_rad_with_driver_params(&curves_a, driver_fs_a, driver_qts_a)
-            };
-            let mp_b = if use_measured_phase {
-                Vec::new()
-            } else {
-                reconstruct_band_min_phase_rad_with_driver_params(&curves_b, driver_fs_b, driver_qts_b)
-            };
-            let mut dphi_deg = vec![0.0; freqs.len()];
-            let mut sum_err_sq = Vec::new();
-            let g_lin = 10.0_f64.powf(level_drift_db / 20.0);
+    let (phase_diff_at_xo_deg, phase_tracking_bw_oct, summation_error_rms_db) = if timing_basis
+        != TimingBasis::None
+        && let Some(tau_s) = fitted_tau_s
+    {
+        let use_measured_phase = timing_basis == TimingBasis::Acoustic;
+        let mp_a = if use_measured_phase {
+            Vec::new()
+        } else {
+            reconstruct_band_min_phase_rad_with_driver_params(&curves_a, driver_fs_a, driver_qts_a)
+        };
+        let mp_b = if use_measured_phase {
+            Vec::new()
+        } else {
+            reconstruct_band_min_phase_rad_with_driver_params(&curves_b, driver_fs_b, driver_qts_b)
+        };
+        let mut dphi_deg = vec![0.0; freqs.len()];
+        let mut sum_err_sq = Vec::new();
+        let g_lin = 10.0_f64.powf(level_drift_db / 20.0);
 
-            for i in 0..freqs.len() {
-                let ra = &curves_a.rows[i];
-                let rb = &curves_b.rows[i];
-                let pa = if use_measured_phase {
-                    ra.phase_unwrapped_deg.to_radians()
-                } else {
-                    mp_a[i]
-                };
-                let pb = if use_measured_phase {
-                    rb.phase_unwrapped_deg.to_radians()
-                } else {
-                    mp_b[i] - 2.0 * PI * freqs[i] * tau_s
-                };
-                let ha = Complex64::from_polar(10.0_f64.powf(ra.spl_db / 20.0), pa);
-                let hb = Complex64::from_polar(10.0_f64.powf(rb.spl_db / 20.0) * g_lin, pb)
-                    * rel_pol.sign();
-                dphi_deg[i] = wrap_deg((hb.arg() - ha.arg()).to_degrees());
+        for i in 0..freqs.len() {
+            let ra = &curves_a.rows[i];
+            let rb = &curves_b.rows[i];
+            let pa = if use_measured_phase {
+                ra.phase_unwrapped_deg.to_radians()
+            } else {
+                mp_a[i]
+            };
+            let pb = if use_measured_phase {
+                rb.phase_unwrapped_deg.to_radians()
+            } else {
+                mp_b[i] - 2.0 * PI * freqs[i] * tau_s
+            };
+            let ha = Complex64::from_polar(10.0_f64.powf(ra.spl_db / 20.0), pa);
+            let hb =
+                Complex64::from_polar(10.0_f64.powf(rb.spl_db / 20.0) * g_lin, pb) * rel_pol.sign();
+            dphi_deg[i] = wrap_deg((hb.arg() - ha.arg()).to_degrees());
 
-                if let Some(ref sc) = sum_curves
-                    && valid_both[i]
-                    && sc.rows[i].valid
-                    && freqs[i] >= acoustic_xo_hz * 0.5
-                    && freqs[i] <= acoustic_xo_hz * 2.0
-                {
-                    let pred_db = 20.0 * (ha + hb).norm().max(1e-12).log10();
-                    let err = pred_db - sc.rows[i].spl_db;
-                    sum_err_sq.push(err * err);
-                }
+            if let Some(ref sc) = sum_curves
+                && valid_both[i]
+                && sc.rows[i].valid
+                && freqs[i] >= acoustic_xo_hz * 0.5
+                && freqs[i] <= acoustic_xo_hz * 2.0
+            {
+                let pred_db = 20.0 * (ha + hb).norm().max(1e-12).log10();
+                let err = pred_db - sc.rows[i].spl_db;
+                sum_err_sq.push(err * err);
             }
+        }
 
-            let xo_idx = freqs
-                .iter()
-                .enumerate()
-                .min_by(|a, b| {
-                    (a.1 - acoustic_xo_hz)
-                        .abs()
-                        .total_cmp(&(b.1 - acoustic_xo_hz).abs())
-                })
-                .unwrap()
-                .0;
-            let dphi_xo = dphi_deg[xo_idx];
+        let xo_idx = freqs
+            .iter()
+            .enumerate()
+            .min_by(|a, b| {
+                (a.1 - acoustic_xo_hz)
+                    .abs()
+                    .total_cmp(&(b.1 - acoustic_xo_hz).abs())
+            })
+            .unwrap()
+            .0;
+        let dphi_xo = dphi_deg[xo_idx];
 
-            // Contiguous width around xo_idx where |wrap(dphi - intended)| <= 30 deg
-            let within = |idx: usize| -> bool {
-                if !valid_both[idx] {
-                    return false;
-                }
-                if intended_phase_deg == 90.0 {
-                    (dphi_deg[idx].abs() - 90.0).abs() <= 30.0
-                } else {
-                    wrap_deg(dphi_deg[idx] - intended_phase_deg).abs() <= 30.0
-                }
-            };
-            let bw_oct = if within(xo_idx) {
-                let mut lo = xo_idx;
-                while lo > 0 && within(lo - 1) {
-                    lo -= 1;
-                }
-                let mut hi = xo_idx;
-                while hi + 1 < freqs.len() && within(hi + 1) {
-                    hi += 1;
-                }
-                (freqs[hi] / freqs[lo]).log2()
+        // Contiguous width around xo_idx where |wrap(dphi - intended)| <= 30 deg
+        let within = |idx: usize| -> bool {
+            if !valid_both[idx] {
+                return false;
+            }
+            if intended_phase_deg == 90.0 {
+                (dphi_deg[idx].abs() - 90.0).abs() <= 30.0
             } else {
-                0.0
-            };
+                wrap_deg(dphi_deg[idx] - intended_phase_deg).abs() <= 30.0
+            }
+        };
+        let bw_oct = if within(xo_idx) {
+            let mut lo = xo_idx;
+            while lo > 0 && within(lo - 1) {
+                lo -= 1;
+            }
+            let mut hi = xo_idx;
+            while hi + 1 < freqs.len() && within(hi + 1) {
+                hi += 1;
+            }
+            (freqs[hi] / freqs[lo]).log2()
+        } else {
+            0.0
+        };
 
-            let sum_rms = if !sum_err_sq.is_empty() {
-                Some(((sum_err_sq.iter().sum::<f64>() / sum_err_sq.len() as f64).sqrt() * 100.0).round() / 100.0)
-            } else {
-                None
-            };
-
-            (
-                Some((dphi_xo * 10.0).round() / 10.0),
-                Some((bw_oct * 100.0).round() / 100.0),
-                sum_rms,
+        let sum_rms = if !sum_err_sq.is_empty() {
+            Some(
+                ((sum_err_sq.iter().sum::<f64>() / sum_err_sq.len() as f64).sqrt() * 100.0).round()
+                    / 100.0,
             )
         } else {
-            (None, None, None)
+            None
         };
+
+        (
+            Some((dphi_xo * 10.0).round() / 10.0),
+            Some((bw_oct * 100.0).round() / 100.0),
+            sum_rms,
+        )
+    } else {
+        (None, None, None)
+    };
 
     let summary = CrossoverSummary {
         crossover: crossover_id.to_string(),
@@ -554,15 +567,20 @@ pub fn evaluate_crossover_with_opts(
     let _lock = ProjectLock::acquire(store.root())?;
     let mut reconciled_digest = None;
     let mut touched_digests: Vec<String> = Vec::new();
-    for mid in [Some(solo_a.id.as_str()), Some(solo_b.id.as_str()), sum_meta.as_ref().map(|m| m.id.as_str())]
-        .into_iter()
-        .flatten()
+    for mid in [
+        Some(solo_a.id.as_str()),
+        Some(solo_b.id.as_str()),
+        sum_meta.as_ref().map(|m| m.id.as_str()),
+    ]
+    .into_iter()
+    .flatten()
     {
         if let Ok(mut d) = load_digest(store, mid) {
             d.crossover_eval = Some(summary.clone());
             save_digest(store, &d)?;
             touched_digests.push(format!("measurements/{mid}/digest.yaml"));
-            if sum_meta.as_ref().map(|m| m.id.as_str()) == Some(mid) || reconciled_digest.is_none() {
+            if sum_meta.as_ref().map(|m| m.id.as_str()) == Some(mid) || reconciled_digest.is_none()
+            {
                 reconciled_digest = Some(d);
             }
         }
@@ -682,7 +700,10 @@ fn find_crossover_intersection(
     if best_diff.is_finite() {
         Ok(best_f)
     } else {
-        Err("no valid overlapping region between solo curves to locate acoustic crossover".to_string())
+        Err(
+            "no valid overlapping region between solo curves to locate acoustic crossover"
+                .to_string(),
+        )
     }
 }
 
@@ -722,7 +743,8 @@ fn measure_slope_on_array_min_span(
 fn interp_at_freq(freqs: &[f64], vals: &[f64], target: f64) -> f64 {
     for i in 0..freqs.len().saturating_sub(1) {
         if freqs[i] <= target && target <= freqs[i + 1] {
-            let t = (target.log2() - freqs[i].log2()) / (freqs[i + 1].log2() - freqs[i].log2()).max(1e-9);
+            let t = (target.log2() - freqs[i].log2())
+                / (freqs[i + 1].log2() - freqs[i].log2()).max(1e-9);
             return vals[i] + t * (vals[i + 1] - vals[i]);
         }
     }

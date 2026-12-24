@@ -112,7 +112,11 @@ pub const MAX_ENUMERATED_MODES: usize = 20_000;
 #[inline]
 pub fn shoebox_eigenfreq_hz(dims_m: [f64; 3], order: (u32, u32, u32)) -> f64 {
     let mut sum_sq = 0.0_f64;
-    for (n, d) in [(order.0, dims_m[0]), (order.1, dims_m[1]), (order.2, dims_m[2])] {
+    for (n, d) in [
+        (order.0, dims_m[0]),
+        (order.1, dims_m[1]),
+        (order.2, dims_m[2]),
+    ] {
         if n > 0 {
             if !d.is_finite() || d <= 0.0 {
                 return f64::NAN;
@@ -136,7 +140,9 @@ pub fn predict_modes(
 ) -> Result<Vec<ModalPrediction>, String> {
     geom.validate()?;
     if !f_max_hz.is_finite() || f_max_hz <= 0.0 || f_max_hz > 2_000.0 {
-        return Err(format!("invalid modal f_max_hz={f_max_hz} (expected in (0, 2000])"));
+        return Err(format!(
+            "invalid modal f_max_hz={f_max_hz} (expected in (0, 2000])"
+        ));
     }
 
     let [lx, ly, lz] = geom.dims_m;
@@ -204,9 +210,12 @@ pub fn predict_modes(
                     None
                 };
 
-                let speaker_l_excite_01 = modal_pressure_01(geom.dims_m, (nx, ny, nz), geom.speaker_l_m);
-                let speaker_r_excite_01 = modal_pressure_01(geom.dims_m, (nx, ny, nz), geom.speaker_r_m);
-                let listener_level_01 = modal_pressure_01(geom.dims_m, (nx, ny, nz), geom.listener_m);
+                let speaker_l_excite_01 =
+                    modal_pressure_01(geom.dims_m, (nx, ny, nz), geom.speaker_l_m);
+                let speaker_r_excite_01 =
+                    modal_pressure_01(geom.dims_m, (nx, ny, nz), geom.speaker_r_m);
+                let listener_level_01 =
+                    modal_pressure_01(geom.dims_m, (nx, ny, nz), geom.listener_m);
 
                 out.push(ModalPrediction {
                     freq_hz: f,

@@ -101,7 +101,11 @@ fn peak(f0: f64, q: f64, gain_db: f64, fs: f64) -> ([f64; 3], [f64; 3]) {
     let c = w.cos();
     let a0 = 1.0 + al / a_lin;
     (
-        [(1.0 + al * a_lin) / a0, -2.0 * c / a0, (1.0 - al * a_lin) / a0],
+        [
+            (1.0 + al * a_lin) / a0,
+            -2.0 * c / a0,
+            (1.0 - al * a_lin) / a0,
+        ],
         [1.0, -2.0 * c / a0, (1.0 - al / a_lin) / a0],
     )
 }
@@ -138,7 +142,13 @@ pub fn synth_position_ir(seed: u64, side: usize, scenario: Scenario) -> Vec<f64>
     ir[t0] = 1.0;
 
     let base_refl: &[(f64, f64)] = match scenario {
-        Scenario::Modes => &[(2.9, 0.55), (5.3, 0.40), (6.8, 0.30), (11.5, 0.28), (17.0, 0.20)],
+        Scenario::Modes => &[
+            (2.9, 0.55),
+            (5.3, 0.40),
+            (6.8, 0.30),
+            (11.5, 0.28),
+            (17.0, 0.20),
+        ],
         Scenario::Dips => &[
             (1.2, 0.80),
             (2.9, 0.55),
@@ -199,7 +209,10 @@ pub fn synth_position_ir(seed: u64, side: usize, scenario: Scenario) -> Vec<f64>
         ir = biquad(b, a, &ir);
     }
 
-    let max_abs = ir.iter().fold(0.0_f64, |acc, v| acc.max(v.abs())).max(1e-12);
+    let max_abs = ir
+        .iter()
+        .fold(0.0_f64, |acc, v| acc.max(v.abs()))
+        .max(1e-12);
     for v in &mut ir {
         *v = (*v / max_abs) * 0.5;
     }
@@ -208,7 +221,10 @@ pub fn synth_position_ir(seed: u64, side: usize, scenario: Scenario) -> Vec<f64>
 
 pub fn synth_room_set(npos: usize, scenario: Scenario) -> MeasurementSet {
     let mut set = MeasurementSet::default();
-    for (side, (ch, tag)) in [(Channel::Left, "L"), (Channel::Right, "R")].into_iter().enumerate() {
+    for (side, (ch, tag)) in [(Channel::Left, "L"), (Channel::Right, "R")]
+        .into_iter()
+        .enumerate()
+    {
         for p in 0..npos {
             let seed = (1000 * side + 17 * p + 3) as u64;
             let ir = synth_position_ir(seed, side, scenario);

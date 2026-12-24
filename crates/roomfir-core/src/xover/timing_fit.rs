@@ -446,7 +446,13 @@ pub fn reconstruct_band_min_phase_rad_with_driver_params(
             .map(|r| r.minphase_deg.to_radians())
             .collect();
     }
-    reconstruct_band_min_phase_rad_from_arrays_with_qts(&freqs, &spl, &valid, driver_fs_hz, driver_qts)
+    reconstruct_band_min_phase_rad_from_arrays_with_qts(
+        &freqs,
+        &spl,
+        &valid,
+        driver_fs_hz,
+        driver_qts,
+    )
 }
 
 /// Core 384 kHz Hilbert minimum-phase reconstruction directly from frequency/SPL/valid slices,
@@ -609,9 +615,13 @@ pub fn reconstruct_band_min_phase_rad_from_arrays_with_qts(
         .map(|i| freqs[i])
         .unwrap_or(18_000.0)
         .max(f_lo_anchor * 1.5);
-    let hi_slope =
-        fit_slope_in_range(freqs, &spl_base, (f_hi_anchor / 1.60).max(f_lo_anchor), f_hi_anchor)
-            .clamp(-36.0, 6.0);
+    let hi_slope = fit_slope_in_range(
+        freqs,
+        &spl_base,
+        (f_hi_anchor / 1.60).max(f_lo_anchor),
+        f_hi_anchor,
+    )
+    .clamp(-36.0, 6.0);
     let spl_at_hi = interp_log_freq(freqs, spl, &[f_hi_anchor])[0];
 
     let fs_hilb = 384_000.0_f64;
@@ -697,10 +707,9 @@ pub fn load_stored_timing_fits(store: &XoProjectStore) -> Result<StoredTimingFit
     if !p.is_file() {
         return Ok(StoredTimingFits::default());
     }
-    let text = std::fs::read_to_string(&p)
-        .map_err(|e| format!("read drivers/timing_fits.yaml: {e}"))?;
-    serde_yaml::from_str(&text)
-        .map_err(|e| format!("parse drivers/timing_fits.yaml: {e}"))
+    let text =
+        std::fs::read_to_string(&p).map_err(|e| format!("read drivers/timing_fits.yaml: {e}"))?;
+    serde_yaml::from_str(&text).map_err(|e| format!("parse drivers/timing_fits.yaml: {e}"))
 }
 
 /// Store a timing fit and check stability against any previously stored τ (> 0.02 ms = drift, §6.3).
@@ -786,7 +795,11 @@ pub fn record_timing_fit_with_opts(
                     fit.tau_ms,
                     fit.acoustic_offset_mm,
                     fit.residual_rms_db,
-                    if fit.position_drift_detected { ", drift" } else { "" }
+                    if fit.position_drift_detected {
+                        ", drift"
+                    } else {
+                        ""
+                    }
                 ),
             ))?;
             let _ = crate::xover::repo::auto_commit_project_paths(

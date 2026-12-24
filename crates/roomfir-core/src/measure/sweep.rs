@@ -23,7 +23,10 @@ pub struct SweepConfig {
 impl SweepConfig {
     pub fn validate(&self) -> Result<(), String> {
         if self.sample_rate_hz < 8_000 {
-            return Err(format!("sweep sample_rate_hz {} too low", self.sample_rate_hz));
+            return Err(format!(
+                "sweep sample_rate_hz {} too low",
+                self.sample_rate_hz
+            ));
         }
         let nyq = 0.5 * f64::from(self.sample_rate_hz);
         if !self.start_hz.is_finite()

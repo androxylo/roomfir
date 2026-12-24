@@ -24,9 +24,7 @@ pub use digest::{
     DigestQuality, DigestResonance, FeatureType, MaxDeviation, NakedDriverFacts, NullTestSummary,
     ReverseSumShape, SpectralFeature, XO_DIGEST_SCHEMA, XoDigest,
 };
-pub use json_schema::{
-    xo_measurement_json_schema, xo_project_json_schema, xo_state_json_schema,
-};
+pub use json_schema::{xo_measurement_json_schema, xo_project_json_schema, xo_state_json_schema};
 pub use measurement::{
     AngleSpec, ConditionsMeta, DriveSpec, DriverMounting, GatingMeta, InactiveHandling,
     MeasurementKind, MicMeta, ProbeSpec, SourceMeta, SweepMeta, TimingMeta, XO_CAPTURE_SCHEMA,

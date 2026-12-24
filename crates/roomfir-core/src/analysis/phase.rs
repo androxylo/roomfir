@@ -87,7 +87,9 @@ pub fn analyze_direct_phase(
     grid: &LogFreqGrid,
 ) -> Result<PhaseAnalysis, String> {
     if ir.is_empty() || sample_rate_hz == 0 {
-        return Err("analyze_direct_phase requires non-empty IR and sample_rate_hz > 0".to_string());
+        return Err(
+            "analyze_direct_phase requires non-empty IR and sample_rate_hz > 0".to_string(),
+        );
     }
     let fs = f64::from(sample_rate_hz);
     // Use tight direct-sound FDW (8 cycles, 2 ms .. 40 ms) to gate out late room reflections
@@ -101,7 +103,13 @@ pub fn analyze_direct_phase(
         taper_fraction: 0.5,
         bank_windows: 36,
     };
-    let fdw = compute_fdw_spectrum(ir, sample_rate_hz, arrival.peak_index, grid, &direct_fdw_cfg)?;
+    let fdw = compute_fdw_spectrum(
+        ir,
+        sample_rate_hz,
+        arrival.peak_index,
+        grid,
+        &direct_fdw_cfg,
+    )?;
 
     // Remove sub-sample fractional arrival offset relative to `arrival.peak_index` so t = 0 sits
     // on the exact tweeter impulse peak and treble excess phase is flat near 0 rad.
@@ -359,12 +367,7 @@ fn median_in_band(freqs_hz: &[f64], vals: &[f64], f_lo: f64, f_hi: f64) -> f64 {
     v[v.len() / 2]
 }
 
-fn estimate_lower_mid_shelf_hz(
-    freqs_hz: &[f64],
-    gd_ms: &[f64],
-    mid_ref: f64,
-    peak_gd: f64,
-) -> f64 {
+fn estimate_lower_mid_shelf_hz(freqs_hz: &[f64], gd_ms: &[f64], mid_ref: f64, peak_gd: f64) -> f64 {
     let target = mid_ref + 0.55 * (peak_gd - mid_ref);
     // Walk downward from 300 Hz to 140 Hz to find where excess GD rises above the midpoint of the shelf.
     for (i, &f) in freqs_hz.iter().enumerate().rev() {
@@ -375,10 +378,7 @@ fn estimate_lower_mid_shelf_hz(
     200.0
 }
 
-fn detect_low_mid_crossover(
-    freqs_hz: &[f64],
-    low_mid_gd_ms: &[f64],
-) -> (Option<f64>, Option<f64>) {
+fn detect_low_mid_crossover(freqs_hz: &[f64], low_mid_gd_ms: &[f64]) -> (Option<f64>, Option<f64>) {
     // Search 180 Hz - 1,000 Hz for a prominent woofer/midrange crossover excess-GD peak or shelf
     // (above room Schroeder / floor-bounce region). Compare against the 1.2-3.5 kHz upper-mid
     // baseline so an LR4 shelf isn't hidden by its own median!
@@ -758,7 +758,11 @@ pub fn phase_to_group_delay_ms(freqs_hz: &[f64], unwrapped_phase_rad: &[f64]) ->
         if d_omega.abs() > 1e-12 {
             let d_phi = unwrapped_phase_rad[i1] - unwrapped_phase_rad[i0];
             let gd_s = -d_phi / d_omega;
-            gd_ms[i] = if gd_s.is_finite() { gd_s * 1_000.0 } else { 0.0 };
+            gd_ms[i] = if gd_s.is_finite() {
+                gd_s * 1_000.0
+            } else {
+                0.0
+            };
         }
     }
     gd_ms

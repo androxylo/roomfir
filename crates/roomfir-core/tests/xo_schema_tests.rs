@@ -319,7 +319,10 @@ fn unit_grammar_table_accepts_all_forms_and_rejects_bare_and_wrong_units() {
         let got = parse_inductance(s).unwrap_or_else(|e| panic!("failed on {s}: {e}"));
         assert!((got - exp).abs() < 1e-12, "{s} -> {got}, expected {exp}");
     }
-    assert_eq!(canonical_string(QuantityKind::Inductance, 0.82e-3), "0.82mH");
+    assert_eq!(
+        canonical_string(QuantityKind::Inductance, 0.82e-3),
+        "0.82mH"
+    );
 
     // Capacitance
     for (s, exp) in [
@@ -348,8 +351,14 @@ fn unit_grammar_table_accepts_all_forms_and_rejects_bare_and_wrong_units() {
     assert_eq!(canonical_string(QuantityKind::Tolerance, 5.0), "5%");
 
     // Rejections: bare numbers, wrong units, non-positive, non-finite
-    assert!(matches!(parse_resistance("3.3"), Err(UnitError::BareNumber(_))));
-    assert!(matches!(parse_capacitance("6.8"), Err(UnitError::BareNumber(_))));
+    assert!(matches!(
+        parse_resistance("3.3"),
+        Err(UnitError::BareNumber(_))
+    ));
+    assert!(matches!(
+        parse_capacitance("6.8"),
+        Err(UnitError::BareNumber(_))
+    ));
     assert!(matches!(
         parse_capacitance("3.3R"),
         Err(UnitError::WrongUnit {
@@ -362,10 +371,22 @@ fn unit_grammar_table_accepts_all_forms_and_rejects_bare_and_wrong_units() {
         parse_inductance("6.8uF"),
         Err(UnitError::WrongUnit { .. })
     ));
-    assert!(matches!(parse_resistance("0R"), Err(UnitError::NonPositive(_))));
-    assert!(matches!(parse_resistance("-3.3R"), Err(UnitError::NonPositive(_))));
-    assert!(matches!(parse_resistance("NaNR"), Err(UnitError::NonFinite(_))));
-    assert!(matches!(parse_resistance("infR"), Err(UnitError::NonFinite(_))));
+    assert!(matches!(
+        parse_resistance("0R"),
+        Err(UnitError::NonPositive(_))
+    ));
+    assert!(matches!(
+        parse_resistance("-3.3R"),
+        Err(UnitError::NonPositive(_))
+    ));
+    assert!(matches!(
+        parse_resistance("NaNR"),
+        Err(UnitError::NonFinite(_))
+    ));
+    assert!(matches!(
+        parse_resistance("infR"),
+        Err(UnitError::NonFinite(_))
+    ));
 }
 
 #[test]
@@ -384,7 +405,11 @@ fn four_reference_examples_parse_validate_cleanly_and_roundtrip_byte_stably() {
     let st2: XoState = serde_yaml::from_str(REF_2WAY_STATE_YAML).unwrap();
     let r2 = validate_state(&st2, Some(&proj));
     assert!(r2.valid, "2-way errors: {:?}", r2.errors);
-    assert!(r2.warnings.is_empty(), "expected 0 warnings on complete 2-way: {:?}", r2.warnings);
+    assert!(
+        r2.warnings.is_empty(),
+        "expected 0 warnings on complete 2-way: {:?}",
+        r2.warnings
+    );
 
     // Byte-stable YAML round-trip for 2-way state
     let s1 = serde_yaml::to_string(&st2).unwrap();
@@ -396,13 +421,21 @@ fn four_reference_examples_parse_validate_cleanly_and_roundtrip_byte_stably() {
     let st3: XoState = serde_yaml::from_str(REF_3WAY_STATE_YAML).unwrap();
     let r3 = validate_state(&st3, None);
     assert!(r3.valid, "3-way errors: {:?}", r3.errors);
-    assert!(r3.warnings.is_empty(), "expected 0 warnings on complete 3-way: {:?}", r3.warnings);
+    assert!(
+        r3.warnings.is_empty(),
+        "expected 0 warnings on complete 3-way: {:?}",
+        r3.warnings
+    );
 
     // Reference netlist escape-hatch state
     let st_nl: XoState = serde_yaml::from_str(REF_NETLIST_STATE_YAML).unwrap();
     let r_nl = validate_state(&st_nl, None);
     assert!(r_nl.valid, "netlist errors: {:?}", r_nl.errors);
-    assert!(r_nl.warnings.is_empty(), "expected 0 warnings on complete netlist: {:?}", r_nl.warnings);
+    assert!(
+        r_nl.warnings.is_empty(),
+        "expected 0 warnings on complete netlist: {:?}",
+        r_nl.warnings
+    );
 }
 
 #[test]
@@ -432,15 +465,24 @@ fn validation_error_catalog_covers_every_rule_with_paths() {
     parent_right.parent = None;
     let mut hist = BTreeMap::new();
     hist.insert("S0003".into(), parent_right);
-    assert!(has_err(&validate_state_with_history(&base, None, &hist), "parent_side_mismatch"));
+    assert!(has_err(
+        &validate_state_with_history(&base, None, &hist),
+        "parent_side_mismatch"
+    ));
 
     let mut missing_p = base.clone();
     missing_p.parent = Some("S9999".into());
-    assert!(has_err(&validate_state_with_history(&missing_p, None, &hist), "parent_not_found"));
+    assert!(has_err(
+        &validate_state_with_history(&missing_p, None, &hist),
+        "parent_not_found"
+    ));
 
     let mut cyc = base.clone();
     cyc.parent = Some(cyc.id.clone());
-    assert!(has_err(&validate_state_with_history(&cyc, None, &hist), "parent_cycle"));
+    assert!(has_err(
+        &validate_state_with_history(&cyc, None, &hist),
+        "parent_cycle"
+    ));
 
     // 5. Too many ways (> 3) & duplicate driver & unknown driver
     let mut s = base.clone();
@@ -590,10 +632,17 @@ ways:
 "#;
     let st: XoState = serde_yaml::from_str(warn_yaml).unwrap();
     let r = validate_state(&st, None);
-    assert!(r.valid, "warnings should not invalidate state; errors: {:?}", r.errors);
+    assert!(
+        r.valid,
+        "warnings should not invalidate state; errors: {:?}",
+        r.errors
+    );
     assert!(has_warn(&r, "missing_lcr_measured"));
     assert_eq!(
-        r.warnings.iter().filter(|w| w.code == "missing_lcr_measured").count(),
+        r.warnings
+            .iter()
+            .filter(|w| w.code == "missing_lcr_measured")
+            .count(),
         1,
         "D10 warning must be aggregated into exactly one warning per state"
     );
@@ -610,8 +659,14 @@ ways:
 fn json_schema_emitters_produce_valid_draft_2020_12_documents() {
     let ps = xo_project_json_schema();
     let ss = xo_state_json_schema();
-    assert_eq!(ps["$schema"], "https://json-schema.org/draft/2020-12/schema");
-    assert_eq!(ss["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    assert_eq!(
+        ps["$schema"],
+        "https://json-schema.org/draft/2020-12/schema"
+    );
+    assert_eq!(
+        ss["$schema"],
+        "https://json-schema.org/draft/2020-12/schema"
+    );
     assert_eq!(ps["properties"]["schema"]["const"], "roomfir.xo_project/1");
     assert_eq!(ss["properties"]["schema"]["const"], "roomfir.xo_state/1");
     assert!(ss["$defs"]["partSpec"]["properties"]["measured"].is_object());

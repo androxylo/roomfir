@@ -35,7 +35,14 @@ fn write_mono_f32_wav(path: &Path, sample_rate_hz: u32, samples: &[f64]) {
     }
 }
 
-fn synth_peaking_ir(fs: f64, f0_hz: f64, gain_db: f64, q: f64, len: usize, lead: usize) -> Vec<f64> {
+fn synth_peaking_ir(
+    fs: f64,
+    f0_hz: f64,
+    gain_db: f64,
+    q: f64,
+    len: usize,
+    lead: usize,
+) -> Vec<f64> {
     let a = 10.0_f64.powf(gain_db / 40.0);
     let w0 = 2.0 * PI * f0_hz / fs;
     let alpha = w0.sin() / (2.0 * q);
@@ -69,8 +76,16 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
 
     let l_wav = tmp.join("L_seat.wav");
     let r_wav = tmp.join("R_seat.wav");
-    write_mono_f32_wav(&l_wav, 48_000, &synth_peaking_ir(48_000.0, 75.0, 6.0, 4.0, 16_384, 2_050));
-    write_mono_f32_wav(&r_wav, 48_000, &synth_peaking_ir(48_000.0, 75.0, 5.0, 4.0, 16_384, 2_048));
+    write_mono_f32_wav(
+        &l_wav,
+        48_000,
+        &synth_peaking_ir(48_000.0, 75.0, 6.0, 4.0, 16_384, 2_050),
+    );
+    write_mono_f32_wav(
+        &r_wav,
+        48_000,
+        &synth_peaking_ir(48_000.0, 75.0, 5.0, 4.0, 16_384, 2_048),
+    );
     let prof_dir = tmp.join("mcp_profile");
     let wav_384 = prof_dir.join("ir_384000.f64.wav");
 
@@ -97,32 +112,44 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     };
 
     // 1. initialize + notification + ping
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": { "protocolVersion": "2024-11-05" }
-    })).unwrap());
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2024-11-05" }
+        }))
+        .unwrap(),
+    );
     let init_resp = recv();
     assert_eq!(init_resp["id"], 1);
     assert_eq!(init_resp["result"]["serverInfo"]["name"], "roomfir");
     assert_eq!(init_resp["result"]["protocolVersion"], "2024-11-05");
 
     // Notification must not emit a response.
-    send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).unwrap());
-    send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" })).unwrap());
+    send_raw(
+        &serde_json::to_string(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+            .unwrap(),
+    );
+    send_raw(
+        &serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" })).unwrap(),
+    );
     let ping_resp = recv();
     assert_eq!(ping_resp["id"], 2);
 
     // 2. tools/list — verify all 13 room-correction + 32 X8 crossover tools (45 total) are exported!
-    send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" })).unwrap());
+    send_raw(
+        &serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }))
+            .unwrap(),
+    );
     let list_resp = recv();
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    let names: Vec<&str> = tools
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names.len(), 52, "expected 13 room tools + 39 X8-X12 crossover tools");
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names.len(),
+        52,
+        "expected 13 room tools + 39 X8-X12 crossover tools"
+    );
     assert_eq!(
         &names[..13],
         &[
@@ -146,7 +173,10 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     assert!(names.contains(&"xo_timing_fit"));
 
     // 2b. prompts/list, prompts/get, resources/list, resources/read & agent_guide
-    send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 31, "method": "prompts/list" })).unwrap());
+    send_raw(
+        &serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 31, "method": "prompts/list" }))
+            .unwrap(),
+    );
     let pr_resp = recv();
     assert!(pr_resp["result"]["prompts"].as_array().unwrap().len() >= 3);
 
@@ -157,27 +187,46 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
         "params": { "name": "generate_speakers_and_room_report", "arguments": { "mic_angle_deg": "90" } }
     })).unwrap());
     let pg_resp = recv();
-    assert!(pg_resp["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("generate_room_report"));
+    assert!(
+        pg_resp["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("generate_room_report")
+    );
 
-    send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 33, "method": "resources/list" })).unwrap());
+    send_raw(
+        &serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 33, "method": "resources/list" }))
+            .unwrap(),
+    );
     let rl_resp = recv();
     assert!(rl_resp["result"]["resources"].as_array().unwrap().len() >= 7);
 
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 34,
-        "method": "resources/read",
-        "params": { "uri": "roomfir://guide/agent-playbook" }
-    })).unwrap());
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 34,
+            "method": "resources/read",
+            "params": { "uri": "roomfir://guide/agent-playbook" }
+        }))
+        .unwrap(),
+    );
     let rr_resp = recv();
-    assert!(rr_resp["result"]["contents"][0]["text"].as_str().unwrap().contains("speakers_room_report.md"));
+    assert!(
+        rr_resp["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("speakers_room_report.md")
+    );
 
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 35,
-        "method": "tools/call",
-        "params": { "name": "agent_guide", "arguments": {} }
-    })).unwrap());
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 35,
+            "method": "tools/call",
+            "params": { "name": "agent_guide", "arguments": {} }
+        }))
+        .unwrap(),
+    );
     let ag_resp = recv();
     assert_eq!(ag_resp["result"]["isError"], false);
     // M8: agent_guide must advertise all 45 MCP tools and 15 CLI commands (matching tools/list!).
@@ -189,7 +238,10 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    assert_eq!(ag_tools, names, "M8: agent_guide mcp_tools must match tools/list (45 tools)");
+    assert_eq!(
+        ag_tools, names,
+        "M8: agent_guide mcp_tools must match tools/list (45 tools)"
+    );
     assert_eq!(
         ag_json["cli_commands"].as_array().unwrap().len(),
         15,
@@ -198,35 +250,52 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
 
     // M9: capture_room schema must document unified defaults (start_hz=20.0, duration_s=3.5).
     let cap_tool = tools.iter().find(|t| t["name"] == "capture_room").unwrap();
-    assert_eq!(cap_tool["inputSchema"]["properties"]["start_hz"]["default"], 20.0);
-    assert_eq!(cap_tool["inputSchema"]["properties"]["duration_s"]["default"], 3.5);
+    assert_eq!(
+        cap_tool["inputSchema"]["properties"]["start_hz"]["default"],
+        20.0
+    );
+    assert_eq!(
+        cap_tool["inputSchema"]["properties"]["duration_s"]["default"],
+        3.5
+    );
 
     // 3. default_config
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 4,
-        "method": "tools/call",
-        "params": { "name": "default_config", "arguments": {} }
-    })).unwrap());
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "default_config", "arguments": {} }
+        }))
+        .unwrap(),
+    );
     let cfg_resp = recv();
     assert_eq!(cfg_resp["result"]["isError"], false);
     let cfg_payload: Value =
         serde_json::from_str(cfg_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert!(cfg_payload["toml"].as_str().unwrap().contains("bass_bump_db"));
+    assert!(
+        cfg_payload["toml"]
+            .as_str()
+            .unwrap()
+            .contains("bass_bump_db")
+    );
 
     // 4. inspect_measurements
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 5,
-        "method": "tools/call",
-        "params": {
-            "name": "inspect_measurements",
-            "arguments": {
-                "inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
-                "timing_ref": true
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "inspect_measurements",
+                "arguments": {
+                    "inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                    "timing_ref": true
+                }
             }
-        }
-    })).unwrap());
+        }))
+        .unwrap(),
+    );
     let insp_resp = recv();
     assert_eq!(insp_resp["result"]["isError"], false);
     let insp_json: Value =
@@ -234,21 +303,24 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     assert_eq!(insp_json["delay_source"], "timing_reference");
 
     // 5. design_filters
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 6,
-        "method": "tools/call",
-        "params": {
-            "name": "design_filters",
-            "arguments": {
-                "inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
-                "out_dir": prof_dir.to_str().unwrap(),
-                "timing_ref": true,
-                "taps": 32768,
-                "format": "f64"
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "design_filters",
+                "arguments": {
+                    "inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                    "out_dir": prof_dir.to_str().unwrap(),
+                    "timing_ref": true,
+                    "taps": 32768,
+                    "format": "f64"
+                }
             }
-        }
-    })).unwrap());
+        }))
+        .unwrap(),
+    );
     let des_resp = recv();
     assert_eq!(des_resp["result"]["isError"], false);
     let des_json: Value =
@@ -257,15 +329,18 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     assert!(wav_384.exists());
 
     // 6. verify_filter
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 7,
-        "method": "tools/call",
-        "params": {
-            "name": "verify_filter",
-            "arguments": { "wav_path": wav_384.to_str().unwrap() }
-        }
-    })).unwrap());
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_filter",
+                "arguments": { "wav_path": wav_384.to_str().unwrap() }
+            }
+        }))
+        .unwrap(),
+    );
     let ver_resp = recv();
     assert_eq!(ver_resp["result"]["isError"], false);
     let ver_json: Value =
@@ -275,24 +350,30 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
 
     // 6b. generate_room_report (simulated closed-loop via MCP -> MD + JSON + 5 SVG charts!)
     let rep_dir = tmp.join("mcp_room_report");
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 71,
-        "method": "tools/call",
-        "params": {
-            "name": "generate_room_report",
-            "arguments": {
-                "profile_dir": prof_dir.to_str().unwrap(),
-                "out_dir": rep_dir.to_str().unwrap(),
-                "simulate_seed": true,
-                "sweep_duration_s": 1.0,
-                "mic_angle_deg": 90.0,
-                "timing_ref": true
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 71,
+            "method": "tools/call",
+            "params": {
+                "name": "generate_room_report",
+                "arguments": {
+                    "profile_dir": prof_dir.to_str().unwrap(),
+                    "out_dir": rep_dir.to_str().unwrap(),
+                    "simulate_seed": true,
+                    "sweep_duration_s": 1.0,
+                    "mic_angle_deg": 90.0,
+                    "timing_ref": true
+                }
             }
-        }
-    })).unwrap());
+        }))
+        .unwrap(),
+    );
     let rrep_resp = recv();
-    assert_eq!(rrep_resp["result"]["isError"], false, "generate_room_report failed: {rrep_resp}");
+    assert_eq!(
+        rrep_resp["result"]["isError"], false,
+        "generate_room_report failed: {rrep_resp}"
+    );
     let rrep_json: Value =
         serde_json::from_str(rrep_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let md_path = PathBuf::from(rrep_json["markdown_path"].as_str().unwrap());
@@ -333,7 +414,10 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
         "expected distortion summary fields in JSON"
     );
     assert!(
-        !rrep_json["dampened_frequencies"].as_array().unwrap().is_empty(),
+        !rrep_json["dampened_frequencies"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
         "expected 75 Hz synthetic mode to appear in dampened_frequencies"
     );
 
@@ -342,48 +426,60 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     let parse_err = recv();
     assert_eq!(parse_err["error"]["code"], -32700);
 
-    send_raw(&serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 8, "method": "unknown/method" })).unwrap());
+    send_raw(
+        &serde_json::to_string(&json!({ "jsonrpc": "2.0", "id": 8, "method": "unknown/method" }))
+            .unwrap(),
+    );
     let meth_err = recv();
     assert_eq!(meth_err["error"]["code"], -32601);
 
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 9,
-        "method": "tools/call",
-        "params": { "name": "verify_filter", "arguments": { "wav_path": "missing_file.wav" } }
-    })).unwrap());
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": { "name": "verify_filter", "arguments": { "wav_path": "missing_file.wav" } }
+        }))
+        .unwrap(),
+    );
     let tool_err = recv();
     assert_eq!(tool_err["result"]["isError"], true);
 
     // RC10: relative out_dir rejected; RC11: mistyped arguments rejected; RC21: batch array rejected with -32600.
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 10,
-        "method": "tools/call",
-        "params": {
-            "name": "design_filters",
-            "arguments": {
-                "inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
-                "out_dir": "relative_dir_forbidden"
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "design_filters",
+                "arguments": {
+                    "inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                    "out_dir": "relative_dir_forbidden"
+                }
             }
-        }
-    })).unwrap());
+        }))
+        .unwrap(),
+    );
     let rel_err = recv();
     assert_eq!(rel_err["result"]["isError"], true);
 
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 11,
-        "method": "tools/call",
-        "params": {
-            "name": "design_filters",
-            "arguments": {
-                "inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
-                "out_dir": prof_dir.to_str().unwrap(),
-                "max_boost_db": "12"
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "design_filters",
+                "arguments": {
+                    "inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                    "out_dir": prof_dir.to_str().unwrap(),
+                    "max_boost_db": "12"
+                }
             }
-        }
-    })).unwrap());
+        }))
+        .unwrap(),
+    );
     let type_err = recv();
     assert_eq!(type_err["result"]["isError"], true);
 
@@ -392,48 +488,59 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     assert_eq!(batch_err["error"]["code"], -32600);
 
     // 8. verify_acoustic safety guards (relative profile_dir & unconfirmed live playback rejected)
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 13,
-        "method": "tools/call",
-        "params": {
-            "name": "verify_acoustic",
-            "arguments": { "profile_dir": "relative_profile_forbidden", "simulate_seed": true }
-        }
-    })).unwrap());
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_acoustic",
+                "arguments": { "profile_dir": "relative_profile_forbidden", "simulate_seed": true }
+            }
+        }))
+        .unwrap(),
+    );
     let va_rel_err = recv();
     assert_eq!(va_rel_err["result"]["isError"], true);
 
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 14,
-        "method": "tools/call",
-        "params": {
-            "name": "verify_acoustic",
-            "arguments": { "profile_dir": prof_dir.to_str().unwrap() }
-        }
-    })).unwrap());
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_acoustic",
+                "arguments": { "profile_dir": prof_dir.to_str().unwrap() }
+            }
+        }))
+        .unwrap(),
+    );
     let va_unconf_err = recv();
     assert_eq!(va_unconf_err["result"]["isError"], true);
-    assert!(va_unconf_err["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("--confirm-playback"));
+    assert!(
+        va_unconf_err["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("--confirm-playback")
+    );
 
     // 9. verify_acoustic offline simulated-seed end-to-end PASS
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 15,
-        "method": "tools/call",
-        "params": {
-            "name": "verify_acoustic",
-            "arguments": {
-                "profile_dir": prof_dir.to_str().unwrap(),
-                "simulate_seed": true,
-                "sweep_duration_s": 1.0
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_acoustic",
+                "arguments": {
+                    "profile_dir": prof_dir.to_str().unwrap(),
+                    "simulate_seed": true,
+                    "sweep_duration_s": 1.0
+                }
             }
-        }
-    })).unwrap());
+        }))
+        .unwrap(),
+    );
     let va_ok = recv();
     assert_eq!(va_ok["result"]["isError"], false, "va_ok={va_ok}");
     let va_json: Value =
@@ -446,19 +553,22 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
 
     // 10. CLI1: reject parent-directory traversal ('..') AND refuse overwriting unrelated files!
     let trav_dir = prof_dir.join("..").join("escape_forbidden");
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 16,
-        "method": "tools/call",
-        "params": {
-            "name": "generate_room_report",
-            "arguments": {
-                "profile_dir": prof_dir.to_str().unwrap(),
-                "out_dir": trav_dir.to_str().unwrap(),
-                "offline": true
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": {
+                "name": "generate_room_report",
+                "arguments": {
+                    "profile_dir": prof_dir.to_str().unwrap(),
+                    "out_dir": trav_dir.to_str().unwrap(),
+                    "offline": true
+                }
             }
-        }
-    })).unwrap());
+        }))
+        .unwrap(),
+    );
     let trav_err = recv();
     assert_eq!(trav_err["result"]["isError"], true);
     assert!(
@@ -470,20 +580,27 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
 
     let foreign_dir = tmp.join("foreign_dir");
     fs::create_dir_all(&foreign_dir).unwrap();
-    fs::write(foreign_dir.join("speakers_room_report.md"), "my unrelated notes").unwrap();
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 17,
-        "method": "tools/call",
-        "params": {
-            "name": "generate_room_report",
-            "arguments": {
-                "profile_dir": prof_dir.to_str().unwrap(),
-                "out_dir": foreign_dir.to_str().unwrap(),
-                "offline": true
+    fs::write(
+        foreign_dir.join("speakers_room_report.md"),
+        "my unrelated notes",
+    )
+    .unwrap();
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 17,
+            "method": "tools/call",
+            "params": {
+                "name": "generate_room_report",
+                "arguments": {
+                    "profile_dir": prof_dir.to_str().unwrap(),
+                    "out_dir": foreign_dir.to_str().unwrap(),
+                    "offline": true
+                }
             }
-        }
-    })).unwrap());
+        }))
+        .unwrap(),
+    );
     let guard_err = recv();
     assert_eq!(guard_err["result"]["isError"], true);
     assert_eq!(
@@ -500,19 +617,22 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
         "listener_m": [2.00, 3.20, 1.00],
         "surface_absorption": 0.15
     });
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 18,
-        "method": "tools/call",
-        "params": {
-            "name": "plan_measurements",
-            "arguments": {
-                "geometry": geom_json,
-                "goal": "comprehensive",
-                "flagged_null_hz": [85.0]
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 18,
+            "method": "tools/call",
+            "params": {
+                "name": "plan_measurements",
+                "arguments": {
+                    "geometry": geom_json,
+                    "goal": "comprehensive",
+                    "flagged_null_hz": [85.0]
+                }
             }
-        }
-    })).unwrap());
+        }))
+        .unwrap(),
+    );
     let plan_resp = recv();
     assert_eq!(plan_resp["result"]["isError"], false);
     let plan_val: Value =
@@ -520,44 +640,59 @@ fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
     assert!(plan_val["steps"].as_array().unwrap().len() >= 5);
 
     let panel_state = tmp.join("panel_exp.json");
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 19,
-        "method": "tools/call",
-        "params": {
-            "name": "panel_experiment_plan",
-            "arguments": {
-                "seed_inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
-                "state_path": panel_state.to_str().unwrap(),
-                "geometry": geom_json,
-                "timing_ref": true
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 19,
+            "method": "tools/call",
+            "params": {
+                "name": "panel_experiment_plan",
+                "arguments": {
+                    "seed_inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                    "state_path": panel_state.to_str().unwrap(),
+                    "geometry": geom_json,
+                    "timing_ref": true
+                }
             }
-        }
-    })).unwrap());
+        }))
+        .unwrap(),
+    );
     let pplan_resp = recv();
-    assert_eq!(pplan_resp["result"]["isError"], false, "panel_experiment_plan failed: {pplan_resp}");
+    assert_eq!(
+        pplan_resp["result"]["isError"], false,
+        "panel_experiment_plan failed: {pplan_resp}"
+    );
     let pplan_val: Value =
         serde_json::from_str(pplan_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    let first_cand_id = pplan_val["candidates"][0]["candidate_id"].as_str().unwrap().to_string();
+    let first_cand_id = pplan_val["candidates"][0]["candidate_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
-    send_raw(&serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 20,
-        "method": "tools/call",
-        "params": {
-            "name": "panel_experiment_record",
-            "arguments": {
-                "state_path": panel_state.to_str().unwrap(),
-                "candidate_id": first_cand_id,
-                "baseline_inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
-                "candidate_inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
-                "geometry": geom_json,
-                "timing_ref": true
+    send_raw(
+        &serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "panel_experiment_record",
+                "arguments": {
+                    "state_path": panel_state.to_str().unwrap(),
+                    "candidate_id": first_cand_id,
+                    "baseline_inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                    "candidate_inputs": [l_wav.to_str().unwrap(), r_wav.to_str().unwrap()],
+                    "geometry": geom_json,
+                    "timing_ref": true
+                }
             }
-        }
-    })).unwrap());
+        }))
+        .unwrap(),
+    );
     let prec_resp = recv();
-    assert_eq!(prec_resp["result"]["isError"], false, "panel_experiment_record failed: {prec_resp}");
+    assert_eq!(
+        prec_resp["result"]["isError"], false,
+        "panel_experiment_record failed: {prec_resp}"
+    );
     let prec_val: Value =
         serde_json::from_str(prec_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(prec_val["results"].as_array().unwrap().len(), 1);

@@ -21,18 +21,16 @@ use realfft::num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::LogFreqGrid;
-use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way};
 use crate::xover::blocks::{ExpandedWay, expand_way};
 use crate::xover::digest::{compute_and_store_digest, load_curves};
 use crate::xover::ingest::list_measurements;
 use crate::xover::provenance::{JournalEvent, ROOMFIR_GIT_SHA, now_utc_iso8601};
 use crate::xover::repo::auto_commit_project;
-use crate::xover::schema::{
-    AuthorKind, CurvesTable, DriverSpec, MeasurementKind, Side,
-};
+use crate::xover::schema::{AuthorKind, CurvesTable, DriverSpec, MeasurementKind, Side};
 use crate::xover::simulate::eval_expanded_way_at_freq;
 use crate::xover::store::{ProjectLock, StoreMutation, XoProjectStore, atomic_write_str};
 use crate::xover::units::QuantityKind;
+use crate::xover::{TWEETER_MIN_SWEEP_HZ, is_tweeter_way};
 
 pub const XO_ZEST_SCHEMA: &str = "roomfir.xo_zest/1";
 
@@ -250,7 +248,10 @@ enum ObsKind {
     /// `|M_solo(S) / M_naked| = |T_w(S; Z)|`
     SoloOverNaked { way: ExpandedWay },
     /// `|M_solo(S1) / M_solo(S2)| = |T_w(S1; Z) / T_w(S2; Z)|`
-    SoloOverSolo { way_a: ExpandedWay, way_b: ExpandedWay },
+    SoloOverSolo {
+        way_a: ExpandedWay,
+        way_b: ExpandedWay,
+    },
     /// Weak ZMA/impedance prior `20*log10(|Z(f)|)` (D3, E-13)
     WeakImpedance,
 }
@@ -347,15 +348,12 @@ pub fn estimate_driver_impedance(
         25.0
     };
 
-    let mut prior_model = DriverImpedanceModel::from_driver_spec_with_role(drv_spec, side, is_tweeter);
+    let mut prior_model =
+        DriverImpedanceModel::from_driver_spec_with_role(drv_spec, side, is_tweeter);
     // Optional vented-box tuning_hz hint when datasheet fs is absent on a woofer (E-13)
     let has_ds = drv_spec.datasheet.is_some();
     if !is_tweeter
-        && drv_spec
-            .datasheet
-            .as_ref()
-            .and_then(|d| d.fs_hz)
-            .is_none()
+        && drv_spec.datasheet.as_ref().and_then(|d| d.fs_hz).is_none()
         && let Some(fb) = project.speaker.cabinet.as_ref().and_then(|c| c.tuning_hz)
         && fb > 15.0
     {
@@ -373,10 +371,10 @@ pub fn estimate_driver_impedance(
         if has_dmm_re { 0.025 } else { 0.15 }, // 0: Re (tight DMM anchor: ~2.5%)
         if has_ds { 0.45 } else { 0.85 },      // 1: Le
         1.40,                                  // 2: R2 (LR-2 lossy semi-inductance, E-13)
-        2.20,                                  // 3: L2 (can shrink to ~0 for lossless or grow for lossy)
-        if has_ds { 0.40 } else { 0.85 },      // 4: Res
-        if has_ds { 0.20 } else { 0.60 },      // 5: fs
-        if has_ds { 0.30 } else { 0.70 },      // 6: Qms
+        2.20, // 3: L2 (can shrink to ~0 for lossless or grow for lossy)
+        if has_ds { 0.40 } else { 0.85 }, // 4: Res
+        if has_ds { 0.20 } else { 0.60 }, // 5: fs
+        if has_ds { 0.30 } else { 0.70 }, // 6: Qms
     ];
 
     // Collect measurements for (side, way, position)
@@ -428,15 +426,23 @@ pub fn estimate_driver_impedance(
     let mut next_group_id = 0usize;
 
     // Load all naked curves so we can prefer same-session control sweeps before cross-session fallback (E-14)
-    let mut loaded_nakeds: Vec<(&crate::xover::schema::XoMeasurementMeta, CurvesTable)> = Vec::new();
+    let mut loaded_nakeds: Vec<(&crate::xover::schema::XoMeasurementMeta, CurvesTable)> =
+        Vec::new();
     for nm in &naked_list {
         if let Ok(c) = ensure_curves(store, &nm.id) {
             loaded_nakeds.push((nm, c));
         }
     }
-    let find_naked_for = |session: Option<&str>| -> Option<(&crate::xover::schema::XoMeasurementMeta, &CurvesTable, bool)> {
+    let find_naked_for = |session: Option<&str>| -> Option<(
+        &crate::xover::schema::XoMeasurementMeta,
+        &CurvesTable,
+        bool,
+    )> {
         if let Some(sess) = session
-            && let Some((nm, c)) = loaded_nakeds.iter().rev().find(|(m, _)| m.session.as_deref() == Some(sess))
+            && let Some((nm, c)) = loaded_nakeds
+                .iter()
+                .rev()
+                .find(|(m, _)| m.session.as_deref() == Some(sess))
         {
             return Some((*nm, c, true));
         }
@@ -492,8 +498,11 @@ pub fn estimate_driver_impedance(
     }
 
     // Load expanded ways for all solo measurements
-    let mut loaded_solos: Vec<(&crate::xover::schema::XoMeasurementMeta, CurvesTable, ExpandedWay)> =
-        Vec::new();
+    let mut loaded_solos: Vec<(
+        &crate::xover::schema::XoMeasurementMeta,
+        CurvesTable,
+        ExpandedWay,
+    )> = Vec::new();
     for sm in &solo_list {
         let Some(ref sid) = sm.state else { continue };
         let Ok(st) = store.load_state(sid) else {
@@ -645,7 +654,12 @@ pub fn estimate_driver_impedance(
     }
 
     // Filter any residual non-finite observations upfront (E-18)
-    obs.retain(|o| o.freq_hz.is_finite() && o.measured_db.is_finite() && o.sigma_db.is_finite() && o.sigma_db > 0.0);
+    obs.retain(|o| {
+        o.freq_hz.is_finite()
+            && o.measured_db.is_finite()
+            && o.sigma_db.is_finite()
+            && o.sigma_db > 0.0
+    });
 
     // E-17: if fewer than MIN_OBS_TO_PERSIST observations exist, return an unpersisted prior-only
     // estimate without overwriting drivers/<side>-<way>.zest.yaml!
@@ -654,7 +668,9 @@ pub fn estimate_driver_impedance(
         for i in 0..N_PARAMS {
             cov[i][i] = prior_sigma[i] * prior_sigma[i];
         }
-        let param_names = ["re_ohm", "le_mh", "r2_ohm", "l2_mh", "res_ohm", "fs_hz", "qms"];
+        let param_names = [
+            "re_ohm", "le_mh", "r2_ohm", "l2_mh", "res_ohm", "fs_hz", "qms",
+        ];
         let raw_m = DriverImpedanceModel::from_theta_raw(&prior_theta);
         let param_vals = [
             raw_m.re_ohm,
@@ -694,7 +710,8 @@ pub fn estimate_driver_impedance(
             });
         }
         let derived_qes = prior_model.re_ohm * prior_model.qms / prior_model.res_ohm.max(1e-6);
-        let derived_qts = (prior_model.qms * derived_qes) / (prior_model.qms + derived_qes).max(1e-6);
+        let derived_qts =
+            (prior_model.qms * derived_qes) / (prior_model.qms + derived_qes).max(1e-6);
         let probe_suggestions = rank_next_probe_suggestions(&prior_model, &cov, f_min_obs);
         let summary = format!(
             "Prior-only impedance estimate for {} {} (unpersisted: only {} obs < {MIN_OBS_TO_PERSIST}; add naked + probe or solo sweeps).",
@@ -744,12 +761,11 @@ pub fn estimate_driver_impedance(
     }
     let fitted_model = DriverImpedanceModel::from_theta(&theta_fit);
 
-    let min_observed_hz = obs
-        .iter()
-        .map(|o| o.freq_hz)
-        .fold(f64::INFINITY, f64::min);
+    let min_observed_hz = obs.iter().map(|o| o.freq_hz).fold(f64::INFINITY, f64::min);
 
-    let param_names = ["re_ohm", "le_mh", "r2_ohm", "l2_mh", "res_ohm", "fs_hz", "qms"];
+    let param_names = [
+        "re_ohm", "le_mh", "r2_ohm", "l2_mh", "res_ohm", "fs_hz", "qms",
+    ];
     let raw_vals = DriverImpedanceModel::from_theta_raw(&theta_fit);
     let param_vals = [
         fitted_model.re_ohm,
@@ -778,7 +794,8 @@ pub fn estimate_driver_impedance(
         // E-15: prior_dominated if data information share < 50% OR if motional resonance (fs/Qms/Res)
         // lies below the observed frequency range (e.g. tweeter swept >= 800 Hz with fs = 680 Hz)!
         let info_share = 1.0 - (post_var / prior_var.max(1e-12));
-        let fs_unobserved = (i == 4 || i == 5 || i == 6) && min_observed_hz > 0.9 * fitted_model.fs_hz;
+        let fs_unobserved =
+            (i == 4 || i == 5 || i == 6) && min_observed_hz > 0.9 * fitted_model.fs_hz;
         let prior_dom = info_share < 0.50 || fs_unobserved;
         params.push(ParamUncertainty {
             name: param_names[i].to_string(),
@@ -825,8 +842,14 @@ pub fn estimate_driver_impedance(
             let mut tm = theta_fit;
             tp[k] += step;
             tm[k] -= step;
-            let zp = DriverImpedanceModel::from_theta_raw(&tp).eval(f).norm().max(1e-9);
-            let zm = DriverImpedanceModel::from_theta_raw(&tm).eval(f).norm().max(1e-9);
+            let zp = DriverImpedanceModel::from_theta_raw(&tp)
+                .eval(f)
+                .norm()
+                .max(1e-9);
+            let zm = DriverImpedanceModel::from_theta_raw(&tm)
+                .eval(f)
+                .norm()
+                .max(1e-9);
             g[k] = (zp.ln() - zm.ln()) / (2.0 * step);
         }
         let mut var_ln_z = 0.0_f64;
@@ -848,14 +871,18 @@ pub fn estimate_driver_impedance(
     let unconstrained_bands = extract_unconstrained_bands(&curve_12oct);
     let probe_suggestions = rank_next_probe_suggestions(&fitted_model, &cov, f_min_obs);
     // E-16: true leave-one-out per-state residuals (refit excluding each state)
-    let state_residuals = compute_state_residuals_loo(&obs, prior_theta, prior_sigma, &fitted_model);
+    let state_residuals =
+        compute_state_residuals_loo(&obs, prior_theta, prior_sigma, &fitted_model);
 
     let derived_qes = fitted_model.re_ohm * fitted_model.qms / fitted_model.res_ohm.max(1e-6);
     let derived_qts = (fitted_model.qms * derived_qes) / (fitted_model.qms + derived_qes).max(1e-6);
 
     let now = now_utc_iso8601();
     let lr2_note = if fitted_model.l2_mh > 0.002 {
-        format!(", R2={:.1} Ohm || L2={:.2} mH", fitted_model.r2_ohm, fitted_model.l2_mh)
+        format!(
+            ", R2={:.1} Ohm || L2={:.2} mH",
+            fitted_model.r2_ohm, fitted_model.l2_mh
+        )
     } else {
         String::new()
     };
@@ -951,7 +978,10 @@ pub fn rank_next_probe_suggestions(
     f_min_hz: f64,
 ) -> Vec<ProbeSuggestion> {
     let cur_info = invert_nxn(current_cov).unwrap_or([[1.0; N_PARAMS]; N_PARAMS]);
-    let cur_trace: f64 = (0..N_PARAMS).map(|i| current_cov[i][i]).sum::<f64>().max(1e-12);
+    let cur_trace: f64 = (0..N_PARAMS)
+        .map(|i| current_cov[i][i])
+        .sum::<f64>()
+        .max(1e-12);
     let theta = model.to_theta();
 
     let band_lo = |lo: f64, hi: f64| -> [f64; 2] {
@@ -960,10 +990,30 @@ pub fn rank_next_probe_suggestions(
         [round1(a), round1(b)]
     };
     let candidates = [
-        (2.2, "2.2R", band_lo(2000.0, 12_000.0), "constrains Le / HF impedance rise"),
-        (4.7, "4.7R", band_lo(200.0, 6000.0), "constrains midband |Z| and inductance transition"),
-        (10.0, "10R", band_lo(f_min_hz, 4000.0), "balanced sensitivity across Re, fs skirt, and Le"),
-        (22.0, "22R", band_lo(f_min_hz, 1600.0), "maximizes sensitivity around fs motional impedance peak"),
+        (
+            2.2,
+            "2.2R",
+            band_lo(2000.0, 12_000.0),
+            "constrains Le / HF impedance rise",
+        ),
+        (
+            4.7,
+            "4.7R",
+            band_lo(200.0, 6000.0),
+            "constrains midband |Z| and inductance transition",
+        ),
+        (
+            10.0,
+            "10R",
+            band_lo(f_min_hz, 4000.0),
+            "balanced sensitivity across Re, fs skirt, and Le",
+        ),
+        (
+            22.0,
+            "22R",
+            band_lo(f_min_hz, 1600.0),
+            "maximizes sensitivity around fs motional impedance peak",
+        ),
     ];
     let probe_freqs: Vec<f64> = (0..30)
         .map(|i| {
@@ -1028,7 +1078,10 @@ pub fn rank_next_probe_suggestions(
 // ---------------------------------------------------------------------------
 
 /// Compute optimal MAP cross-session dB level offsets `g_p` (prior sigma = 1.5 dB, E-14).
-fn compute_group_offsets(obs: &[ImpedanceObs], model: &DriverImpedanceModel) -> BTreeMap<usize, f64> {
+fn compute_group_offsets(
+    obs: &[ImpedanceObs],
+    model: &DriverImpedanceModel,
+) -> BTreeMap<usize, f64> {
     let inv_var_g = 1.0 / (1.5_f64 * 1.5_f64);
     let mut num: BTreeMap<usize, f64> = BTreeMap::new();
     let mut den: BTreeMap<usize, f64> = BTreeMap::new();
@@ -1087,7 +1140,10 @@ fn fit_lm_huber(
         let offsets = compute_group_offsets(obs, &m);
         let mut cost = 0.0_f64;
         for o in obs {
-            let off = o.cross_session_group.and_then(|g| offsets.get(&g).copied()).unwrap_or(0.0);
+            let off = o
+                .cross_session_group
+                .and_then(|g| offsets.get(&g).copied())
+                .unwrap_or(0.0);
             let r = (o.predict_db(&m) + off - o.measured_db) / o.sigma_db;
             let a = r.abs();
             let h = if a <= huber_delta {
@@ -1107,82 +1163,86 @@ fn fit_lm_huber(
         cost
     };
 
-    let build_normal_eqs = |th: &[f64; N_PARAMS]| -> ([[f64; N_PARAMS]; N_PARAMS], [f64; N_PARAMS]) {
-        let model = DriverImpedanceModel::from_theta_raw(th);
-        let offsets = compute_group_offsets(obs, &model);
-        let mut jtj = [[0.0_f64; N_PARAMS]; N_PARAMS];
-        let mut jtr = [0.0_f64; N_PARAMS];
+    let build_normal_eqs =
+        |th: &[f64; N_PARAMS]| -> ([[f64; N_PARAMS]; N_PARAMS], [f64; N_PARAMS]) {
+            let model = DriverImpedanceModel::from_theta_raw(th);
+            let offsets = compute_group_offsets(obs, &model);
+            let mut jtj = [[0.0_f64; N_PARAMS]; N_PARAMS];
+            let mut jtr = [0.0_f64; N_PARAMS];
 
-        // Prior contribution
-        for i in 0..N_PARAMS {
-            let wp = 1.0 / (prior_sigma[i] * prior_sigma[i]);
-            jtj[i][i] += wp;
-            jtr[i] += wp * (th[i] - prior_theta[i]);
-        }
-
-        // Precompute Jacobians & Huber weights so we can apply exact Variable Projection for
-        // cross-session level nuisance groups (E-14).
-        let mut obs_j: Vec<[f64; N_PARAMS]> = Vec::with_capacity(obs.len());
-        let mut obs_w: Vec<f64> = Vec::with_capacity(obs.len());
-        let mut obs_res: Vec<f64> = Vec::with_capacity(obs.len());
-        let mut grp_wj: BTreeMap<usize, [f64; N_PARAMS]> = BTreeMap::new();
-        let mut grp_wsum: BTreeMap<usize, f64> = BTreeMap::new();
-
-        for o in obs {
-            let off = o.cross_session_group.and_then(|g| offsets.get(&g).copied()).unwrap_or(0.0);
-            let pred = o.predict_db(&model) + off;
-            let res = pred - o.measured_db;
-            let scaled_abs = (res / o.sigma_db).abs();
-            let huber_w = if scaled_abs <= huber_delta {
-                1.0
-            } else {
-                huber_delta / scaled_abs
-            };
-            let w = (huber_w / (o.sigma_db * o.sigma_db)) / decorr;
-
-            let mut j = [0.0_f64; N_PARAMS];
-            for k in 0..N_PARAMS {
-                let mut tp = *th;
-                let mut tm = *th;
-                tp[k] += step;
-                tm[k] -= step;
-                let fp = o.predict_db(&DriverImpedanceModel::from_theta_raw(&tp));
-                let fm = o.predict_db(&DriverImpedanceModel::from_theta_raw(&tm));
-                j[k] = (fp - fm) / (2.0 * step);
+            // Prior contribution
+            for i in 0..N_PARAMS {
+                let wp = 1.0 / (prior_sigma[i] * prior_sigma[i]);
+                jtj[i][i] += wp;
+                jtr[i] += wp * (th[i] - prior_theta[i]);
             }
-            if let Some(g) = o.cross_session_group {
-                let acc = grp_wj.entry(g).or_insert([0.0; N_PARAMS]);
+
+            // Precompute Jacobians & Huber weights so we can apply exact Variable Projection for
+            // cross-session level nuisance groups (E-14).
+            let mut obs_j: Vec<[f64; N_PARAMS]> = Vec::with_capacity(obs.len());
+            let mut obs_w: Vec<f64> = Vec::with_capacity(obs.len());
+            let mut obs_res: Vec<f64> = Vec::with_capacity(obs.len());
+            let mut grp_wj: BTreeMap<usize, [f64; N_PARAMS]> = BTreeMap::new();
+            let mut grp_wsum: BTreeMap<usize, f64> = BTreeMap::new();
+
+            for o in obs {
+                let off = o
+                    .cross_session_group
+                    .and_then(|g| offsets.get(&g).copied())
+                    .unwrap_or(0.0);
+                let pred = o.predict_db(&model) + off;
+                let res = pred - o.measured_db;
+                let scaled_abs = (res / o.sigma_db).abs();
+                let huber_w = if scaled_abs <= huber_delta {
+                    1.0
+                } else {
+                    huber_delta / scaled_abs
+                };
+                let w = (huber_w / (o.sigma_db * o.sigma_db)) / decorr;
+
+                let mut j = [0.0_f64; N_PARAMS];
                 for k in 0..N_PARAMS {
-                    acc[k] += w * j[k];
+                    let mut tp = *th;
+                    let mut tm = *th;
+                    tp[k] += step;
+                    tm[k] -= step;
+                    let fp = o.predict_db(&DriverImpedanceModel::from_theta_raw(&tp));
+                    let fm = o.predict_db(&DriverImpedanceModel::from_theta_raw(&tm));
+                    j[k] = (fp - fm) / (2.0 * step);
                 }
-                *grp_wsum.entry(g).or_insert(inv_var_g / decorr) += w;
+                if let Some(g) = o.cross_session_group {
+                    let acc = grp_wj.entry(g).or_insert([0.0; N_PARAMS]);
+                    for k in 0..N_PARAMS {
+                        acc[k] += w * j[k];
+                    }
+                    *grp_wsum.entry(g).or_insert(inv_var_g / decorr) += w;
+                }
+                obs_j.push(j);
+                obs_w.push(w);
+                obs_res.push(res);
             }
-            obs_j.push(j);
-            obs_w.push(w);
-            obs_res.push(res);
-        }
 
-        for idx in 0..obs.len() {
-            let w = obs_w[idx];
-            let res = obs_res[idx];
-            let mut j = obs_j[idx];
-            if let Some(g) = obs[idx].cross_session_group
-                && let (Some(wj), Some(&ws)) = (grp_wj.get(&g), grp_wsum.get(&g))
-                && ws > 1e-12
-            {
-                for k in 0..N_PARAMS {
-                    j[k] -= wj[k] / ws;
+            for idx in 0..obs.len() {
+                let w = obs_w[idx];
+                let res = obs_res[idx];
+                let mut j = obs_j[idx];
+                if let Some(g) = obs[idx].cross_session_group
+                    && let (Some(wj), Some(&ws)) = (grp_wj.get(&g), grp_wsum.get(&g))
+                    && ws > 1e-12
+                {
+                    for k in 0..N_PARAMS {
+                        j[k] -= wj[k] / ws;
+                    }
+                }
+                for r in 0..N_PARAMS {
+                    jtr[r] += w * j[r] * res;
+                    for c in 0..N_PARAMS {
+                        jtj[r][c] += w * j[r] * j[c];
+                    }
                 }
             }
-            for r in 0..N_PARAMS {
-                jtr[r] += w * j[r] * res;
-                for c in 0..N_PARAMS {
-                    jtj[r][c] += w * j[r] * j[c];
-                }
-            }
-        }
-        (jtj, jtr)
-    };
+            (jtj, jtr)
+        };
 
     let mut cur_cost = eval_cost(&theta);
 
@@ -1341,14 +1401,20 @@ fn compute_state_residuals_loo(
     for sid in state_ids {
         let held_out: Vec<&ImpedanceObs> = obs
             .iter()
-            .filter(|o| o.state_tag.as_deref() == Some(sid.as_str()) || o.state_tag_b.as_deref() == Some(sid.as_str()))
+            .filter(|o| {
+                o.state_tag.as_deref() == Some(sid.as_str())
+                    || o.state_tag_b.as_deref() == Some(sid.as_str())
+            })
             .collect();
         if held_out.is_empty() {
             continue;
         }
         let train: Vec<ImpedanceObs> = obs
             .iter()
-            .filter(|o| o.state_tag.as_deref() != Some(sid.as_str()) && o.state_tag_b.as_deref() != Some(sid.as_str()))
+            .filter(|o| {
+                o.state_tag.as_deref() != Some(sid.as_str())
+                    && o.state_tag_b.as_deref() != Some(sid.as_str())
+            })
             .cloned()
             .collect();
         let eval_model = if train.len() >= 10 {
@@ -1360,7 +1426,10 @@ fn compute_state_residuals_loo(
         let offsets = compute_group_offsets(obs, &eval_model);
         let mut errs = Vec::with_capacity(held_out.len());
         for o in &held_out {
-            let off = o.cross_session_group.and_then(|g| offsets.get(&g).copied()).unwrap_or(0.0);
+            let off = o
+                .cross_session_group
+                .and_then(|g| offsets.get(&g).copied())
+                .unwrap_or(0.0);
             errs.push(o.predict_db(&eval_model) + off - o.measured_db);
         }
         let rms = (errs.iter().map(|e| e * e).sum::<f64>() / errs.len().max(1) as f64).sqrt();

@@ -37,9 +37,12 @@ use crate::xover::{XO_PROJECT_SCHEMA, XO_STATE_SCHEMA};
 
 /// Atomic write with `*.tmp`, `sync_all`, and Windows bounded replace retry (5 × 50 ms, §3.5).
 pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("cannot atomic-write '{}': no parent directory", path.display()))?;
+    let parent = path.parent().ok_or_else(|| {
+        format!(
+            "cannot atomic-write '{}': no parent directory",
+            path.display()
+        )
+    })?;
     std::fs::create_dir_all(parent)
         .map_err(|e| format!("create_dir_all '{}': {e}", parent.display()))?;
 
@@ -215,7 +218,8 @@ impl ProjectLock {
         let mut sleep_ms = 15u64;
 
         loop {
-            match Self::try_acquire_once(project_dir, &lock_path, &in_proc_key, &token, pid, &host) {
+            match Self::try_acquire_once(project_dir, &lock_path, &in_proc_key, &token, pid, &host)
+            {
                 Ok(lock) => return Ok(lock),
                 Err((err, retryable)) => {
                     if !retryable || Instant::now() >= deadline {
@@ -309,10 +313,7 @@ impl ProjectLock {
                         lock_pid = t.parse::<u32>().ok();
                     }
                 }
-                let same_host = lock_host
-                    .as_deref()
-                    .map(|h| h == host)
-                    .unwrap_or(true);
+                let same_host = lock_host.as_deref().map(|h| h == host).unwrap_or(true);
                 let should_reclaim = if content.trim().is_empty() {
                     is_empty_lock_stale(lock_path)
                 } else if same_host && let Some(owner_pid) = lock_pid {
@@ -532,10 +533,7 @@ impl XoProjectStore {
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "project".to_string());
-        let slug = fname
-            .strip_suffix(".xoproj")
-            .unwrap_or(&fname)
-            .to_string();
+        let slug = fname.strip_suffix(".xoproj").unwrap_or(&fname).to_string();
         Ok(Self {
             root: project_dir.to_path_buf(),
             slug,
@@ -641,9 +639,7 @@ impl XoProjectStore {
         // 2. Atomic exclusive directory creation (fails on concurrent init race, B-6).
         let proj_dir = parent_root.join(&folder_name);
         std::fs::create_dir(&proj_dir).map_err(|e| {
-            format!(
-                "project '{folder_name}' already exists or could not be created: {e}"
-            )
+            format!("project '{folder_name}' already exists or could not be created: {e}")
         })?;
 
         // 3. Populate inside a closure so any error cleans up `proj_dir` completely (B-6).
@@ -852,8 +848,7 @@ impl XoProjectStore {
     /// Read raw `project.yaml` text without exposing `serde_yaml` to callers.
     pub fn load_project_yaml(&self) -> Result<String, String> {
         let p = self.root.join("project.yaml");
-        std::fs::read_to_string(&p)
-            .map_err(|e| format!("failed to read '{}': {e}", p.display()))
+        std::fs::read_to_string(&p).map_err(|e| format!("failed to read '{}': {e}", p.display()))
     }
 
     /// Load one state by ID (e.g. `S0001`).
@@ -862,8 +857,7 @@ impl XoProjectStore {
         let p = self.root.join("states").join(format!("{id}.yaml"));
         let text = std::fs::read_to_string(&p)
             .map_err(|e| format!("state '{id}' not found ({}): {e}", p.display()))?;
-        serde_yaml::from_str(&text)
-            .map_err(|e| format!("failed to parse state '{id}': {e}"))
+        serde_yaml::from_str(&text).map_err(|e| format!("failed to parse state '{id}': {e}"))
     }
 
     /// Load all states into a deterministic `BTreeMap<id, XoState>`.
@@ -887,10 +881,10 @@ impl XoProjectStore {
             .collect();
         files.sort();
         for p in files {
-            let text = std::fs::read_to_string(&p)
-                .map_err(|e| format!("read '{}': {e}", p.display()))?;
-            let st: XoState = serde_yaml::from_str(&text)
-                .map_err(|e| format!("parse '{}': {e}", p.display()))?;
+            let text =
+                std::fs::read_to_string(&p).map_err(|e| format!("read '{}': {e}", p.display()))?;
+            let st: XoState =
+                serde_yaml::from_str(&text).map_err(|e| format!("parse '{}': {e}", p.display()))?;
             out.insert(st.id.clone(), st);
         }
         Ok(out)
@@ -910,16 +904,10 @@ impl XoProjectStore {
             {
                 continue;
             }
-            let is_active = proj
-                .active_state
-                .get(&s_side)
-                .and_then(|o| o.as_deref())
-                == Some(st.id.as_str());
-            let is_champion = proj
-                .champion_state
-                .get(&s_side)
-                .and_then(|o| o.as_deref())
-                == Some(st.id.as_str());
+            let is_active =
+                proj.active_state.get(&s_side).and_then(|o| o.as_deref()) == Some(st.id.as_str());
+            let is_champion =
+                proj.champion_state.get(&s_side).and_then(|o| o.as_deref()) == Some(st.id.as_str());
             rows.push(StateListEntry {
                 id: st.id.clone(),
                 side: s_side,
@@ -1039,8 +1027,8 @@ impl XoProjectStore {
         let mut proj = self.load_project()?;
         let known = self.load_all_states()?;
 
-        let mut child: XoState = serde_yaml::from_str(yaml)
-            .map_err(|e| format!("failed to parse state YAML: {e}"))?;
+        let mut child: XoState =
+            serde_yaml::from_str(yaml).map_err(|e| format!("failed to parse state YAML: {e}"))?;
         let side = child
             .side
             .ok_or_else(|| "state YAML must specify 'side' ('left' or 'right')".to_string())?;
@@ -1048,7 +1036,12 @@ impl XoProjectStore {
             .parent
             .clone()
             .or_else(|| proj.active_state.get(&side).cloned().flatten())
-            .ok_or_else(|| format!("no parent state specified and no active state for {}", side.as_str()))?;
+            .ok_or_else(|| {
+                format!(
+                    "no parent state specified and no active state for {}",
+                    side.as_str()
+                )
+            })?;
         let parent = known
             .get(&parent_id)
             .ok_or_else(|| format!("parent state '{parent_id}' not found"))?;
@@ -1094,7 +1087,11 @@ impl XoProjectStore {
             actor,
             Some(side),
             Some(new_id.clone()),
-            format!("{new_id} ({}) from {parent_id} (YAML): {}", side.as_str(), diff.summary),
+            format!(
+                "{new_id} ({}) from {parent_id} (YAML): {}",
+                side.as_str(),
+                diff.summary
+            ),
         ))?;
 
         let st_rel = format!("states/{new_id}.yaml");
@@ -1152,7 +1149,12 @@ impl XoProjectStore {
             .get(&to_side)
             .cloned()
             .flatten()
-            .ok_or_else(|| format!("side '{}' has no active state to branch from", to_side.as_str()))?;
+            .ok_or_else(|| {
+                format!(
+                    "side '{}' has no active state to branch from",
+                    to_side.as_str()
+                )
+            })?;
         let target_parent = known
             .get(&target_parent_id)
             .ok_or_else(|| format!("active state '{target_parent_id}' not found"))?;
@@ -1170,7 +1172,11 @@ impl XoProjectStore {
         mirrored.parent = Some(target_parent_id.clone());
         mirrored.based_on = Some(from_state_id.to_string());
         mirrored.title = title.unwrap_or_else(|| {
-            format!("Mirror {from_state_id} to {} ({})", to_side.as_str(), source.title)
+            format!(
+                "Mirror {from_state_id} to {} ({})",
+                to_side.as_str(),
+                source.title
+            )
         });
         mirrored.rationale = rationale;
         mirrored.created = now_utc_iso8601();
@@ -1203,7 +1209,10 @@ impl XoProjectStore {
             actor,
             Some(to_side),
             Some(new_id.clone()),
-            format!("mirrored {from_state_id} -> {new_id} ({})", to_side.as_str()),
+            format!(
+                "mirrored {from_state_id} -> {new_id} ({})",
+                to_side.as_str()
+            ),
         ))?;
 
         let st_rel = format!("states/{new_id}.yaml");
@@ -1505,7 +1514,11 @@ impl XoProjectStore {
         let _lock = ProjectLock::acquire(&self.root)?;
         // F2-9: Validate referenced state and measurement IDs actually exist in this project.
         if let Some(ref sid) = state_id
-            && !self.root.join("states").join(format!("{sid}.yaml")).is_file()
+            && !self
+                .root
+                .join("states")
+                .join(format!("{sid}.yaml"))
+                .is_file()
         {
             return Err(format!("note references unknown state '{sid}'"));
         }
@@ -1532,8 +1545,7 @@ impl XoProjectStore {
             ambient_temp_c,
             text,
         };
-        let yaml = serde_yaml::to_string(&entry)
-            .map_err(|e| format!("serialize note: {e}"))?;
+        let yaml = serde_yaml::to_string(&entry).map_err(|e| format!("serialize note: {e}"))?;
         atomic_write_str(&self.root.join("notes").join(format!("{id}.yaml")), &yaml)?;
         self.append_journal_unlocked(&JournalEvent::new(
             "note_added",
@@ -1586,7 +1598,11 @@ impl XoProjectStore {
         let _lock = ProjectLock::acquire(&self.root)?;
         // F2-9: Validate referenced state and measurement IDs actually exist in this project.
         if let Some(ref sid) = state_id
-            && !self.root.join("states").join(format!("{sid}.yaml")).is_file()
+            && !self
+                .root
+                .join("states")
+                .join(format!("{sid}.yaml"))
+                .is_file()
         {
             return Err(format!("attachment references unknown state '{sid}'"));
         }
@@ -1598,9 +1614,7 @@ impl XoProjectStore {
                 .join("meta.yaml")
                 .is_file()
         {
-            return Err(format!(
-                "attachment references unknown measurement '{mid}'"
-            ));
+            return Err(format!("attachment references unknown measurement '{mid}'"));
         }
         let meta = std::fs::metadata(src_path)
             .map_err(|e| format!("failed to stat '{}': {e}", src_path.display()))?;
@@ -1730,8 +1744,7 @@ impl XoProjectStore {
         if !p.is_file() {
             return Ok((Vec::new(), 0, None));
         }
-        let text = std::fs::read_to_string(&p)
-            .map_err(|e| format!("read journal.yaml: {e}"))?;
+        let text = std::fs::read_to_string(&p).map_err(|e| format!("read journal.yaml: {e}"))?;
 
         // B3-2(1): Detect a trailing partial separator (`\n-` or `\n--` at EOF) before parsing
         // so it cannot corrupt the preceding complete document.
@@ -1809,8 +1822,7 @@ impl XoProjectStore {
         if !p.is_file() {
             return Ok(BTreeMap::new());
         }
-        let text = std::fs::read_to_string(&p)
-            .map_err(|e| format!("read ids.yaml: {e}"))?;
+        let text = std::fs::read_to_string(&p).map_err(|e| format!("read ids.yaml: {e}"))?;
         serde_yaml::from_str(&text).map_err(|e| format!("parse ids.yaml: {e}"))
     }
 
@@ -1820,8 +1832,8 @@ impl XoProjectStore {
         let entry = map.entry(key).or_insert(0);
         if num > *entry {
             *entry = num;
-            let yaml = serde_yaml::to_string(&map)
-                .map_err(|e| format!("serialize ids.yaml: {e}"))?;
+            let yaml =
+                serde_yaml::to_string(&map).map_err(|e| format!("serialize ids.yaml: {e}"))?;
             atomic_write_str(&self.root.join("ids.yaml"), &yaml)?;
         }
         Ok(())
@@ -1889,8 +1901,8 @@ impl XoProjectStore {
     }
 
     pub(crate) fn write_project_unlocked(&self, project: &XoProject) -> Result<(), String> {
-        let yaml = serde_yaml::to_string(project)
-            .map_err(|e| format!("serialize project.yaml: {e}"))?;
+        let yaml =
+            serde_yaml::to_string(project).map_err(|e| format!("serialize project.yaml: {e}"))?;
         atomic_write_str(&self.root.join("project.yaml"), &yaml)
     }
 
@@ -1922,7 +1934,8 @@ impl XoProjectStore {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         // B3-9: archive torn backup outside the project git repo so auto-commit never commits it.
-        let backup = std::env::temp_dir().join(format!("roomfir_{}_journal_torn_{ts}.yaml", self.slug));
+        let backup =
+            std::env::temp_dir().join(format!("roomfir_{}_journal_torn_{ts}.yaml", self.slug));
         let _ = std::fs::copy(&p, &backup);
 
         let safe_cut = cut.min(text.len());
@@ -1936,8 +1949,8 @@ impl XoProjectStore {
         // an interior parse failure on the next allocation.
         self.repair_torn_journal_tail_unlocked()?;
 
-        let yaml = serde_yaml::to_string(event)
-            .map_err(|e| format!("serialize journal event: {e}"))?;
+        let yaml =
+            serde_yaml::to_string(event).map_err(|e| format!("serialize journal event: {e}"))?;
         let p = self.root.join("journal.yaml");
         let needs_leading_nl = p.metadata().map(|m| m.len() > 0).unwrap_or(false);
         let mut f = OpenOptions::new()
@@ -2070,7 +2083,10 @@ fn apply_preserved_measured(
 /// Refuse attaching files from sensitive credential/config locations or known secret filenames (F-2).
 fn forbidden_attachment_reason(src_path: &Path) -> Option<&'static str> {
     let resolved = std::fs::canonicalize(src_path).unwrap_or_else(|_| src_path.to_path_buf());
-    let norm = resolved.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let norm = resolved
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
 
     for dir_pat in [
         "/.ssh/",

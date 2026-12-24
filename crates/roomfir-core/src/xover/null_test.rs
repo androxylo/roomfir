@@ -140,13 +140,8 @@ pub fn evaluate_null_test(
     // D3-2: Always reconcile null-derived problems (ShallowNull, XoOffset) into problems.yaml
     // when null evaluation runs (scoped so a newer summed capture cannot block it).
     let bands = derive_band_plan(&project);
-    let _ = crate::xover::problems::reconcile_null_problems(
-        store,
-        &updated,
-        &project,
-        &bands,
-        actor,
-    );
+    let _ =
+        crate::xover::problems::reconcile_null_problems(store, &updated, &project, &bands, actor);
 
     // G3-7: Give null evaluation its own path-scoped auto-commit so later commits never sweep it in.
     let dig_rel = format!("measurements/{null_measurement_id}/digest.yaml");
@@ -294,22 +289,21 @@ pub fn compute_null_metrics_with_state(
     // Difference curves:
     // - diff_s24 for robust location, width, shape, and inverted-polarity detection
     // - diff_raw (unsmoothed 1/48-oct N_dB - S_dB) for exact depth at deep nulls (C-8)
-    let (diff_db, diff_raw_db): (Vec<f64>, Vec<f64>) = if let (Some(s_sm), Some(s_r)) =
-        (s_s24.as_ref(), s_raw_opt.as_ref())
-    {
-        (
-            (0..freqs.len()).map(|i| n_s24[i] - s_sm[i]).collect(),
-            (0..freqs.len()).map(|i| n_raw[i] - s_r[i]).collect(),
-        )
-    } else {
-        // Fallback reference: median of N at band edges
-        let edge_ref_s = 0.5 * (n_s24[idxs[0]] + n_s24[*idxs.last().unwrap()]);
-        let edge_ref_r = 0.5 * (n_raw[idxs[0]] + n_raw[*idxs.last().unwrap()]);
-        (
-            (0..freqs.len()).map(|i| n_s24[i] - edge_ref_s).collect(),
-            (0..freqs.len()).map(|i| n_raw[i] - edge_ref_r).collect(),
-        )
-    };
+    let (diff_db, diff_raw_db): (Vec<f64>, Vec<f64>) =
+        if let (Some(s_sm), Some(s_r)) = (s_s24.as_ref(), s_raw_opt.as_ref()) {
+            (
+                (0..freqs.len()).map(|i| n_s24[i] - s_sm[i]).collect(),
+                (0..freqs.len()).map(|i| n_raw[i] - s_r[i]).collect(),
+            )
+        } else {
+            // Fallback reference: median of N at band edges
+            let edge_ref_s = 0.5 * (n_s24[idxs[0]] + n_s24[*idxs.last().unwrap()]);
+            let edge_ref_r = 0.5 * (n_raw[idxs[0]] + n_raw[*idxs.last().unwrap()]);
+            (
+                (0..freqs.len()).map(|i| n_s24[i] - edge_ref_s).collect(),
+                (0..freqs.len()).map(|i| n_raw[i] - edge_ref_r).collect(),
+            )
+        };
 
     let quadrature_expected = effective_xo_is_quadrature(xo, state);
     let is_custom = xo
@@ -473,8 +467,16 @@ pub fn compute_null_metrics_with_state(
                 ));
             }
         }
-        let h_deg = null_meta.angle.map(|a| a.h_deg).or(pos.h_deg).unwrap_or(0.0);
-        let v_deg = null_meta.angle.map(|a| a.v_deg).or(pos.v_deg).unwrap_or(0.0);
+        let h_deg = null_meta
+            .angle
+            .map(|a| a.h_deg)
+            .or(pos.h_deg)
+            .unwrap_or(0.0);
+        let v_deg = null_meta
+            .angle
+            .map(|a| a.v_deg)
+            .or(pos.v_deg)
+            .unwrap_or(0.0);
         if h_deg.abs() > 2.0 || v_deg.abs() > 2.0 {
             warnings.push(format!(
                 "null measurement taken off-axis (h={h_deg:.1} deg, v={v_deg:.1} deg)"
@@ -547,7 +549,11 @@ pub fn effective_xo_is_quadrature(xo: &CrossoverPoint, state: Option<&XoState>) 
     }
     if let Some(st) = state {
         for way_id in &xo.between {
-            if let Some(intent) = st.ways.get(way_id).and_then(|w| w.alignment_intent.as_deref()) {
+            if let Some(intent) = st
+                .ways
+                .get(way_id)
+                .and_then(|w| w.alignment_intent.as_deref())
+            {
                 if let Some((_, fc_str)) = intent.split_once('@')
                     && let Ok(fc) = crate::xover::units::parse_frequency(fc_str)
                     && (fc / xo.target_hz).log2().abs() > 0.7

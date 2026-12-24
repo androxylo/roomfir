@@ -390,7 +390,11 @@ impl CurvesTable {
             };
             let p_opt = |idx: usize| -> Option<f64> {
                 let s = cols[idx].trim();
-                if s.is_empty() { None } else { s.parse::<f64>().ok() }
+                if s.is_empty() {
+                    None
+                } else {
+                    s.parse::<f64>().ok()
+                }
             };
             rows.push(CurveRow {
                 freq_hz: pf(0)?,

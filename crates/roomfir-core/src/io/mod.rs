@@ -99,7 +99,8 @@ impl HarmonicDistortion {
 
     /// Total harmonic distortion as a percentage (`100 * 10^(thd_dbc / 20)`) at `bin`.
     pub fn thd_percent(&self, bin: usize) -> Option<f64> {
-        self.thd_dbc(bin).map(|dbc| 100.0 * 10.0_f64.powf(dbc / 20.0))
+        self.thd_dbc(bin)
+            .map(|dbc| 100.0 * 10.0_f64.powf(dbc / 20.0))
     }
 }
 
@@ -169,11 +170,7 @@ impl Measurement {
     /// Returns `Ok(true)` if calibration was applied, `Ok(false)` if skipped because calibration
     /// is already embedded/applied or unknown (unless `force == true`).
     /// Never applies calibration a second time once `CalibrationState::ExternalApplied` is set.
-    pub fn apply_calibration(
-        &mut self,
-        cal: &MicCalibration,
-        force: bool,
-    ) -> Result<bool, String> {
+    pub fn apply_calibration(&mut self, cal: &MicCalibration, force: bool) -> Result<bool, String> {
         match self.cal_state {
             CalibrationState::ExternalApplied => Ok(false),
             CalibrationState::Embedded if !force => Ok(false),
@@ -259,7 +256,9 @@ pub fn load_input_paths(
     wav_used_timing_ref: bool,
 ) -> Result<MeasurementSet, String> {
     if inputs.is_empty() {
-        return Err("at least one input measurement file (.mdat, .wav, or .txt) is required".to_string());
+        return Err(
+            "at least one input measurement file (.mdat, .wav, or .txt) is required".to_string(),
+        );
     }
     let mut set = MeasurementSet::default();
     for path in inputs {
@@ -367,7 +366,10 @@ pub(crate) fn parse_numeric_columns(
             continue;
         }
         let ws_parts: Vec<&str> = line.split_whitespace().collect();
-        if ws_parts.iter().any(|p| p.ends_with(',') || p.starts_with(',')) {
+        if ws_parts
+            .iter()
+            .any(|p| p.ends_with(',') || p.starts_with(','))
+        {
             csv_comma_votes += 1;
         } else if ws_parts.len() >= 2 && ws_parts.iter().any(|p| looks_like_decimal_comma(p)) {
             decimal_comma_votes += 1;

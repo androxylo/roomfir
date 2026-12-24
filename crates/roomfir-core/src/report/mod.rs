@@ -80,7 +80,11 @@ pub fn verify_filter_wav(path: &Path) -> Result<WavVerificationReport, String> {
     let mut full_r = out.right;
     full_r.extend_from_slice(&tail.right);
 
-    let check_len = gains.active_taps.min(full_l.len()).min(full_r.len()).min(4_096);
+    let check_len = gains
+        .active_taps
+        .min(full_l.len())
+        .min(full_r.len())
+        .min(4_096);
     let mut upols_max_err = 0.0_f64;
     for i in 0..check_len {
         upols_max_err = upols_max_err

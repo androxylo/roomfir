@@ -95,9 +95,15 @@ fn parses_strings_blockdata_and_wire_references() {
 
     let stream = JavaStream::parse(&w.finish()).unwrap();
     assert_eq!(stream.items.len(), 3);
-    assert_eq!(stream.as_str(&stream.items[0]), Some("REW Measurement Data File V2"));
+    assert_eq!(
+        stream.as_str(&stream.items[0]),
+        Some("REW Measurement Data File V2")
+    );
     assert_eq!(stream.items[1], JavaValue::BlockData(vec![0, 0, 0, 2]));
-    assert_eq!(stream.as_str(&stream.items[2]), Some("REW Measurement Data File V2"));
+    assert_eq!(
+        stream.as_str(&stream.items[2]),
+        Some("REW Measurement Data File V2")
+    );
 }
 
 #[test]
@@ -120,8 +126,14 @@ fn parses_primitive_float_and_double_arrays() {
 
     let stream = JavaStream::parse(&w.finish()).unwrap();
     assert_eq!(stream.items.len(), 2);
-    assert_eq!(stream.as_f32_slice(&stream.items[0]), Some(&[1.0_f32, -0.5, 0.25][..]));
-    assert_eq!(stream.as_f64_slice(&stream.items[1]), Some(&[48_000.0, 103.0][..]));
+    assert_eq!(
+        stream.as_f32_slice(&stream.items[0]),
+        Some(&[1.0_f32, -0.5, 0.25][..])
+    );
+    assert_eq!(
+        stream.as_f64_slice(&stream.items[1]),
+        Some(&[48_000.0, 103.0][..])
+    );
 }
 
 #[test]
@@ -167,10 +179,30 @@ fn parses_object_with_primitives_boxed_fields_enum_and_write_method_extra() {
     let objs = stream.top_level_objects("roomeqwizard.MockMeas");
     assert_eq!(objs.len(), 1);
     let obj = objs[0];
-    assert_eq!(stream.field(obj, "sampleRate").and_then(|v| stream.as_i64(v)), Some(48_000));
-    assert_eq!(stream.field(obj, "usedTimingRef").and_then(|v| stream.as_bool(v)), Some(false));
-    assert_eq!(stream.field(obj, "shortDesc").and_then(|v| stream.as_str(v)), Some("L main"));
-    assert_eq!(stream.field(obj, "splOffset").and_then(|v| stream.as_f64(v)), Some(103.0));
+    assert_eq!(
+        stream
+            .field(obj, "sampleRate")
+            .and_then(|v| stream.as_i64(v)),
+        Some(48_000)
+    );
+    assert_eq!(
+        stream
+            .field(obj, "usedTimingRef")
+            .and_then(|v| stream.as_bool(v)),
+        Some(false)
+    );
+    assert_eq!(
+        stream
+            .field(obj, "shortDesc")
+            .and_then(|v| stream.as_str(v)),
+        Some("L main")
+    );
+    assert_eq!(
+        stream
+            .field(obj, "splOffset")
+            .and_then(|v| stream.as_f64(v)),
+        Some(103.0)
+    );
     assert_eq!(
         stream.field(obj, "windowType"),
         Some(&JavaValue::Enum {
@@ -178,7 +210,10 @@ fn parses_object_with_primitives_boxed_fields_enum_and_write_method_extra() {
             constant: "TUKEY".to_string(),
         })
     );
-    assert_eq!(stream.field(obj, "ir").and_then(|v| stream.as_f32_slice(v)), Some(&[0.0_f32, 1.0][..]));
+    assert_eq!(
+        stream.field(obj, "ir").and_then(|v| stream.as_f32_slice(v)),
+        Some(&[0.0_f32, 1.0][..])
+    );
     assert_eq!(obj.extra, vec![JavaValue::BlockData(vec![0xDE, 0xAD])]);
 }
 
@@ -226,11 +261,22 @@ fn parses_superclass_inheritance_order_and_object_array() {
     let stream = JavaStream::parse(&w.finish()).unwrap();
     let obj = stream.as_object(&stream.items[0]).unwrap();
     assert_eq!(obj.class_name, "Sub");
-    assert_eq!(stream.field(obj, "baseField").and_then(|v| stream.as_i64(v)), Some(111));
-    assert_eq!(stream.field(obj, "subField").and_then(|v| stream.as_i64(v)), Some(222));
+    assert_eq!(
+        stream
+            .field(obj, "baseField")
+            .and_then(|v| stream.as_i64(v)),
+        Some(111)
+    );
+    assert_eq!(
+        stream.field(obj, "subField").and_then(|v| stream.as_i64(v)),
+        Some(222)
+    );
 
     match stream.as_array(&stream.items[1]).unwrap() {
-        JavaArray::Object { class_name, elements } => {
+        JavaArray::Object {
+            class_name,
+            elements,
+        } => {
             assert_eq!(class_name, "[Ljava/lang/String;");
             assert_eq!(elements.len(), 2);
             assert_eq!(stream.as_str(&elements[0]), Some("first"));
@@ -300,7 +346,10 @@ fn review2_io2_io3_deep_proxy_chain_and_amplification_rejected() {
     }
     w.u8(0x70); // TC_NULL terminator
     let err = JavaStream::parse(&w.finish()).unwrap_err();
-    assert!(err.contains("depth"), "expected max depth error (IO2), got: {err}");
+    assert!(
+        err.contains("depth"),
+        "expected max depth error (IO2), got: {err}"
+    );
 }
 
 #[test]
@@ -333,8 +382,14 @@ fn review1_l3_l4_modified_utf8_longstring_blockdatalong_classdesc_ref_and_ext_pr
     assert_eq!(stream.items[1], JavaValue::BlockData(vec![1, 2, 3]));
     let pairs = stream.top_level_objects("Pair");
     assert_eq!(pairs.len(), 2);
-    assert_eq!(stream.field(pairs[0], "v").and_then(|v| stream.as_i64(v)), Some(10));
-    assert_eq!(stream.field(pairs[1], "v").and_then(|v| stream.as_i64(v)), Some(20));
+    assert_eq!(
+        stream.field(pairs[0], "v").and_then(|v| stream.as_i64(v)),
+        Some(10)
+    );
+    assert_eq!(
+        stream.field(pairs[1], "v").and_then(|v| stream.as_i64(v)),
+        Some(20)
+    );
 
     // L4/IO6: Protocol-1 SC_EXTERNALIZABLE (0x04 without SC_BLOCK_DATA 0x08) must return Err
     // even when followed by TC_ENDBLOCKDATA (0x78) which would have fooled the old code into Ok!
@@ -343,7 +398,10 @@ fn review1_l3_l4_modified_utf8_longstring_blockdatalong_classdesc_ref_and_ext_pr
     w2.tc_classdesc("Proto1Ext", 0x04, &[]);
     w2.u8(0x78); // TC_ENDBLOCKDATA
     let err = JavaStream::parse(&w2.finish()).unwrap_err();
-    assert!(err.contains("Protocol-1"), "expected Protocol-1 error (IO6), got: {err}");
+    assert!(
+        err.contains("Protocol-1"),
+        "expected Protocol-1 error (IO6), got: {err}"
+    );
 }
 
 #[test]
@@ -353,7 +411,11 @@ fn review2_h1_cyclic_boxed_numeric_unboxing_returns_none_without_stack_overflow(
     for class_name in ["java.lang.Double", "java.lang.Integer", "java.lang.Boolean"] {
         let mut w = JavaWriter::new();
         w.u8(0x73); // TC_OBJECT A (handle 0x007e0002: classdesc=0x7e0000, field_type_str=0x7e0001, A=0x7e0002)
-        w.tc_classdesc(class_name, 0x02, &[(b'L', "value", Some("Ljava/lang/Object;"))]);
+        w.tc_classdesc(
+            class_name,
+            0x02,
+            &[(b'L', "value", Some("Ljava/lang/Object;"))],
+        );
         // B: nested TC_OBJECT referencing the already-registered classdesc handle 0x007e0000!
         w.u8(0x73); // TC_OBJECT B (handle 0x007e0003)
         w.u8(0x71);

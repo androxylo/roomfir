@@ -85,7 +85,10 @@ pub fn generate_xo_report(
             let all_m = list_measurements(store).unwrap_or_default();
             let valid_champ = |s: Side| -> Option<String> {
                 let cid = project.champion_state.get(&s).cloned().flatten()?;
-                if all_st.get(&cid).is_some_and(|st| st.status != StateStatus::Abandoned) {
+                if all_st
+                    .get(&cid)
+                    .is_some_and(|st| st.status != StateStatus::Abandoned)
+                {
                     Some(cid)
                 } else {
                     None
@@ -103,15 +106,27 @@ pub fn generate_xo_report(
                 (has_champ, meas_cnt, max_state)
             };
             let chosen_side = if side_score(Side::Right) > side_score(Side::Left)
-                && (project.active_state.get(&Side::Right).and_then(|o| o.as_deref()).is_some()
+                && (project
+                    .active_state
+                    .get(&Side::Right)
+                    .and_then(|o| o.as_deref())
+                    .is_some()
                     || valid_champ(Side::Right).is_some())
             {
                 Side::Right
-            } else if project.active_state.get(&Side::Left).and_then(|o| o.as_deref()).is_some()
+            } else if project
+                .active_state
+                .get(&Side::Left)
+                .and_then(|o| o.as_deref())
+                .is_some()
                 || valid_champ(Side::Left).is_some()
             {
                 Side::Left
-            } else if project.active_state.get(&Side::Right).and_then(|o| o.as_deref()).is_some()
+            } else if project
+                .active_state
+                .get(&Side::Right)
+                .and_then(|o| o.as_deref())
+                .is_some()
                 || valid_champ(Side::Right).is_some()
             {
                 Side::Right
@@ -124,7 +139,9 @@ pub fn generate_xo_report(
                 .cloned()
                 .flatten()
                 .or_else(|| valid_champ(chosen_side))
-                .ok_or_else(|| format!("no active state found for side '{}'", chosen_side.as_str()))?;
+                .ok_or_else(|| {
+                    format!("no active state found for side '{}'", chosen_side.as_str())
+                })?;
             (chosen_side, sid)
         }
     };
@@ -135,10 +152,7 @@ pub fn generate_xo_report(
     let desc = describe_state(&state, Some(&project))?;
     // R3-3: Pin the current best schematic at the top ONLY when the promoted champion is NOT
     // abandoned; never present an abandoned state as "Best".
-    let raw_champion_id = project
-        .champion_state
-        .get(&side)
-        .and_then(|v| v.as_deref());
+    let raw_champion_id = project.champion_state.get(&side).and_then(|v| v.as_deref());
     let champion_id = raw_champion_id.filter(|cid| {
         all_states
             .get(*cid)
@@ -204,9 +218,10 @@ pub fn generate_xo_report(
     let chart_position: Option<String> = {
         let mut pos_counts: std::collections::BTreeMap<&str, usize> =
             std::collections::BTreeMap::new();
-        for m in all_meas.iter().filter(|m| {
-            m.side == side && m.kind == MeasurementKind::Summed && m.fir.is_none()
-        }) {
+        for m in all_meas
+            .iter()
+            .filter(|m| m.side == side && m.kind == MeasurementKind::Summed && m.fir.is_none())
+        {
             *pos_counts.entry(m.position.as_str()).or_insert(0) += 1;
         }
         if let Some(ref def_p) = project.measurement.default_position
@@ -231,7 +246,11 @@ pub fn generate_xo_report(
                 && m.fir.is_none()
                 && chart_position.as_deref().is_none_or(|p| m.position == p)
         })
-        .max_by(|a, b| meas_id_num(&a.id).cmp(&meas_id_num(&b.id)).then_with(|| a.id.cmp(&b.id)));
+        .max_by(|a, b| {
+            meas_id_num(&a.id)
+                .cmp(&meas_id_num(&b.id))
+                .then_with(|| a.id.cmp(&b.id))
+        });
     let latest_null = all_meas
         .iter()
         .filter(|m| {
@@ -243,7 +262,11 @@ pub fn generate_xo_report(
                     .map(|sm| m.position == sm.position)
                     .unwrap_or_else(|| chart_position.as_deref().is_none_or(|p| m.position == p))
         })
-        .max_by(|a, b| meas_id_num(&a.id).cmp(&meas_id_num(&b.id)).then_with(|| a.id.cmp(&b.id)));
+        .max_by(|a, b| {
+            meas_id_num(&a.id)
+                .cmp(&meas_id_num(&b.id))
+                .then_with(|| a.id.cmp(&b.id))
+        });
 
     let sum_svg_path = charts_dir.join(&sum_svg_name);
     let mut wrote_sum_chart = false;
@@ -270,7 +293,11 @@ pub fn generate_xo_report(
                 .map(|r| (r.freq_hz, r.spl_db))
                 .collect();
             if !null_pts.is_empty() {
-                owned_series.push((format!("Reverse Null {} (SPL dB)", null_m.id), "#dc2626", null_pts));
+                owned_series.push((
+                    format!("Reverse Null {} (SPL dB)", null_m.id),
+                    "#dc2626",
+                    null_pts,
+                ));
             }
         }
         let solo_palette = ["#059669", "#7c3aed", "#d97706", "#0284c7"];
@@ -285,7 +312,11 @@ pub fn generate_xo_report(
                         && m.active_ways.len() == 1
                         && m.active_ways[0] == *way_id
                 })
-                .max_by(|a, b| meas_id_num(&a.id).cmp(&meas_id_num(&b.id)).then_with(|| a.id.cmp(&b.id)))
+                .max_by(|a, b| {
+                    meas_id_num(&a.id)
+                        .cmp(&meas_id_num(&b.id))
+                        .then_with(|| a.id.cmp(&b.id))
+                })
                 && let Ok(solo_c) = load_curves(store, &solo_m.id)
             {
                 let pts: Vec<(f64, f64)> = solo_c
@@ -309,14 +340,22 @@ pub fn generate_xo_report(
                 .map(|(n, c, pts)| (n.as_str(), *c, pts.clone()))
                 .collect();
             let svg = render_log_freq_svg(
-                &format!("{} — {} ({}) Acoustic Response", project.name, state_id, side.as_str()),
+                &format!(
+                    "{} — {} ({}) Acoustic Response",
+                    project.name,
+                    state_id,
+                    side.as_str()
+                ),
                 "SPL (dB)",
                 &refs,
                 &xo_markers,
             );
             atomic_write_str(&sum_svg_path, &svg)?;
             chart_paths.push(sum_svg_path.to_string_lossy().into_owned());
-            chart_md_links.push(("Summed, Solo & Reverse-Null Response", format!("charts/{sum_svg_name}")));
+            chart_md_links.push((
+                "Summed, Solo & Reverse-Null Response",
+                format!("charts/{sum_svg_name}"),
+            ));
             wrote_sum_chart = true;
         }
     }
@@ -340,7 +379,11 @@ pub fn generate_xo_report(
                         && m.active_ways.len() == 1
                         && m.active_ways[0] == *way_id
                 })
-                .max_by(|a, b| meas_id_num(&a.id).cmp(&meas_id_num(&b.id)).then_with(|| a.id.cmp(&b.id)))
+                .max_by(|a, b| {
+                    meas_id_num(&a.id)
+                        .cmp(&meas_id_num(&b.id))
+                        .then_with(|| a.id.cmp(&b.id))
+                })
                 && let Ok(nk_c) = load_curves(store, &nk_m.id)
             {
                 let pts: Vec<(f64, f64)> = nk_c
@@ -364,14 +407,21 @@ pub fn generate_xo_report(
                 .map(|(n, c, pts)| (n.as_str(), *c, pts.clone()))
                 .collect();
             let svg = render_log_freq_svg(
-                &format!("{} — ({}) Naked Driver Responses", project.name, side.as_str()),
+                &format!(
+                    "{} — ({}) Naked Driver Responses",
+                    project.name,
+                    side.as_str()
+                ),
                 "SPL (dB)",
                 &refs,
                 &xo_markers,
             );
             atomic_write_str(&naked_svg_path, &svg)?;
             chart_paths.push(naked_svg_path.to_string_lossy().into_owned());
-            chart_md_links.push(("Naked Driver Responses (Unfiltered)", format!("charts/{naked_svg_name}")));
+            chart_md_links.push((
+                "Naked Driver Responses (Unfiltered)",
+                format!("charts/{naked_svg_name}"),
+            ));
             wrote_naked_chart = true;
         }
     }
@@ -491,7 +541,10 @@ pub fn generate_xo_report(
                     picks.push(last_idx);
                 }
                 picks.sort_unstable();
-                picks.into_iter().map(|i| measured_states[i].clone()).collect()
+                picks
+                    .into_iter()
+                    .map(|i| measured_states[i].clone())
+                    .collect()
             };
             let palette = ["#94a3b8", "#f59e0b", "#059669", "#7c3aed", "#2563eb"];
             let owned_series: Vec<(String, &'static str, Vec<(f64, f64)>)> = selected
@@ -568,7 +621,10 @@ pub fn generate_xo_report(
             let svg = render_log_freq_svg(
                 &format!(
                     "{} — {} Electrical Transfer (Z_min={:.2} Ohm, EPDR={:.2} Ohm)",
-                    project.name, state_id, sim.input_impedance.z_min_ohm, sim.input_impedance.epdr_min_ohm
+                    project.name,
+                    state_id,
+                    sim.input_impedance.z_min_ohm,
+                    sim.input_impedance.epdr_min_ohm
                 ),
                 "Transfer (dB)",
                 &refs,
@@ -576,7 +632,10 @@ pub fn generate_xo_report(
             );
             atomic_write_str(&xfer_svg_path, &svg)?;
             chart_paths.push(xfer_svg_path.to_string_lossy().into_owned());
-            chart_md_links.push(("Simulated Electrical Transfer", format!("charts/{xfer_svg_name}")));
+            chart_md_links.push((
+                "Simulated Electrical Transfer",
+                format!("charts/{xfer_svg_name}"),
+            ));
             wrote_xfer_chart = true;
         }
 
@@ -604,7 +663,10 @@ pub fn generate_xo_report(
             );
             atomic_write_str(&imp_svg_path, &svg)?;
             chart_paths.push(imp_svg_path.to_string_lossy().into_owned());
-            chart_md_links.push(("Simulated Input Impedance & EPDR", format!("charts/{imp_svg_name}")));
+            chart_md_links.push((
+                "Simulated Input Impedance & EPDR",
+                format!("charts/{imp_svg_name}"),
+            ));
             wrote_imp_chart = true;
         }
     }
@@ -617,7 +679,10 @@ pub fn generate_xo_report(
 
     // Assemble Markdown document (all user text escaped for table/Markdown safety)
     let mut md = String::new();
-    md.push_str(&format!("# Crossover Development Report — {}\n\n", escape_md(&project.name)));
+    md.push_str(&format!(
+        "# Crossover Development Report — {}\n\n",
+        escape_md(&project.name)
+    ));
     if let Some(ref pdesc) = project.description
         && !pdesc.trim().is_empty()
     {
@@ -826,7 +891,10 @@ pub fn generate_xo_report(
                 escape_md(date_str)
             ));
             if let Some(ref parent_id) = st.parent {
-                md.push_str(&format!("- **Parent state:** {}\n", md_code_span(parent_id)));
+                md.push_str(&format!(
+                    "- **Parent state:** {}\n",
+                    md_code_span(parent_id)
+                ));
             }
             if let Some(ref rat) = st.rationale
                 && !rat.trim().is_empty()
@@ -898,9 +966,8 @@ pub fn generate_xo_report(
                                 cap.xo_detail_snr_db,
                             )
                         {
-                            details.push(format!(
-                                "2-pass XO {lo:.0}–{hi:.0} Hz (SNR {snr2:.1} dB)"
-                            ));
+                            details
+                                .push(format!("2-pass XO {lo:.0}–{hi:.0} Hz (SNR {snr2:.1} dB)"));
                         } else if let Some(ref st_s) = cap.xo_detail_status
                             && st_s != "spliced"
                         {
@@ -1153,7 +1220,11 @@ pub fn generate_xo_report(
             s.side.as_str(),
             md_code_span(s.parent.as_deref().unwrap_or("-")),
             s.status,
-            if role.is_empty() { "-".to_string() } else { role.join(", ") },
+            if role.is_empty() {
+                "-".to_string()
+            } else {
+                role.join(", ")
+            },
             escape_md(&s.title)
         ));
     }
@@ -1326,10 +1397,9 @@ fn load_all_attachments(store: &XoProjectStore) -> Result<Vec<AttachmentRecord>,
     if !path.is_file() {
         return Ok(Vec::new());
     }
-    let txt = fs::read_to_string(&path)
-        .map_err(|e| format!("read attachments.yaml: {e}"))?;
-    let idx: AttachmentsIndex = serde_yaml::from_str(&txt)
-        .map_err(|e| format!("parse attachments.yaml: {e}"))?;
+    let txt = fs::read_to_string(&path).map_err(|e| format!("read attachments.yaml: {e}"))?;
+    let idx: AttachmentsIndex =
+        serde_yaml::from_str(&txt).map_err(|e| format!("parse attachments.yaml: {e}"))?;
     Ok(idx.attachments)
 }
 
@@ -1480,7 +1550,9 @@ fn render_log_freq_svg_with_policy(
     ));
 
     // Gridlines (frequency)
-    for f in [20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0, 20_000.0] {
+    for f in [
+        20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0, 20_000.0,
+    ] {
         let x = x_map(f);
         let lbl = if f >= 1000.0 {
             format!("{}k", (f / 1000.0) as u32)
@@ -1499,7 +1571,9 @@ fn render_log_freq_svg_with_policy(
 
     // Gridlines (Y)
     if use_log_y {
-        for &yv in &[1.0_f64, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0] {
+        for &yv in &[
+            1.0_f64, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0,
+        ] {
             if yv < y_min * 0.99 || yv > y_max * 1.01 {
                 continue;
             }

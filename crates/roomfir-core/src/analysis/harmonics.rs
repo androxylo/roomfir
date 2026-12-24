@@ -190,13 +190,12 @@ pub fn analyze_harmonics(
         }
 
         let abs_score = ((weighted_dbc[i] - cfg.threshold_weighted_dbc) / abs_span).clamp(0.0, 1.0);
-        let spike_score = if weighted_dbc[i] > cfg.threshold_weighted_dbc - 6.0
-            && loc_ex > cfg.local_spike_db
-        {
-            ((loc_ex - cfg.local_spike_db) / 20.0).clamp(0.0, 0.35)
-        } else {
-            0.0
-        };
+        let spike_score =
+            if weighted_dbc[i] > cfg.threshold_weighted_dbc - 6.0 && loc_ex > cfg.local_spike_db {
+                ((loc_ex - cfg.local_spike_db) / 20.0).clamp(0.0, 0.35)
+            } else {
+                0.0
+            };
         annoyance_score_01.push(abs_score.max(spike_score));
     }
 

@@ -43,7 +43,7 @@ jobs:
 
       - name: Check formatting (roomfir)
         working-directory: roomfir
-        run: cargo fmt --all -- --check
+        run: cargo fmt -- --check
 
       - name: Clippy (consumed ap-* crates)
         working-directory: audiophile_player

@@ -137,7 +137,8 @@ fn shoebox_modal_eigenfrequencies_and_pressure_nodes_match_hand_computed_theory(
 
     let m110 = modes.iter().find(|m| m.order == (1, 1, 0)).unwrap();
     assert_eq!(m110.kind, ModeKind::Tangential);
-    let expected_110 = 0.5 * SPEED_OF_SOUND_M_S * ((1.0 / 4.0_f64).powi(2) + (1.0 / 5.0_f64).powi(2)).sqrt();
+    let expected_110 =
+        0.5 * SPEED_OF_SOUND_M_S * ((1.0 / 4.0_f64).powi(2) + (1.0 / 5.0_f64).powi(2)).sqrt();
     assert!((m110.freq_hz - expected_110).abs() < 1e-9);
 
     let m111 = modes.iter().find(|m| m.order == (1, 1, 1)).unwrap();
@@ -186,8 +187,22 @@ fn sbir_quarter_wave_nulls_match_c_over_4d_and_cap_boost_in_designer() {
         ir
     };
     let set = MeasurementSet {
-        left: vec![make_meas("L", Channel::Left, sr, notch_ir(122.5), Some("seat"), Some(geom.listener_m))],
-        right: vec![make_meas("R", Channel::Right, sr, notch_ir(122.5), Some("seat"), Some(geom.listener_m))],
+        left: vec![make_meas(
+            "L",
+            Channel::Left,
+            sr,
+            notch_ir(122.5),
+            Some("seat"),
+            Some(geom.listener_m),
+        )],
+        right: vec![make_meas(
+            "R",
+            Channel::Right,
+            sr,
+            notch_ir(122.5),
+            Some("seat"),
+            Some(geom.listener_m),
+        )],
         unassigned: vec![],
     };
 
@@ -247,9 +262,16 @@ fn five_method_fusion_attributes_modal_and_reflection_causes_and_bounds_moves() 
 
     let grid = LogFreqGrid::standard_audio();
     let arr_l = find_direct_arrival(&ir_l, None).unwrap();
-    let fdw_l = compute_fdw_spectrum(&ir_l, sr, arr_l.peak_index, &grid, &FdwConfig::default()).unwrap();
+    let fdw_l =
+        compute_fdw_spectrum(&ir_l, sr, arr_l.peak_index, &grid, &FdwConfig::default()).unwrap();
     let dec_l = analyze_decay(&ir_l, sr, arr_l.peak_index, &grid, &DecayConfig::default()).unwrap();
-    let bass_l = analyze_bass(&grid.freqs_hz, &fdw_l.mag_db, Some(&dec_l), &ResonanceConfig::default()).unwrap();
+    let bass_l = analyze_bass(
+        &grid.freqs_hz,
+        &fdw_l.mag_db,
+        Some(&dec_l),
+        &ResonanceConfig::default(),
+    )
+    .unwrap();
     let etc_l = analyze_reflections(&ir_l, sr).unwrap();
     let matches_l = compare_etc_to_geometry(&etc_l, &pred_refl.left, 1.5);
     assert!(
@@ -287,15 +309,22 @@ fn five_method_fusion_attributes_modal_and_reflection_causes_and_bounds_moves() 
     );
 
     // Exact 3D mirror point on left_wall must lie strictly on x = 0.0 and obey Snell's law!
-    let (hit, desc) =
-        compute_mirror_reflection_point(geom.dims_m, geom.speaker_l_m, geom.listener_m, "left_wall")
-            .unwrap();
+    let (hit, desc) = compute_mirror_reflection_point(
+        geom.dims_m,
+        geom.speaker_l_m,
+        geom.listener_m,
+        "left_wall",
+    )
+    .unwrap();
     assert!(hit[0].abs() < 1e-9);
     assert!(desc.contains("Left wall"));
     // Snell's law: dy1/dx1 == dy2/dx2
     let dy1 = (hit[1] - geom.speaker_l_m[1]).abs() / geom.speaker_l_m[0];
     let dy2 = (geom.listener_m[1] - hit[1]).abs() / geom.listener_m[0];
-    assert!((dy1 - dy2).abs() < 1e-6, "mirror point violated Snell's law: {dy1} vs {dy2}");
+    assert!(
+        (dy1 - dy2).abs() < 1e-6,
+        "mirror point violated Snell's law: {dy1} vs {dy2}"
+    );
 
     // Bounded move advisor + treatment advisor (Workstream D):
     let bounds = MoveBoundsConfig::default();
@@ -312,14 +341,20 @@ fn five_method_fusion_attributes_modal_and_reflection_causes_and_bounds_moves() 
     assert!(!advice.problems.is_empty());
     assert!(!advice.treatment_suggestions.is_empty());
     // Must suggest BOTH a BroadbandAbsorber on left_wall AND a BassTrap for the 68.6 Hz mode!
-    assert!(advice
-        .treatment_suggestions
-        .iter()
-        .any(|t| t.kind == TreatmentKind::BroadbandAbsorber && t.surface == "left_wall" && !t.verified));
-    assert!(advice
-        .treatment_suggestions
-        .iter()
-        .any(|t| t.kind == TreatmentKind::BassTrap && !t.verified));
+    assert!(
+        advice
+            .treatment_suggestions
+            .iter()
+            .any(|t| t.kind == TreatmentKind::BroadbandAbsorber
+                && t.surface == "left_wall"
+                && !t.verified)
+    );
+    assert!(
+        advice
+            .treatment_suggestions
+            .iter()
+            .any(|t| t.kind == TreatmentKind::BassTrap && !t.verified)
+    );
 
     // Every move suggestion must strictly respect hard Euclidean displacement bounds and stay unverified!
     for mv in &advice.move_suggestions {
@@ -339,8 +374,22 @@ fn five_method_fusion_attributes_modal_and_reflection_causes_and_bounds_moves() 
 
     // Export ap.room_profile/2 and verify both /2 round-trip and /1 backward compatibility!
     let set = MeasurementSet {
-        left: vec![make_meas("L", Channel::Left, sr, ir_l, Some("main"), Some(geom.listener_m))],
-        right: vec![make_meas("R", Channel::Right, sr, ir_r, Some("main"), Some(geom.listener_m))],
+        left: vec![make_meas(
+            "L",
+            Channel::Left,
+            sr,
+            ir_l,
+            Some("main"),
+            Some(geom.listener_m),
+        )],
+        right: vec![make_meas(
+            "R",
+            Channel::Right,
+            sr,
+            ir_r,
+            Some("main"),
+            Some(geom.listener_m),
+        )],
         unassigned: vec![],
     };
     let mut cfg = RoomfirConfig::default();
@@ -366,7 +415,10 @@ fn five_method_fusion_attributes_modal_and_reflection_causes_and_bounds_moves() 
     assert_eq!(manifest.schema, ROOM_PROFILE_SCHEMA);
     assert!(manifest.advice.is_some());
     assert_eq!(manifest.measurements.len(), 2);
-    assert_eq!(manifest.measurements[0].position_m, Some([2.00, 2.50, 1.00]));
+    assert_eq!(
+        manifest.measurements[0].position_m,
+        Some([2.00, 2.50, 1.00])
+    );
     let md_text = fs::read_to_string(&paths.report_md).unwrap();
     assert!(md_text.contains("Suggested Position Changes (Predicted — Unverified)"));
     assert!(md_text.contains("Suggested Acoustic Treatment (Predicted — Unverified)"));
@@ -422,7 +474,8 @@ fn coordinate_weighted_spatial_average_and_measurement_plan_work_with_and_withou
     }
 
     // Without geometry, degrades gracefully to relative offsets around [0, 0, 0].
-    let rel_plan = build_measurement_plan(None, MeasurementPlanGoal::SpatialAverage, &[], &[]).unwrap();
+    let rel_plan =
+        build_measurement_plan(None, MeasurementPlanGoal::SpatialAverage, &[], &[]).unwrap();
     assert!(rel_plan.steps.len() >= 5);
     assert!(!rel_plan.steps[0].coordinates_absolute);
 }
@@ -431,18 +484,44 @@ fn coordinate_weighted_spatial_average_and_measurement_plan_work_with_and_withou
 fn interactive_panel_experiment_ranks_effective_placement_above_ineffective_spot() {
     let geom = textbook_room();
     let pred_refl = predict_shoebox_reflections(&geom).unwrap();
-    let left_wall = pred_refl.left.iter().find(|r| r.surface == "left_wall").unwrap();
+    let left_wall = pred_refl
+        .left
+        .iter()
+        .find(|r| r.surface == "left_wall")
+        .unwrap();
 
     let sr = 48_000u32;
     // Baseline: strong left_wall reflection (0.40) + lingering 68.6 Hz mode.
-    let base_l = synth_room_ir_with_mode_and_reflection(sr, 68.6, 0.045, 0.22, left_wall.delay_ms, 0.40);
-    let base_r = synth_room_ir_with_mode_and_reflection(sr, 68.6, 0.040, 0.20, left_wall.delay_ms + 1.0, 0.25);
+    let base_l =
+        synth_room_ir_with_mode_and_reflection(sr, 68.6, 0.045, 0.22, left_wall.delay_ms, 0.40);
+    let base_r = synth_room_ir_with_mode_and_reflection(
+        sr,
+        68.6,
+        0.040,
+        0.20,
+        left_wall.delay_ms + 1.0,
+        0.25,
+    );
 
     let grid = LogFreqGrid::standard_audio();
     let arr_l = find_direct_arrival(&base_l, None).unwrap();
-    let fdw_l = compute_fdw_spectrum(&base_l, sr, arr_l.peak_index, &grid, &FdwConfig::default()).unwrap();
-    let dec_l = analyze_decay(&base_l, sr, arr_l.peak_index, &grid, &DecayConfig::default()).unwrap();
-    let bass_l = analyze_bass(&grid.freqs_hz, &fdw_l.mag_db, Some(&dec_l), &ResonanceConfig::default()).unwrap();
+    let fdw_l =
+        compute_fdw_spectrum(&base_l, sr, arr_l.peak_index, &grid, &FdwConfig::default()).unwrap();
+    let dec_l = analyze_decay(
+        &base_l,
+        sr,
+        arr_l.peak_index,
+        &grid,
+        &DecayConfig::default(),
+    )
+    .unwrap();
+    let bass_l = analyze_bass(
+        &grid.freqs_hz,
+        &fdw_l.mag_db,
+        Some(&dec_l),
+        &ResonanceConfig::default(),
+    )
+    .unwrap();
     let etc_l = analyze_reflections(&base_l, sr).unwrap();
     let matches_l = compare_etc_to_geometry(&etc_l, &pred_refl.left, 1.5);
     let fused_l = detect_room_resonances_with_geometry(
@@ -457,7 +536,16 @@ fn interactive_panel_experiment_ranks_effective_placement_above_ineffective_spot
         Some(Channel::Left),
         Some(&matches_l),
     );
-    let advice = build_room_advice(&geom, &fused_l, &[], &matches_l, &[], &[], &MoveBoundsConfig::default()).unwrap();
+    let advice = build_room_advice(
+        &geom,
+        &fused_l,
+        &[],
+        &matches_l,
+        &[],
+        &[],
+        &MoveBoundsConfig::default(),
+    )
+    .unwrap();
 
     let mut exp = plan_panel_experiment(&geom, &advice, 1, 4, &[]).unwrap();
     assert!(exp.candidates.len() >= 2, "expected >= 2 panel candidates");
@@ -475,7 +563,8 @@ fn interactive_panel_experiment_ranks_effective_placement_above_ineffective_spot
         .clone();
 
     // Candidate 1 (good spot): panel cuts left_wall reflection from 0.40 -> 0.08 (-14 dB!)
-    let good_l = synth_room_ir_with_mode_and_reflection(sr, 68.6, 0.040, 0.20, left_wall.delay_ms, 0.08);
+    let good_l =
+        synth_room_ir_with_mode_and_reflection(sr, 68.6, 0.040, 0.20, left_wall.delay_ms, 0.08);
     let m_good = evaluate_panel_candidate_from_irs(
         &base_l, &base_r, &good_l, &base_r, sr, &geom, &c_good, 0.0,
     )
@@ -494,7 +583,10 @@ fn interactive_panel_experiment_ranks_effective_placement_above_ineffective_spot
     record_panel_candidate_result(&mut exp, &c_other.candidate_id, m_other, 2).unwrap();
     record_panel_candidate_result(&mut exp, &c_good.candidate_id, m_good, 2).unwrap();
 
-    assert_eq!(exp.winner_candidate_id.as_deref(), Some(c_good.candidate_id.as_str()));
+    assert_eq!(
+        exp.winner_candidate_id.as_deref(),
+        Some(c_good.candidate_id.as_str())
+    );
     assert_eq!(exp.results[0].rank, 1);
     assert!(exp.results[0].verified);
 
@@ -507,10 +599,12 @@ fn interactive_panel_experiment_ranks_effective_placement_above_ineffective_spot
     let _ = fs::remove_file(&state_path);
 
     let round2 = plan_panel_experiment(&geom, &advice, 2, 4, &[c_good.clone()]).unwrap();
-    assert!(round2
-        .candidates
-        .iter()
-        .all(|c| c.surface != c_good.surface || c.location_m != c_good.location_m));
+    assert!(
+        round2
+            .candidates
+            .iter()
+            .all(|c| c.surface != c_good.surface || c.location_m != c_good.location_m)
+    );
 }
 
 #[test]
@@ -522,8 +616,16 @@ fn review2_m2_m4_m5_p6_f6_panel_modes_etc_advisor_and_sbir() {
 
     let geom = textbook_room();
     let pred_refl = predict_shoebox_reflections(&geom).unwrap();
-    let left_wall = pred_refl.left.iter().find(|r| r.surface == "left_wall").unwrap();
-    let back_wall = pred_refl.left.iter().find(|r| r.surface == "back_wall").unwrap();
+    let left_wall = pred_refl
+        .left
+        .iter()
+        .find(|r| r.surface == "left_wall")
+        .unwrap();
+    let back_wall = pred_refl
+        .left
+        .iter()
+        .find(|r| r.surface == "back_wall")
+        .unwrap();
     let sr = 48_000u32;
 
     // Helper: IR with direct impulse + two controllable wall reflections.
@@ -559,7 +661,14 @@ fn review2_m2_m4_m5_p6_f6_panel_modes_etc_advisor_and_sbir() {
     )
     .unwrap();
     let m_absorbed = evaluate_panel_candidate_from_irs(
-        &base_l, &base_l, &absorbed_l, &base_l, sr, &geom, &cand_lw, 0.0,
+        &base_l,
+        &base_l,
+        &absorbed_l,
+        &base_l,
+        sr,
+        &geom,
+        &cand_lw,
+        0.0,
     )
     .unwrap();
     assert!(
@@ -638,13 +747,28 @@ fn review2_m2_m4_m5_p6_f6_panel_modes_etc_advisor_and_sbir() {
     assert!(matches_1to1[1].measured_delay_ms.is_none());
 
     // P6: AcousticProblem.measured separates measured ETC matches from pure SBIR/image predictions.
-    let advice = build_room_advice(&geom, &[], &[], &matches_1to1, &[], &[], &MoveBoundsConfig::default()).unwrap();
+    let advice = build_room_advice(
+        &geom,
+        &[],
+        &[],
+        &matches_1to1,
+        &[],
+        &[],
+        &MoveBoundsConfig::default(),
+    )
+    .unwrap();
     assert!(
-        advice.problems.iter().any(|p| p.measured && matches!(p.cause, ResonanceCause::Reflection { .. })),
+        advice
+            .problems
+            .iter()
+            .any(|p| p.measured && matches!(p.cause, ResonanceCause::Reflection { .. })),
         "P6: matched ETC reflection must have measured=true"
     );
     assert!(
-        advice.problems.iter().any(|p| !p.measured && matches!(p.cause, ResonanceCause::Sbir { .. })),
+        advice
+            .problems
+            .iter()
+            .any(|p| !p.measured && matches!(p.cause, ResonanceCause::Sbir { .. })),
         "P6: pure SBIR prediction must have measured=false"
     );
 
@@ -710,9 +834,16 @@ fn review_room1_sbir_cost_includes_near_wall_above_260hz_and_avoids_sub45hz_bias
                     "ROOM-1: SBIR delta must not come from sub-45 Hz far-wall pair: {d:?}"
                 );
                 assert!(
-                    ["left_wall", "right_wall", "front_wall", "back_wall", "floor", "ceiling"]
-                        .iter()
-                        .any(|s| d.problem_label == format!("SBIR ({s})")),
+                    [
+                        "left_wall",
+                        "right_wall",
+                        "front_wall",
+                        "back_wall",
+                        "floor",
+                        "ceiling"
+                    ]
+                    .iter()
+                    .any(|s| d.problem_label == format!("SBIR ({s})")),
                     "ROOM-1: invalid SBIR surface label: {d:?}"
                 );
             }

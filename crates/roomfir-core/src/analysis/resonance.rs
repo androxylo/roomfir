@@ -8,9 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::db_to_power;
 use crate::analysis::decay::{DecayAnalysis, local_log_median};
 use crate::analysis::harmonics::HarmonicAnalysis;
-use crate::analysis::modes::{
-    DEFAULT_MODAL_FMAX_HZ, ModeKind, match_nearest_mode, predict_modes,
-};
+use crate::analysis::modes::{DEFAULT_MODAL_FMAX_HZ, ModeKind, match_nearest_mode, predict_modes};
 use crate::analysis::phase::PhaseAnalysis;
 use crate::analysis::reflections::GeometryReflectionMatch;
 use crate::analysis::sbir::{DEFAULT_SBIR_FMAX_HZ, match_sbir, predict_sbir_for_channel};
@@ -136,7 +134,9 @@ pub fn analyze_bass(
     cfg: &ResonanceConfig,
 ) -> Result<BassAnalysis, String> {
     if freqs_hz.len() != mag_db.len() || freqs_hz.len() < 4 {
-        return Err("bass analysis requires matching frequency/magnitude arrays (>= 4 bins)".to_string());
+        return Err(
+            "bass analysis requires matching frequency/magnitude arrays (>= 4 bins)".to_string(),
+        );
     }
     // Guard mismatched decay grid instead of silently mispairing bins (D8).
     if let Some(d) = decay {
@@ -149,7 +149,12 @@ pub fn analyze_bass(
     }
 
     // 1. Midband reference SPL (median over [200, 1000] Hz).
-    let midband_ref_db = median_in_range(freqs_hz, mag_db, cfg.midband_ref_range_hz.0, cfg.midband_ref_range_hz.1);
+    let midband_ref_db = median_in_range(
+        freqs_hz,
+        mag_db,
+        cfg.midband_ref_range_hz.0,
+        cfg.midband_ref_range_hz.1,
+    );
 
     // 2. Smooth at 1/6-octave so isolated narrow room nulls do not fool the LF -6 dB rolloff
     //    estimate (handled by `recovers_below`) while strong narrow bass modes (~50 Hz) do not
@@ -269,8 +274,14 @@ pub fn analyze_bass(
 
     // 4. Dedicated dual sub-100 Hz resonance finder (including iterative sub-50 Hz search below
     //    any penalized ~50 Hz resonance, even on the natural LF rolloff slope!).
-    let (sub_100_resonances, sub_50_resonance, sub_100_pair) =
-        detect_sub100_dual_resonances(freqs_hz, &fine_smooth, decay, midband_ref_db, lf_rolloff_hz, cfg);
+    let (sub_100_resonances, sub_50_resonance, sub_100_pair) = detect_sub100_dual_resonances(
+        freqs_hz,
+        &fine_smooth,
+        decay,
+        midband_ref_db,
+        lf_rolloff_hz,
+        cfg,
+    );
 
     // Ensure any newly discovered prominent ~45-95 Hz sub-100 Hz resonance is also represented in
     // `resonances` so anti-boom penalty covers it (e.g. a 50 Hz resonance on a 3-way speaker).
@@ -317,7 +328,11 @@ fn detect_sub100_dual_resonances(
     midband_ref_db: f64,
     lf_rolloff_hz: f64,
     cfg: &ResonanceConfig,
-) -> (Vec<BassResonance>, Option<BassResonance>, Option<Sub100ResonancePair>) {
+) -> (
+    Vec<BassResonance>,
+    Option<BassResonance>,
+    Option<Sub100ResonancePair>,
+) {
     let n = freqs_hz.len();
     let mut found: Vec<BassResonance> = Vec::new();
     let local_base = local_log_median(freqs_hz, fine_smooth, 0.35);
@@ -338,7 +353,9 @@ fn detect_sub100_dual_resonances(
             min_r = min_r.min(curve[k]);
         }
         let saddle_ref = 0.5 * (min_l + min_r);
-        (curve[idx] - saddle_ref).max(curve[idx] - local_base[idx]).max(0.0)
+        (curve[idx] - saddle_ref)
+            .max(curve[idx] - local_base[idx])
+            .max(0.0)
     };
 
     // Pass 1: find all distinct peaks in [max(18, lf_rolloff*0.45) .. 98 Hz] with >= 2.0 dB prominence.
@@ -417,9 +434,7 @@ fn detect_sub100_dual_resonances(
 
     for (idx, prom) in raw_peaks {
         let f = freqs_hz[idx];
-        let too_close = found
-            .iter()
-            .any(|r| (f / r.freq_hz).log2().abs() < 0.28);
+        let too_close = found.iter().any(|r| (f / r.freq_hz).log2().abs() < 0.28);
         if !too_close {
             found.push(make_res(idx, prom));
         }
@@ -427,17 +442,16 @@ fn detect_sub100_dual_resonances(
 
     // Pass 2: Penalize any ~44–65 Hz resonance and keep searching strictly BELOW it (18..44 Hz)
     // on a rolloff-detrended curve so a lower enclosure/port resonance isn't hidden on the slope!
-    let mut sub_50_resonance = found
-        .iter()
-        .copied()
-        .find(|r| r.freq_hz < 44.0);
+    let mut sub_50_resonance = found.iter().copied().find(|r| r.freq_hz < 44.0);
 
     if sub_50_resonance.is_none() {
         let upper_50 = found
             .iter()
             .find(|r| (44.0..=68.0).contains(&r.freq_hz))
             .copied();
-        let search_hi = upper_50.map(|r| (r.freq_hz * 0.78).min(44.0)).unwrap_or(44.0);
+        let search_hi = upper_50
+            .map(|r| (r.freq_hz * 0.78).min(44.0))
+            .unwrap_or(44.0);
         // Detrend smooth 2nd-order Butterworth LF rolloff below lf_rolloff_hz before scanning!
         let lf_corner = (lf_rolloff_hz * 3.0_f64.powf(0.25)).max(15.0);
         let mut detrended = vec![0.0_f64; n];
@@ -470,7 +484,10 @@ fn detect_sub100_dual_resonances(
         if let Some((idx, prom)) = best_sub {
             let r = make_res(idx, prom);
             sub_50_resonance = Some(r);
-            if !found.iter().any(|x| (r.freq_hz / x.freq_hz).log2().abs() < 0.25) {
+            if !found
+                .iter()
+                .any(|x| (r.freq_hz / x.freq_hz).log2().abs() < 0.25)
+            {
                 found.push(r);
             }
         }
@@ -507,13 +524,14 @@ fn detect_sub100_dual_resonances(
                 // Down-weight deep sub-rolloff pairs where the valley lies >12 dB below midband
                 // (still selectable if it's the only < 100 Hz pair!).
                 let valley_level_rel = val_db - midband_ref_db;
-                let passband_weight = if valley_hz >= lf_rolloff_hz * 0.85 && valley_level_rel >= -12.0 {
-                    2.0
-                } else if valley_level_rel >= -15.0 {
-                    1.0
-                } else {
-                    0.35
-                };
+                let passband_weight =
+                    if valley_hz >= lf_rolloff_hz * 0.85 && valley_level_rel >= -12.0 {
+                        2.0
+                    } else if valley_level_rel >= -15.0 {
+                        1.0
+                    } else {
+                        0.35
+                    };
                 let score = depth * passband_weight;
                 let candidate = Sub100ResonancePair {
                     low_res: low,
@@ -558,8 +576,7 @@ pub fn estimate_lf_corner_with_source(
     let in_room_hz = estimate_lf_rolloff_hz(freqs_hz, &smooth6, midband_ref_db, cfg);
     let bass_ref_db = median_in_range(freqs_hz, &smooth6, 60.0, 180.0);
     let fitted_fc = estimate_hp2_lf_corner_hz(freqs_hz, &smooth6, midband_ref_db, bass_ref_db);
-    let room_gain_masked =
-        bass_ref_db > midband_ref_db + 1.5 || in_room_hz <= freqs_hz[0] + 1.0;
+    let room_gain_masked = bass_ref_db > midband_ref_db + 1.5 || in_room_hz <= freqs_hz[0] + 1.0;
     if room_gain_masked
         && let Some(fc) = fitted_fc
         && fc > in_room_hz + 1.0
@@ -698,10 +715,7 @@ pub enum ResonanceCause {
         predicted_hz: f64,
     },
     /// Early boundary reflection comb-filtering matched via ETC image-source delay.
-    Reflection {
-        surface: String,
-        delay_ms: f64,
-    },
+    Reflection { surface: String, delay_ms: f64 },
     /// Geometry absent or no single physical mechanism matched within tolerance.
     #[default]
     Unknown,
@@ -787,8 +801,12 @@ pub fn detect_room_resonances_with_geometry(
         .and_then(|g| predict_modes(g, DEFAULT_MODAL_FMAX_HZ).ok())
         .unwrap_or_default();
     let sbir_preds = match (geometry, channel) {
-        (Some(g), Some(ch)) => predict_sbir_for_channel(g, ch, DEFAULT_SBIR_FMAX_HZ).unwrap_or_default(),
-        (Some(g), None) => predict_sbir_for_channel(g, Channel::Left, DEFAULT_SBIR_FMAX_HZ).unwrap_or_default(),
+        (Some(g), Some(ch)) => {
+            predict_sbir_for_channel(g, ch, DEFAULT_SBIR_FMAX_HZ).unwrap_or_default()
+        }
+        (Some(g), None) => {
+            predict_sbir_for_channel(g, Channel::Left, DEFAULT_SBIR_FMAX_HZ).unwrap_or_default()
+        }
         _ => Vec::new(),
     };
     // Collect candidate resonance frequencies from all independent methods across 18..400 Hz.
@@ -831,10 +849,7 @@ pub fn detect_room_resonances_with_geometry(
     // Cluster nearby detections within 1/5 octave (15%) into unified physical modes.
     let mut clusters: Vec<f64> = Vec::new();
     for f in seed_freqs {
-        if !clusters
-            .iter()
-            .any(|&c| (f / c).log2().abs() < 0.20)
-        {
+        if !clusters.iter().any(|&c| (f / c).log2().abs() < 0.20) {
             clusters.push(f);
         }
     }
@@ -963,7 +978,8 @@ pub fn detect_room_resonances_with_geometry(
                         if d_ms >= 1.0 && lvl >= -20.0 {
                             let f_comb = 1_000.0 / d_ms;
                             let k = (resolved_freq_hz / f_comb).round().max(1.0);
-                            let rel_err = ((resolved_freq_hz - k * f_comb).abs()) / resolved_freq_hz;
+                            let rel_err =
+                                ((resolved_freq_hz - k * f_comb).abs()) / resolved_freq_hz;
                             if rel_err <= 0.08 {
                                 return Some((gm, d_ms, lvl));
                             }
@@ -993,7 +1009,8 @@ pub fn detect_room_resonances_with_geometry(
             || decay_excess_db >= 6.0;
 
         let dampening_applied_db = correction_db.and_then(|c| c.get(resolved_idx).copied());
-        let measured_reduction_db = active_minus_bypass_db.and_then(|d| d.get(resolved_idx).copied());
+        let measured_reduction_db =
+            active_minus_bypass_db.and_then(|d| d.get(resolved_idx).copied());
 
         fused.push(FusedRoomResonance {
             freq_hz: resolved_freq_hz,

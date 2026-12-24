@@ -33,12 +33,14 @@ use support::xo_synth::{
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "roomfir_x7_{tag}_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    )
-    .replace(['(', ')', ' '], "_"));
+    let p = std::env::temp_dir().join(
+        format!(
+            "roomfir_x7_{tag}_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )
+        .replace(['(', ')', ' '], "_"),
+    );
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
@@ -504,11 +506,23 @@ fn end_to_end_four_state_iteration_verdicts_hypothesis_and_problem_lifecycle() {
 
     // Sticky status test: mark a problem Accepted -> subsequent comparisons never overwrite it
     let pid = ledger_after.problems[0].id.clone();
-    update_problem_status(&store, &pid, ProblemStatus::Accepted, Some("ok by ear".into()), AuthorKind::Human).unwrap();
+    update_problem_status(
+        &store,
+        &pid,
+        ProblemStatus::Accepted,
+        Some("ok by ear".into()),
+        AuthorKind::Human,
+    )
+    .unwrap();
     let _ = compare_measurements(&store, &s3_sum, &s5_sum, false, None, AuthorKind::Mcp).unwrap();
     let ledger_sticky = load_problems_ledger(&store).unwrap();
     assert_eq!(
-        ledger_sticky.problems.iter().find(|p| p.id == pid).unwrap().status,
+        ledger_sticky
+            .problems
+            .iter()
+            .find(|p| p.id == pid)
+            .unwrap()
+            .status,
         ProblemStatus::Accepted
     );
 
@@ -627,10 +641,22 @@ fn contradicted_hypothesis_control_band_violation_session_drift_and_d12_pair_iso
     let comp = compare_measurements(&store, &m_a, &m_b, false, None, AuthorKind::Mcp)
         .unwrap()
         .value;
-    assert_eq!(comp.hypothesis_check[0].result, HypothesisResult::Contradicted);
-    assert!(!comp.anomalies.is_empty(), "contradicted expectation must raise anomaly");
-    assert!(!comp.normalization.as_ref().unwrap().ok, "mic tilt must fail control-band check");
-    assert!(comp.session_check.as_ref().unwrap().drifted, "session naked drift must be detected");
+    assert_eq!(
+        comp.hypothesis_check[0].result,
+        HypothesisResult::Contradicted
+    );
+    assert!(
+        !comp.anomalies.is_empty(),
+        "contradicted expectation must raise anomaly"
+    );
+    assert!(
+        !comp.normalization.as_ref().unwrap().ok,
+        "mic tilt must fail control-band check"
+    );
+    assert!(
+        comp.session_check.as_ref().unwrap().drifted,
+        "session naked drift must be detected"
+    );
     assert_eq!(comp.confidence, ConfidenceLevel::Low);
 
     // Comparability guard refuses mismatched positions
@@ -885,9 +911,10 @@ fn r5_review_fixes_solo_norm_verdict_not_comparable_recurrence_and_idempotence()
         None,
         "P1",
     );
-    let cmp_order = compare_measurements(&store, &m_sum_wt, &m_sum_tw, false, None, AuthorKind::Mcp)
-        .unwrap()
-        .value;
+    let cmp_order =
+        compare_measurements(&store, &m_sum_wt, &m_sum_tw, false, None, AuthorKind::Mcp)
+            .unwrap()
+            .value;
     assert_ne!(
         cmp_order.verdict,
         VerdictKind::NotComparable,
@@ -930,7 +957,9 @@ fn r5_review_fixes_solo_norm_verdict_not_comparable_recurrence_and_idempotence()
         AuthorKind::Cli,
     )
     .unwrap();
-    assert!(d1_again.new.is_empty() && d1_again.improved.is_empty() && d1_again.regressed.is_empty());
+    assert!(
+        d1_again.new.is_empty() && d1_again.improved.is_empty() && d1_again.regressed.is_empty()
+    );
 
     // Resolve on S0003
     let d2 = reconcile_detected_problems(
@@ -956,8 +985,15 @@ fn r5_review_fixes_solo_norm_verdict_not_comparable_recurrence_and_idempotence()
         AuthorKind::Cli,
     )
     .unwrap();
-    assert_eq!(d3.regressed.len(), 1, "D-6: recurring resolved ShallowNull must be Regressed: {d3:?}");
-    assert!(d3.improved.is_empty(), "D-6: recurring ShallowNull must NOT be Improving");
+    assert_eq!(
+        d3.regressed.len(),
+        1,
+        "D-6: recurring resolved ShallowNull must be Regressed: {d3:?}"
+    );
+    assert!(
+        d3.improved.is_empty(),
+        "D-6: recurring ShallowNull must NOT be Improving"
+    );
 
     // D-7: DataQuality higher SNR is Improving
     let dq1 = DetectedProblem {
@@ -973,9 +1009,31 @@ fn r5_review_fixes_solo_norm_verdict_not_comparable_recurrence_and_idempotence()
     };
     let mut dq2 = dq1.clone();
     dq2.value = 14.0; // higher SNR = better!
-    reconcile_detected_problems(&store, ProblemSide::Left, Some("S0001"), "M0010", &[dq1], &[ProblemKind::DataQuality], AuthorKind::Cli).unwrap();
-    let dq_delta = reconcile_detected_problems(&store, ProblemSide::Left, Some("S0003"), "M0011", &[dq2], &[ProblemKind::DataQuality], AuthorKind::Cli).unwrap();
-    assert_eq!(dq_delta.improved.len(), 1, "D-7: higher SNR DataQuality must be Improving: {dq_delta:?}");
+    reconcile_detected_problems(
+        &store,
+        ProblemSide::Left,
+        Some("S0001"),
+        "M0010",
+        &[dq1],
+        &[ProblemKind::DataQuality],
+        AuthorKind::Cli,
+    )
+    .unwrap();
+    let dq_delta = reconcile_detected_problems(
+        &store,
+        ProblemSide::Left,
+        Some("S0003"),
+        "M0011",
+        &[dq2],
+        &[ProblemKind::DataQuality],
+        AuthorKind::Cli,
+    )
+    .unwrap();
+    assert_eq!(
+        dq_delta.improved.len(),
+        1,
+        "D-7: higher SNR DataQuality must be Improving: {dq_delta:?}"
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -1001,7 +1059,9 @@ fn r2_step5_solo_lpad_verdict_dev_rms_hypothesis_problem_collision_stale_guard_a
         &store,
         &root,
         "d2_tw0.wav",
-        &synthesize_ir(48_000, 16_384, 512, true, |f| spk_base.eval_solo("tweeter", f)),
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_base.eval_solo("tweeter", f)
+        }),
         Side::Left,
         Some("S0001"),
         "SE0001",
@@ -1033,7 +1093,9 @@ fn r2_step5_solo_lpad_verdict_dev_rms_hypothesis_problem_collision_stale_guard_a
         &store,
         &root,
         "d2_twdn.wav",
-        &synthesize_ir(48_000, 16_384, 512, true, |f| spk_down3.eval_solo("tweeter", f)),
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_down3.eval_solo("tweeter", f)
+        }),
         Side::Left,
         Some(&s3.id),
         "SE0001",
@@ -1047,7 +1109,9 @@ fn r2_step5_solo_lpad_verdict_dev_rms_hypothesis_problem_collision_stale_guard_a
         &store,
         &root,
         "d2_twdr.wav",
-        &synthesize_ir(48_000, 16_384, 512, true, |f| spk_drift04.eval_solo("tweeter", f)),
+        &synthesize_ir(48_000, 16_384, 512, true, |f| {
+            spk_drift04.eval_solo("tweeter", f)
+        }),
         Side::Left,
         Some("S0001"),
         "SE0001",
@@ -1067,9 +1131,10 @@ fn r2_step5_solo_lpad_verdict_dev_rms_hypothesis_problem_collision_stale_guard_a
         "D2-1: pure -3 dB L-pad level shift on solo must NOT score Regressed/Mixed: {:?}",
         cmp_dn.bands
     );
-    let cmp_drift = compare_measurements(&store, &m_tw_0, &m_tw_drift, false, None, AuthorKind::Cli)
-        .unwrap()
-        .value;
+    let cmp_drift =
+        compare_measurements(&store, &m_tw_0, &m_tw_drift, false, None, AuthorKind::Cli)
+            .unwrap()
+            .value;
     assert_eq!(
         cmp_drift.verdict,
         VerdictKind::NoSignificantChange,
@@ -1137,10 +1202,16 @@ fn r2_step5_solo_lpad_verdict_dev_rms_hypothesis_problem_collision_stale_guard_a
         None,
         "P1",
     );
-    let cmp_hyp =
-        compare_measurements(&store, &m_sum_quiet, &m_sum_flat, false, None, AuthorKind::Cli)
-            .unwrap()
-            .value;
+    let cmp_hyp = compare_measurements(
+        &store,
+        &m_sum_quiet,
+        &m_sum_flat,
+        false,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
     assert_eq!(cmp_hyp.hypothesis_check.len(), 1);
     assert_eq!(
         cmp_hyp.hypothesis_check[0].result,
@@ -1195,10 +1266,9 @@ fn r2_step5_solo_lpad_verdict_dev_rms_hypothesis_problem_collision_stale_guard_a
     .value[0]
         .id
         .clone();
-    let cmp_fir =
-        compare_measurements(&store, &m_sum_flat, &m_fir, false, None, AuthorKind::Cli)
-            .unwrap()
-            .value;
+    let cmp_fir = compare_measurements(&store, &m_sum_flat, &m_fir, false, None, AuthorKind::Cli)
+        .unwrap()
+        .value;
     assert_eq!(
         cmp_fir.verdict,
         VerdictKind::NotComparable,
@@ -1243,7 +1313,10 @@ fn r2_step5_solo_lpad_verdict_dev_rms_hypothesis_problem_collision_stale_guard_a
         2,
         "D2-3: two overlapping peaks in one digest must open 2 distinct problems: {d_two:?}"
     );
-    assert!(d_two.improved.is_empty(), "D2-3: must not self-match as improved");
+    assert!(
+        d_two.improved.is_empty(),
+        "D2-3: must not self-match as improved"
+    );
 
     // 5. D2-5: resolving on M0051 then re-reconciling older M0050 must NOT reopen as Regressed!
     let d_res = reconcile_detected_problems(
@@ -1423,7 +1496,11 @@ fn r3_step6_summed_crossover_tag_gating_unobservable_ledger_stopband_and_rebuild
     let iter_rep =
         evaluate_iteration_verdict(&store, Side::Left, "S0001", &s3.id, "P1", AuthorKind::Cli)
             .unwrap();
-    assert_eq!(iter_rep.comparisons.len(), 1, "D3-1: iteration verdict must match summed None vs Some(X1)");
+    assert_eq!(
+        iter_rep.comparisons.len(),
+        1,
+        "D3-1: iteration verdict must match summed None vs Some(X1)"
+    );
 
     // 2. G3-4 / D3-9: Ungated vs 4.5 ms gated comparison MUST be NotComparable (unless forced)!
     let m_gated = import_ir(
@@ -1449,7 +1526,11 @@ fn r3_step6_summed_crossover_tag_gating_unobservable_ledger_stopband_and_rebuild
         angle_deg: Some(0.0),
     });
     std::fs::write(
-        store.root().join("measurements").join(&m_gated).join("meta.yaml"),
+        store
+            .root()
+            .join("measurements")
+            .join(&m_gated)
+            .join("meta.yaml"),
         serde_yaml::to_string(&meta_g).unwrap(),
     )
     .unwrap();
@@ -1457,7 +1538,11 @@ fn r3_step6_summed_crossover_tag_gating_unobservable_ledger_stopband_and_rebuild
         .unwrap()
         .digest;
     assert!(
-        !dig_g.quality.reasons.iter().any(|r| r.contains("mic calibration state is")),
+        !dig_g
+            .quality
+            .reasons
+            .iter()
+            .any(|r| r.contains("mic calibration state is")),
         "G3-10: applied mic.cal='7211809.txt' must not report Unknown mic cal: {:?}",
         dig_g.quality.reasons
     );
@@ -1499,7 +1584,8 @@ fn r3_step6_summed_crossover_tag_gating_unobservable_ledger_stopband_and_rebuild
     )
     .unwrap();
     let bands = derive_band_plan(&proj);
-    let delta_g = reconcile_problems_for_digest(&store, &dig_g, &proj, &bands, AuthorKind::Cli).unwrap();
+    let delta_g =
+        reconcile_problems_for_digest(&store, &dig_g, &proj, &bands, AuthorKind::Cli).unwrap();
     assert!(
         delta_g.resolved.is_empty(),
         "G3-1/D3-7: 4.5 ms gated capture (>=333 Hz) must NOT resolve 70-140 Hz LF problem! delta={delta_g:?}"

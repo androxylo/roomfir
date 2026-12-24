@@ -33,12 +33,14 @@ use support::xo_synth::{
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "roomfir_x4_{tag}_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    )
-    .replace(['(', ')', ' '], "_"));
+    let p = std::env::temp_dir().join(
+        format!(
+            "roomfir_x4_{tag}_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )
+        .replace(['(', ')', ' '], "_"),
+    );
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
@@ -179,9 +181,16 @@ fn make_store_with_2way(root: &std::path::Path) -> XoProjectStore {
         ways,
     };
 
-    XoProjectStore::init(root, "x4-proj", proj, Some(left_base), None, AuthorKind::Cli)
-        .unwrap()
-        .value
+    XoProjectStore::init(
+        root,
+        "x4-proj",
+        proj,
+        Some(left_base),
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value
 }
 
 fn base_mapping(kind: MeasurementKind, active_ways: Vec<&str>) -> ImportMappingItem {
@@ -264,13 +273,21 @@ fn ingest_session_dedup_effective_polarity_d10_d11_and_rejections() {
 
     let fr_tw_unsafe = sample_frequency_response(&grid_full, |f| tw.acoustic_response(f));
     let tw_unsafe_frd = root.join("tweeter_naked_unsafe.frd");
-    std::fs::write(&tw_unsafe_frd, format_rew_fr_txt("tw unsafe", &fr_tw_unsafe)).unwrap();
+    std::fs::write(
+        &tw_unsafe_frd,
+        format_rew_fr_txt("tw unsafe", &fr_tw_unsafe),
+    )
+    .unwrap();
 
     let wf_zma = root.join("woofer_imp.zma");
     let mut zma_buf = String::new();
     for &f in &[20.0, 42.0, 100.0, 1000.0, 10_000.0] {
         let z = DriverModel::default_woofer().impedance(f);
-        zma_buf.push_str(&format!("{f:.2} {:.4} {:.2}\n", z.norm(), z.arg().to_degrees()));
+        zma_buf.push_str(&format!(
+            "{f:.2} {:.4} {:.2}\n",
+            z.norm(),
+            z.arg().to_degrees()
+        ));
     }
     std::fs::write(&wf_zma, zma_buf).unwrap();
 
@@ -300,24 +317,40 @@ fn ingest_session_dedup_effective_polarity_d10_d11_and_rejections() {
     // flips it to effective Normal!
     let mut m_null = base_mapping(MeasurementKind::NullReverse, vec!["woofer", "tweeter"]);
     m_null.crossover = Some("X1".into());
-    m_null.polarity_override.insert("tweeter".into(), Polarity::Normal);
+    m_null
+        .polarity_override
+        .insert("tweeter".into(), Polarity::Normal);
     let r_null = import_measurements(&store, &null_txt, &[m_null], AuthorKind::Mcp).unwrap();
-    assert_eq!(r_null.value[0].effective_polarity["woofer"], Polarity::Normal);
-    assert_eq!(r_null.value[0].effective_polarity["tweeter"], Polarity::Normal);
+    assert_eq!(
+        r_null.value[0].effective_polarity["woofer"],
+        Polarity::Normal
+    );
+    assert_eq!(
+        r_null.value[0].effective_polarity["tweeter"],
+        Polarity::Normal
+    );
 
     // 4. D11 tweeter floor: safe >= 800 Hz has NO sub-800Hz data_quality warning; unsafe < 800 Hz DOES!
     let mut m_tw_safe = base_mapping(MeasurementKind::DriverNaked, vec!["tweeter"]);
     m_tw_safe.mounting = Some(DriverMounting::InCabinet);
-    let r_safe = import_measurements(&store, &tw_safe_frd, &[m_tw_safe.clone()], AuthorKind::Mcp).unwrap();
+    let r_safe =
+        import_measurements(&store, &tw_safe_frd, &[m_tw_safe.clone()], AuthorKind::Mcp).unwrap();
     assert!(
-        !r_safe.warnings.iter().any(|w| w.contains("swept below the 800 Hz")),
+        !r_safe
+            .warnings
+            .iter()
+            .any(|w| w.contains("swept below the 800 Hz")),
         "unexpected sub-800Hz warning on >= 800 Hz tweeter sweep: {:?}",
         r_safe.warnings
     );
 
-    let r_unsafe = import_measurements(&store, &tw_unsafe_frd, &[m_tw_safe], AuthorKind::Mcp).unwrap();
+    let r_unsafe =
+        import_measurements(&store, &tw_unsafe_frd, &[m_tw_safe], AuthorKind::Mcp).unwrap();
     assert!(
-        r_unsafe.warnings.iter().any(|w| w.contains("swept below the 800 Hz")),
+        r_unsafe
+            .warnings
+            .iter()
+            .any(|w| w.contains("swept below the 800 Hz")),
         "expected D11 sub-800Hz warning, got {:?}",
         r_unsafe.warnings
     );
@@ -382,8 +415,7 @@ fn ingest_session_dedup_effective_polarity_d10_d11_and_rejections() {
 
 #[test]
 fn optional_real_mdat_entries_listing_if_present() {
-    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../samples/rs225_2.mdat");
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/rs225_2.mdat");
     if !sample.is_file() {
         return;
     }

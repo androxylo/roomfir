@@ -135,7 +135,10 @@ impl CriteriaReport {
         let mut out = self.clone();
         out.acoustic_verification = Some(acoustic.to_criteria_summary());
         for c in &acoustic.checks {
-            if matches!(c.id.as_str(), "T1" | "T2/C8" | "T4/C5" | "T6/C6" | "T8" | "T9" | "C9") {
+            if matches!(
+                c.id.as_str(),
+                "T1" | "T2/C8" | "T4/C5" | "T6/C6" | "T8" | "T9" | "C9"
+            ) {
                 out.checks.push(c.clone());
             }
         }
@@ -194,19 +197,33 @@ pub fn evaluate_criteria(
 ) -> Result<CriteriaReport, String> {
     let grid = &design.inspection.grid;
     if grid.len() < 2 {
-        return Err("cannot evaluate acceptance criteria on empty/degenerate frequency grid".to_string());
+        return Err(
+            "cannot evaluate acceptance criteria on empty/degenerate frequency grid".to_string(),
+        );
     }
     let f384 = &design.filter_384000;
     let f352 = &design.filter_352800;
 
     // Evaluate BOTH 352.8 kHz and 384 kHz realized FIRs (RC14).
-    let real_corr_l_384 = realized_response_db_on_grid(&f384.left, f384.sample_rate_hz, &grid.freqs_hz)?;
-    let real_corr_r_384 = realized_response_db_on_grid(&f384.right, f384.sample_rate_hz, &grid.freqs_hz)?;
-    let real_corr_l_352 = realized_response_db_on_grid(&f352.left, f352.sample_rate_hz, &grid.freqs_hz)?;
-    let real_corr_r_352 = realized_response_db_on_grid(&f352.right, f352.sample_rate_hz, &grid.freqs_hz)?;
+    let real_corr_l_384 =
+        realized_response_db_on_grid(&f384.left, f384.sample_rate_hz, &grid.freqs_hz)?;
+    let real_corr_r_384 =
+        realized_response_db_on_grid(&f384.right, f384.sample_rate_hz, &grid.freqs_hz)?;
+    let real_corr_l_352 =
+        realized_response_db_on_grid(&f352.left, f352.sample_rate_hz, &grid.freqs_hz)?;
+    let real_corr_r_352 =
+        realized_response_db_on_grid(&f352.right, f352.sample_rate_hz, &grid.freqs_hz)?;
 
-    let tgt_l_oct6 = smooth_fractional_octave(&grid.freqs_hz, &design.inspection.left_target.target_db, 1.0 / 6.0)?;
-    let tgt_r_oct6 = smooth_fractional_octave(&grid.freqs_hz, &design.inspection.right_target.target_db, 1.0 / 6.0)?;
+    let tgt_l_oct6 = smooth_fractional_octave(
+        &grid.freqs_hz,
+        &design.inspection.left_target.target_db,
+        1.0 / 6.0,
+    )?;
+    let tgt_r_oct6 = smooth_fractional_octave(
+        &grid.freqs_hz,
+        &design.inspection.right_target.target_db,
+        1.0 / 6.0,
+    )?;
 
     // Active interior band (where Kirkeby's band_window_weight == 1.0, outside the 0.15-oct edge taper).
     let meas_sr = design
@@ -216,9 +233,22 @@ pub fn evaluate_criteria(
         .or(design.inspection.right.sample_rate_hz)
         .unwrap_or(48_000);
     let trans_factor = 2.0_f64.powf(0.18);
-    let eff_hi = cfg.design.corr_max_hz.min(0.45 * f64::from(meas_sr)).min(grid.freqs_hz[grid.len() - 1]) / trans_factor;
-    let eff_lo_l = design.inspection.left_target.lf_rolloff_hz.max(cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans_factor);
-    let eff_lo_r = design.inspection.right_target.lf_rolloff_hz.max(cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans_factor);
+    let eff_hi = cfg
+        .design
+        .corr_max_hz
+        .min(0.45 * f64::from(meas_sr))
+        .min(grid.freqs_hz[grid.len() - 1])
+        / trans_factor;
+    let eff_lo_l = design
+        .inspection
+        .left_target
+        .lf_rolloff_hz
+        .max(cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans_factor);
+    let eff_lo_r = design
+        .inspection
+        .right_target
+        .lf_rolloff_hz
+        .max(cfg.design.corr_min_hz.max(grid.freqs_hz[0]) * trans_factor);
 
     let mut c1_above = 0.0_f64;
     let mut c1_below = 0.0_f64;
@@ -267,12 +297,20 @@ pub fn evaluate_criteria(
         // RC5: Per-position realized predictions (1/6-oct smoothed) for independent multi-position C2.
         let mut pos_preds_l = Vec::with_capacity(design.inspection.left.per_position_raw_db.len());
         for pos_raw in &design.inspection.left.per_position_raw_db {
-            let p: Vec<f64> = pos_raw.iter().zip(real_l.iter()).map(|(&m, &c)| m + c).collect();
+            let p: Vec<f64> = pos_raw
+                .iter()
+                .zip(real_l.iter())
+                .map(|(&m, &c)| m + c)
+                .collect();
             pos_preds_l.push(smooth_fractional_octave(&grid.freqs_hz, &p, 1.0 / 6.0)?);
         }
         let mut pos_preds_r = Vec::with_capacity(design.inspection.right.per_position_raw_db.len());
         for pos_raw in &design.inspection.right.per_position_raw_db {
-            let p: Vec<f64> = pos_raw.iter().zip(real_r.iter()).map(|(&m, &c)| m + c).collect();
+            let p: Vec<f64> = pos_raw
+                .iter()
+                .zip(real_r.iter())
+                .map(|(&m, &c)| m + c)
+                .collect();
             pos_preds_r.push(smooth_fractional_octave(&grid.freqs_hz, &p, 1.0 / 6.0)?);
         }
 
@@ -303,7 +341,8 @@ pub fn evaluate_criteria(
             ),
         ];
 
-        for (pred6, pos_preds, tgt6, real_c, meas_sm, tgt, ng, corr, eff_lo, lf_rolloff) in channels {
+        for (pred6, pos_preds, tgt6, real_c, meas_sm, tgt, ng, corr, eff_lo, lf_rolloff) in channels
+        {
             let bb_cut =
                 broadband_cut_offset_db(&grid.freqs_hz, tgt, meas_sm, cfg.design.max_cut_db);
             for (i, &f) in grid.freqs_hz.iter().enumerate() {
@@ -434,9 +473,19 @@ pub fn evaluate_criteria(
 
     let fir_specs: [(&str, &[f64], u32, usize); 4] = [
         ("fir_352800_L", &f352.left, f352.sample_rate_hz, onset_352_l),
-        ("fir_352800_R", &f352.right, f352.sample_rate_hz, onset_352_r),
+        (
+            "fir_352800_R",
+            &f352.right,
+            f352.sample_rate_hz,
+            onset_352_r,
+        ),
         ("fir_384000_L", &f384.left, f384.sample_rate_hz, onset_384_l),
-        ("fir_384000_R", &f384.right, f384.sample_rate_hz, onset_384_r),
+        (
+            "fir_384000_R",
+            &f384.right,
+            f384.sample_rate_hz,
+            onset_384_r,
+        ),
     ];
 
     let mut fir_non_finite = false;
@@ -475,8 +524,18 @@ pub fn evaluate_criteria(
     {
         seats_evaluated += design.inspection.left.per_position_irs.len();
         for (rate_tag, fir, fir_sr, onset_8fs) in [
-            ("352800", f352.left.as_slice(), f352.sample_rate_hz, onset_352_l),
-            ("384000", f384.left.as_slice(), f384.sample_rate_hz, onset_384_l),
+            (
+                "352800",
+                f352.left.as_slice(),
+                f352.sample_rate_hz,
+                onset_352_l,
+            ),
+            (
+                "384000",
+                f384.left.as_slice(),
+                f384.sample_rate_hz,
+                onset_384_l,
+            ),
         ] {
             if fir.iter().any(|v| !v.is_finite()) {
                 seat_conv_non_finite = true;
@@ -504,8 +563,18 @@ pub fn evaluate_criteria(
     {
         seats_evaluated += design.inspection.right.per_position_irs.len();
         for (rate_tag, fir, fir_sr, onset_8fs) in [
-            ("352800", f352.right.as_slice(), f352.sample_rate_hz, onset_352_r),
-            ("384000", f384.right.as_slice(), f384.sample_rate_hz, onset_384_r),
+            (
+                "352800",
+                f352.right.as_slice(),
+                f352.sample_rate_hz,
+                onset_352_r,
+            ),
+            (
+                "384000",
+                f384.right.as_slice(),
+                f384.sample_rate_hz,
+                onset_384_r,
+            ),
         ] {
             if fir.iter().any(|v| !v.is_finite()) {
                 seat_conv_non_finite = true;
@@ -565,8 +634,11 @@ pub fn evaluate_criteria(
         gated_evals.extend(seat_conv_results);
     }
 
-    let gate_any_non_finite =
-        fir_non_finite || seat_conv_non_finite || gated_evals.iter().any(|(_, r)| !r.worst_excess_db.is_finite());
+    let gate_any_non_finite = fir_non_finite
+        || seat_conv_non_finite
+        || gated_evals
+            .iter()
+            .any(|(_, r)| !r.worst_excess_db.is_finite());
     let (worst_source, worst_gate) = if gate_any_non_finite {
         let bad_src = gated_evals
             .iter()
@@ -648,7 +720,11 @@ pub fn evaluate_criteria(
         seat_conv_worst_excess_db: seat_conv_opt,
         seats_evaluated,
     };
-    let c6_delay_tol_samples = if cfg.design.crossover_phase_linearize { 24.0 } else { 1.0 };
+    let c6_delay_tol_samples = if cfg.design.crossover_phase_linearize {
+        24.0
+    } else {
+        1.0
+    };
     let c6_pass = !c6_non_finite
         && c6_lr_max_diff_db <= 0.5
         && c6_delay_err_samples.is_finite()
@@ -675,7 +751,10 @@ pub fn evaluate_criteria(
         CriterionCheck {
             id: "C2".to_string(),
             passed: c2_pass,
-            summary: format!("per-position / spatial max err = {:.2} dB (<=2.0)", c2_spatial),
+            summary: format!(
+                "per-position / spatial max err = {:.2} dB (<=2.0)",
+                c2_spatial
+            ),
         },
         CriterionCheck {
             id: "C3".to_string(),
@@ -689,8 +768,8 @@ pub fn evaluate_criteria(
             id: "C4".to_string(),
             passed: c4_pass,
             summary: {
-                let sbir_bins =
-                    design.inspection.left.sbir_guarded_bins + design.inspection.right.sbir_guarded_bins;
+                let sbir_bins = design.inspection.left.sbir_guarded_bins
+                    + design.inspection.right.sbir_guarded_bins;
                 if sbir_bins > 0 {
                     format!(
                         "guarded null max boost = {:.2} dB (<=0.25), worst extra cut = {:.2} dB (<=0.5) [{} SBIR-capped bins: fix by moving speaker, not boosting]",
@@ -731,7 +810,10 @@ pub fn evaluate_criteria(
             passed: c7_pass,
             summary: format!(
                 "ultrasonic dev vs 0 dB unity: 352.8k={:.4} dB, 384k={:.4} dB (<=0.05), trunc={:.1} dB (<={:.0} dB)",
-                f352.ultrasonic_max_dev_db, f384.ultrasonic_max_dev_db, truncation_error_db, MAX_TRUNCATION_ERROR_DB
+                f352.ultrasonic_max_dev_db,
+                f384.ultrasonic_max_dev_db,
+                truncation_error_db,
+                MAX_TRUNCATION_ERROR_DB
             ),
         },
     ];
@@ -855,7 +937,11 @@ pub fn evaluate_prering_gate_min_pre_ms(
     onset_idx: usize,
     min_pre_ms: f64,
 ) -> PreRingingGateResult {
-    if ir.is_empty() || sample_rate_hz == 0 || !min_pre_ms.is_finite() || ir.iter().any(|v| !v.is_finite()) {
+    if ir.is_empty()
+        || sample_rate_hz == 0
+        || !min_pre_ms.is_finite()
+        || ir.iter().any(|v| !v.is_finite())
+    {
         return PreRingingGateResult {
             passed: false,
             worst_excess_db: f64::NAN,
@@ -1113,7 +1199,8 @@ fn resample_fir_for_seat_conv(
         })
     } else {
         let n8 = need_8.next_power_of_two();
-        let nm_raw = (((n8 as f64) * f64::from(meas_sr) / f64::from(fir_sr)).round() as usize).max(64);
+        let nm_raw =
+            (((n8 as f64) * f64::from(meas_sr) / f64::from(fir_sr)).round() as usize).max(64);
         let nm = if nm_raw % 2 == 1 { nm_raw + 1 } else { nm_raw };
         let half_m = nm / 2;
         let target_shift = ((onset_s * f64::from(meas_sr)).ceil() as usize)
@@ -1179,9 +1266,14 @@ fn convolve_resampled_fir_with_seat_ir(
     seat: &SeatIr,
 ) -> Result<(Vec<f64>, usize), String> {
     if seat.ir.is_empty() {
-        return Err(format!("cannot convolve FIR with empty seat IR '{}'", seat.label));
+        return Err(format!(
+            "cannot convolve FIR with empty seat IR '{}'",
+            seat.label
+        ));
     }
-    let n_fft = (rf.fir_meas.len() + seat.ir.len()).next_power_of_two().max(4_096);
+    let n_fft = (rf.fir_meas.len() + seat.ir.len())
+        .next_power_of_two()
+        .max(4_096);
     let mut planner = RealFftPlanner::<f64>::new();
     let r2c = planner.plan_fft_forward(n_fft);
     let c2r = planner.plan_fft_inverse(n_fft);
@@ -1191,7 +1283,12 @@ fn convolve_resampled_fir_with_seat_ir(
     fir_buf[..rf.fir_meas.len()].copy_from_slice(&rf.fir_meas);
     let mut fir_spec = r2c.make_output_vec();
     r2c.process_with_scratch(&mut fir_buf, &mut fir_spec, &mut fwd_scratch)
-        .map_err(|e| format!("resampled FIR convolution FFT failed for '{}': {e}", seat.label))?;
+        .map_err(|e| {
+            format!(
+                "resampled FIR convolution FFT failed for '{}': {e}",
+                seat.label
+            )
+        })?;
 
     let mut seat_buf = vec![0.0_f64; n_fft];
     seat_buf[..seat.ir.len()].copy_from_slice(&seat.ir);
@@ -1208,7 +1305,12 @@ fn convolve_resampled_fir_with_seat_ir(
     let mut conv = vec![0.0_f64; n_fft];
     let mut inv_scratch = c2r.make_scratch_vec();
     c2r.process_with_scratch(&mut seat_spec, &mut conv, &mut inv_scratch)
-        .map_err(|e| format!("convolved pre-ringing inverse FFT failed for '{}': {e}", seat.label))?;
+        .map_err(|e| {
+            format!(
+                "convolved pre-ringing inverse FFT failed for '{}': {e}",
+                seat.label
+            )
+        })?;
     let inv_n = 1.0 / (n_fft as f64);
     for v in &mut conv {
         *v *= inv_n;

@@ -85,7 +85,14 @@ fn synth_hp2_ir(sr: u32, len: usize, peak_idx: usize, fc_hz: f64) -> Vec<f64> {
     y
 }
 
-fn synth_dip_ir(sr: u32, len: usize, peak_idx: usize, f_hp_hz: f64, dip_hz: f64, dip_db: f64) -> Vec<f64> {
+fn synth_dip_ir(
+    sr: u32,
+    len: usize,
+    peak_idx: usize,
+    f_hp_hz: f64,
+    dip_hz: f64,
+    dip_db: f64,
+) -> Vec<f64> {
     let hp = synth_hp2_ir(sr, len, peak_idx, f_hp_hz);
     let a_lin = 10.0_f64.powf(dip_db / 40.0);
     let w0 = 2.0 * PI * dip_hz / f64::from(sr);
@@ -144,13 +151,22 @@ fn lf_room_gain_no_subcorner_boost_with_config_corner() {
     cfg.target.speaker_lf_corner_hz = Some(42.0);
 
     let design = design_stereo_filters(&set, &cfg).expect("design with config corner");
-    assert_eq!(design.inspection.left_target.lf_corner_source, LfCornerSource::Config);
-    assert_eq!(design.inspection.right_target.lf_corner_source, LfCornerSource::Config);
+    assert_eq!(
+        design.inspection.left_target.lf_corner_source,
+        LfCornerSource::Config
+    );
+    assert_eq!(
+        design.inspection.right_target.lf_corner_source,
+        LfCornerSource::Config
+    );
     assert!((design.inspection.left_target.lf_rolloff_hz - 42.0).abs() < 1e-9);
     assert!((design.inspection.right_target.lf_rolloff_hz - 42.0).abs() < 1e-9);
 
     let grid = &design.inspection.grid;
-    for (side, corr) in [("L", &design.left_correction), ("R", &design.right_correction)] {
+    for (side, corr) in [
+        ("L", &design.left_correction),
+        ("R", &design.right_correction),
+    ] {
         for (&f, &g) in grid.freqs_hz.iter().zip(corr.correction_db.iter()) {
             if f <= 42.0 {
                 assert!(
@@ -201,7 +217,11 @@ fn lf_room_gain_hp_fit_fallback_blocks_23hz_boost_without_config() {
     let design = design_stereo_filters(&set, &cfg).expect("design with default HP-fit fallback");
     for (side, target, corr) in [
         ("L", &design.inspection.left_target, &design.left_correction),
-        ("R", &design.inspection.right_target, &design.right_correction),
+        (
+            "R",
+            &design.inspection.right_target,
+            &design.right_correction,
+        ),
     ] {
         assert_eq!(
             target.lf_corner_source,
@@ -213,7 +233,13 @@ fn lf_room_gain_hp_fit_fallback_blocks_23hz_boost_without_config() {
             "{side} expected fitted corner > 30 Hz, got {:.1} Hz",
             target.lf_rolloff_hz
         );
-        for (&f, &g) in design.inspection.grid.freqs_hz.iter().zip(corr.correction_db.iter()) {
+        for (&f, &g) in design
+            .inspection
+            .grid
+            .freqs_hz
+            .iter()
+            .zip(corr.correction_db.iter())
+        {
             if f <= 30.0 {
                 assert!(
                     g <= 1e-9,
@@ -259,9 +285,15 @@ fn lf_config_corner_overrides_open_baffle_lowering() {
     cfg.target.speaker_lf_corner_hz = Some(45.0);
 
     let design = design_stereo_filters(&set, &cfg).expect("design");
-    assert_eq!(design.inspection.left_target.lf_corner_source, LfCornerSource::Config);
+    assert_eq!(
+        design.inspection.left_target.lf_corner_source,
+        LfCornerSource::Config
+    );
     assert!((design.inspection.left_target.lf_rolloff_hz - 45.0).abs() < 1e-9);
-    assert_eq!(design.inspection.right_target.lf_corner_source, LfCornerSource::Config);
+    assert_eq!(
+        design.inspection.right_target.lf_corner_source,
+        LfCornerSource::Config
+    );
     assert!((design.inspection.right_target.lf_rolloff_hz - 45.0).abs() < 1e-9);
 }
 
@@ -321,7 +353,10 @@ fn subsonic_hpf_4th_order_protects_subcorner_and_preserves_ultrasonic_unity() {
     cfg.target.subsonic_hpf_enabled = true;
 
     let design = design_stereo_filters(&set, &cfg).expect("subsonic HPF design");
-    let f_sub = design.left_correction.subsonic_hpf_hz.expect("subsonic HPF active");
+    let f_sub = design
+        .left_correction
+        .subsonic_hpf_hz
+        .expect("subsonic HPF active");
     assert!(
         (f_sub - 29.4).abs() < 1e-9,
         "expected 0.7 * 42.0 = 29.4 Hz, got {f_sub}"

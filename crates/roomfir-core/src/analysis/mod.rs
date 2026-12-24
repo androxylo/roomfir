@@ -173,7 +173,11 @@ pub fn interp_log_freq(src_freqs: &[f64], src_vals: &[f64], target_freqs: &[f64]
         let idx = sf.partition_point(|&x| x < f).clamp(1, last);
         let f0 = sf[idx - 1];
         let f1 = sf[idx];
-        let v0 = if sv[idx - 1].is_finite() { sv[idx - 1] } else { 0.0 };
+        let v0 = if sv[idx - 1].is_finite() {
+            sv[idx - 1]
+        } else {
+            0.0
+        };
         let v1 = if sv[idx].is_finite() { sv[idx] } else { v0 };
         let t = if f0.is_finite() && f1.is_finite() && f0 > 0.0 && f1 > f0 {
             let denom = (f1 / f0).ln();

@@ -42,7 +42,9 @@ pub fn predict_sbir_for_channel(
 ) -> Result<Vec<SbirPrediction>, String> {
     geom.validate()?;
     if !f_max_hz.is_finite() || f_max_hz <= 0.0 || f_max_hz > 2_000.0 {
-        return Err(format!("invalid SBIR f_max_hz={f_max_hz} (expected in (0, 2000])"));
+        return Err(format!(
+            "invalid SBIR f_max_hz={f_max_hz} (expected in (0, 2000])"
+        ));
     }
 
     let pt = match speaker {

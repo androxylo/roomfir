@@ -19,12 +19,12 @@ use roomfir_core::xover::ingest::{ImportMappingItem, import_measurements};
 use roomfir_core::xover::plan::project_status;
 use roomfir_core::xover::provenance::{now_utc_iso8601, validate_ntfs_safe_name};
 use roomfir_core::xover::report::generate_xo_report;
-use roomfir_core::xover::simulate::simulate_state;
 use roomfir_core::xover::schema::{
     AuthorKind, BandPlanSpec, CrossoverPoint, DriverDatasheet, DriverSpec, MeasurementDefaults,
     MeasurementKind, MicMeta, MicPosition, Polarity, ProjectGoals, Side, SpeakerSpec, TargetGoal,
     TargetGoalKind, TimingBasis, VerdictPriority, XoMeasurementMeta, XoProject,
 };
+use roomfir_core::xover::simulate::simulate_state;
 use roomfir_core::xover::store::XoProjectStore;
 use roomfir_core::xover::units::parse_any_quantity;
 use roomfir_core::xover::validate::{validate_project, validate_state, validate_yaml_str};
@@ -54,11 +54,19 @@ fn x11_example_project_validates_and_xo_report_emits_clean_markdown_and_svg() {
         .unwrap()
         .to_path_buf();
     let ex_dir = workspace_root.join("samples/xo/example_2way.xoproj");
-    assert!(ex_dir.join("project.yaml").is_file(), "example project missing at {}", ex_dir.display());
+    assert!(
+        ex_dir.join("project.yaml").is_file(),
+        "example project missing at {}",
+        ex_dir.display()
+    );
     let ex_store = XoProjectStore::open(&ex_dir).expect("open example project");
     let ex_proj = ex_store.load_project().unwrap();
     let proj_rep = validate_project(&ex_proj);
-    assert!(proj_rep.valid, "example project.yaml invalid: {:?}", proj_rep.errors);
+    assert!(
+        proj_rep.valid,
+        "example project.yaml invalid: {:?}",
+        proj_rep.errors
+    );
     for sid in ["S0001", "S0002"] {
         let st = ex_store.load_state(sid).unwrap();
         let st_rep = validate_state(&st, Some(&ex_proj));
@@ -153,7 +161,11 @@ fn x11_example_project_validates_and_xo_report_emits_clean_markdown_and_svg() {
 
     let rep = generate_xo_report(&store, Some(Side::Left), Some("S0001"), None)
         .expect("generate_xo_report should succeed");
-    assert_eq!(rep.chart_paths.len(), 3, "expected summed_and_null.svg + electrical_transfer.svg + impedance.svg");
+    assert_eq!(
+        rep.chart_paths.len(),
+        3,
+        "expected summed_and_null.svg + electrical_transfer.svg + impedance.svg"
+    );
 
     let md = fs::read_to_string(&rep.markdown_path).unwrap();
     assert!(md.contains("## Step-by-Step Build & Design Log"));
@@ -174,14 +186,26 @@ fn x11_example_project_validates_and_xo_report_emits_clean_markdown_and_svg() {
     assert!(md.contains("charts/report-demo_left_summed_and_null.svg"));
     assert!(md.contains("charts/report-demo_left_electrical_transfer.svg"));
     assert!(md.contains("charts/report-demo_left_impedance.svg"));
-    assert!(!md.contains("<script>"), "Markdown must escape raw '<script>' tags");
-    assert!(md.contains("&lt;script&gt;"), "expected HTML-escaped title in Markdown");
+    assert!(
+        !md.contains("<script>"),
+        "Markdown must escape raw '<script>' tags"
+    );
+    assert!(
+        md.contains("&lt;script&gt;"),
+        "expected HTML-escaped title in Markdown"
+    );
 
     for cp in &rep.chart_paths {
         let svg = fs::read_to_string(cp).unwrap();
         assert!(svg.starts_with("<svg ") && svg.trim_end().ends_with("</svg>"));
-        assert!(!svg.contains("<script>"), "SVG must escape raw '<script>' tags");
-        assert!(svg.contains("&lt;script&gt;"), "expected XML-escaped title in SVG");
+        assert!(
+            !svg.contains("<script>"),
+            "SVG must escape raw '<script>' tags"
+        );
+        assert!(
+            svg.contains("&lt;script&gt;"),
+            "expected XML-escaped title in SVG"
+        );
     }
 
     let _ = fs::remove_dir_all(&tmp);
@@ -395,8 +419,12 @@ fn r8_report_markdown_escaping_side_derivation_and_example_lr4_values() {
     let ex_dir = workspace_root.join("samples/xo/example_2way.xoproj");
     let ex_store = XoProjectStore::open(&ex_dir).expect("open example project");
     let sim = simulate_state(&ex_store, "S0001", None).expect("simulate S0001");
-    let w_m6 = sim.ways["woofer"].minus_6db_hz.expect("woofer -6 dB corner");
-    let t_m6 = sim.ways["tweeter"].minus_6db_hz.expect("tweeter -6 dB corner");
+    let w_m6 = sim.ways["woofer"]
+        .minus_6db_hz
+        .expect("woofer -6 dB corner");
+    let t_m6 = sim.ways["tweeter"]
+        .minus_6db_hz
+        .expect("tweeter -6 dB corner");
     assert!(
         (w_m6 - 2200.0).abs() < 300.0,
         "A-29: example S0001 woofer -6 dB should be near 2200 Hz, got {w_m6:.1} Hz"
@@ -433,8 +461,14 @@ fn r8_report_markdown_escaping_side_derivation_and_example_lr4_values() {
     let rep_left = generate_xo_report(&store, Some(Side::Left), Some("S0001"), None).unwrap();
     let md_left = fs::read_to_string(&rep_left.markdown_path).unwrap();
     assert!(!md_left.contains("<img"), "D-20: raw <img> must be escaped");
-    assert!(md_left.contains("&lt;img"), "D-20: expected HTML-escaped <img>");
-    assert!(!md_left.contains("[link](javascript:x)"), "D-20: markdown link must be escaped");
+    assert!(
+        md_left.contains("&lt;img"),
+        "D-20: expected HTML-escaped <img>"
+    );
+    assert!(
+        !md_left.contains("[link](javascript:x)"),
+        "D-20: markdown link must be escaped"
+    );
     assert!(
         md_left.contains(r"\\\|") && md_left.contains(r"\\\[link\\\]"),
         "D2-7: backslash must be escaped before | and [ so \\| / \\[x](...) cannot inject"
@@ -455,9 +489,20 @@ fn r8_report_markdown_escaping_side_derivation_and_example_lr4_values() {
     fs::write(&stale_chart, "<svg>stale</svg>").unwrap();
 
     let rep_right = generate_xo_report(&store, None, Some("S0002"), None).unwrap();
-    assert_eq!(rep_right.side, Side::Right, "D-21: side must be derived from state_override S0002");
-    assert!(!stale_chart.exists(), "D-21: stale right-side summed chart must be deleted when absent");
-    assert_eq!(rep_right.chart_paths.len(), 2, "expected electrical_transfer.svg + impedance.svg");
+    assert_eq!(
+        rep_right.side,
+        Side::Right,
+        "D-21: side must be derived from state_override S0002"
+    );
+    assert!(
+        !stale_chart.exists(),
+        "D-21: stale right-side summed chart must be deleted when absent"
+    );
+    assert_eq!(
+        rep_right.chart_paths.len(),
+        2,
+        "expected electrical_transfer.svg + impedance.svg"
+    );
     assert!(
         rep_right.chart_paths[0].ends_with("r8-demo_right_electrical_transfer.svg"),
         "R3-2: expected side-scoped chart filename, got {}",
@@ -480,7 +525,10 @@ fn r8_report_markdown_escaping_side_derivation_and_example_lr4_values() {
         );
     }
     let md_right = fs::read_to_string(&rep_right.markdown_path).unwrap();
-    assert!(!md_right.contains("<b>clean</b>"), "D-20: raw <b> must be escaped");
+    assert!(
+        !md_right.contains("<b>clean</b>"),
+        "D-20: raw <b> must be escaped"
+    );
     assert!(md_right.contains("&lt;b&gt;clean&lt;/b&gt;"));
 
     let _ = fs::remove_dir_all(&tmp);
@@ -494,7 +542,8 @@ fn report_pins_best_schematic_at_top_and_tracks_champion() {
         .parent()
         .unwrap()
         .to_path_buf();
-    let ex_store = XoProjectStore::open(&workspace_root.join("samples/xo/example_2way.xoproj")).unwrap();
+    let ex_store =
+        XoProjectStore::open(&workspace_root.join("samples/xo/example_2way.xoproj")).unwrap();
     let mut ex_proj = ex_store.load_project().unwrap();
     ex_proj.champion_state.clear();
 
@@ -630,7 +679,11 @@ fn r3_step7_impedance_log_axis_side_scoping_abandoned_champion_and_escaping() {
     s3_val["parent"] = serde_yaml::Value::String("S0001".into());
     s3_val["title"] = serde_yaml::Value::String("Child +8 dB session shift".into());
     store
-        .create_state_from_yaml(&serde_yaml::to_string(&s3_val).unwrap(), true, AuthorKind::Cli)
+        .create_state_from_yaml(
+            &serde_yaml::to_string(&s3_val).unwrap(),
+            true,
+            AuthorKind::Cli,
+        )
         .unwrap();
 
     let fr_s1 = tmp.join("s1_sum.txt");
@@ -740,7 +793,10 @@ fn r3_step7_impedance_log_axis_side_scoping_abandoned_champion_and_escaping() {
         "R3-1: impedance chart must use log-Ohm y-axis label"
     );
     // Plot bottom is pad_t (48) + plot_h (318) = 366.0; verify no polyline point is clamped onto 366.0.
-    let poly_start = imp_svg.find("points=\"").expect("impedance polyline missing") + 8;
+    let poly_start = imp_svg
+        .find("points=\"")
+        .expect("impedance polyline missing")
+        + 8;
     let poly_end = imp_svg[poly_start..].find('"').unwrap() + poly_start;
     let y_vals: Vec<f64> = imp_svg[poly_start..poly_end]
         .split_whitespace()
@@ -777,7 +833,11 @@ fn r3_step7_impedance_log_axis_side_scoping_abandoned_champion_and_escaping() {
         }
         search_from = e + 1;
     }
-    assert_eq!(poly_y_medians.len(), 2, "expected 2 curves in progression chart");
+    assert_eq!(
+        poly_y_medians.len(),
+        2,
+        "expected 2 curves in progression chart"
+    );
     assert!(
         (poly_y_medians[0] - poly_y_medians[1]).abs() < 2.0,
         "R3-4: +8 dB session shift must be level-normalized in progression chart (medians {:?})",
@@ -788,7 +848,12 @@ fn r3_step7_impedance_log_axis_side_scoping_abandoned_champion_and_escaping() {
     // re-promoting an abandoned state must fail, and reporting on S0002 must NOT say "Best Schematic".
     store.promote_state("S0002", AuthorKind::Cli).unwrap();
     assert_eq!(
-        store.load_project().unwrap().champion_state.get(&Side::Right).and_then(|v| v.as_deref()),
+        store
+            .load_project()
+            .unwrap()
+            .champion_state
+            .get(&Side::Right)
+            .and_then(|v| v.as_deref()),
         Some("S0002")
     );
     let aband = store
@@ -799,7 +864,12 @@ fn r3_step7_impedance_log_axis_side_scoping_abandoned_champion_and_escaping() {
         "R3-3: abandoning champion should emit a warning"
     );
     assert_eq!(
-        store.load_project().unwrap().champion_state.get(&Side::Right).and_then(|v| v.as_deref()),
+        store
+            .load_project()
+            .unwrap()
+            .champion_state
+            .get(&Side::Right)
+            .and_then(|v| v.as_deref()),
         None,
         "R3-3: abandoning champion must clear champion_state"
     );

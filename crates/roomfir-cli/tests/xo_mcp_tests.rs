@@ -31,13 +31,19 @@ fn write_rew_fr_txt(path: &Path, f_xo: f64, mode: &str, trim_db: f64) {
         let lp_mag = 1.0 / (1.0 + r.powi(4));
         let hp_mag = r.powi(4) / (1.0 + r.powi(4));
         let (mag, phase_deg) = match mode {
-            "woofer_naked" => (1.0 / (1.0 + (freq / 5500.0).powi(2)).sqrt(), -20.0 * (freq / 5500.0).atan().to_degrees() / 90.0),
+            "woofer_naked" => (
+                1.0 / (1.0 + (freq / 5500.0).powi(2)).sqrt(),
+                -20.0 * (freq / 5500.0).atan().to_degrees() / 90.0,
+            ),
             "tweeter_naked" => {
                 let hp = (freq / 900.0).powi(2) / (1.0 + (freq / 900.0).powi(2));
                 (hp, 15.0)
             }
             "woofer_solo" => (lp_mag, -2.0 * (r * r).atan().to_degrees()),
-            "tweeter_solo" => (hp_mag * 10.0_f64.powf(trim_db / 20.0), -2.0 * (r * r).atan().to_degrees()),
+            "tweeter_solo" => (
+                hp_mag * 10.0_f64.powf(trim_db / 20.0),
+                -2.0 * (r * r).atan().to_degrees(),
+            ),
             "summed" => {
                 // Smooth in-phase sum with optional tweeter shelf trim_db
                 let g = 10.0_f64.powf(trim_db / 20.0);
@@ -50,7 +56,10 @@ fn write_rew_fr_txt(path: &Path, f_xo: f64, mode: &str, trim_db: f64) {
                 let phi = 3.0_f64.to_radians();
                 let re = lp_mag - hp_mag * g * phi.cos();
                 let im = -hp_mag * g * phi.sin();
-                ((re * re + im * im).sqrt().max(1e-4), im.atan2(re).to_degrees())
+                (
+                    (re * re + im * im).sqrt().max(1e-4),
+                    im.atan2(re).to_degrees(),
+                )
             }
             _ => (1.0, 0.0),
         };
@@ -129,7 +138,10 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
         }
 
         fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
-            let resp = self.rpc("tools/call", json!({ "name": name, "arguments": arguments }));
+            let resp = self.rpc(
+                "tools/call",
+                json!({ "name": name, "arguments": arguments }),
+            );
             assert_eq!(
                 resp["result"]["isError"], false,
                 "tool '{name}' returned error: {resp}"
@@ -186,7 +198,12 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
         json!({ "path": repo_dir.to_str().unwrap(), "lfs": "off", "auto_commit": false }),
     );
     let sync = client.call_tool("xo_repo_sync", json!({ "dry_run": true }));
-    assert!(sync["sync"]["hygiene_findings"].as_array().unwrap().is_empty());
+    assert!(
+        sync["sync"]["hygiene_findings"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     // 3. xo_project_init + xo_project_update + xo_project_status
     let init = client.call_tool(
@@ -213,12 +230,24 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
     assert_eq!(st["status"]["active_state"]["right"], "S0002");
 
     // 4. xo_state_get + xo_state_validate + xo_state_create + xo_state_create_from_yaml
-    let s1_get = client.call_tool("xo_state_get", json!({ "project": "test-2way", "state": "S0001", "detail": "brief" }));
-    assert!(serde_json::to_string(&s1_get).unwrap().len() < 6000, "brief state_get exceeded size budget");
-    let s1_full = client.call_tool("xo_state_get", json!({ "project": "test-2way", "state": "S0001", "detail": "full" }));
+    let s1_get = client.call_tool(
+        "xo_state_get",
+        json!({ "project": "test-2way", "state": "S0001", "detail": "brief" }),
+    );
+    assert!(
+        serde_json::to_string(&s1_get).unwrap().len() < 6000,
+        "brief state_get exceeded size budget"
+    );
+    let s1_full = client.call_tool(
+        "xo_state_get",
+        json!({ "project": "test-2way", "state": "S0001", "detail": "full" }),
+    );
     let s1_yaml = s1_full["yaml"].as_str().unwrap().to_string();
 
-    let val = client.call_tool("xo_state_validate", json!({ "project": "test-2way", "yaml": s1_yaml }));
+    let val = client.call_tool(
+        "xo_state_validate",
+        json!({ "project": "test-2way", "yaml": s1_yaml }),
+    );
     assert_eq!(val["validation"]["valid"], true);
 
     let s3 = client.call_tool(
@@ -243,13 +272,19 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
     assert_eq!(s3["id"], "S0003");
 
     // Create S0004 via YAML (clone of S0003 with different title)
-    let s3_yaml_resp = client.call_tool("xo_state_get", json!({ "project": "test-2way", "state": "S0003", "include_yaml": true }));
+    let s3_yaml_resp = client.call_tool(
+        "xo_state_get",
+        json!({ "project": "test-2way", "state": "S0003", "include_yaml": true }),
+    );
     let s3_yaml = s3_yaml_resp["yaml"]
         .as_str()
         .unwrap()
         .replace("id: S0003", "id: S0004")
         .replace("parent: S0001", "parent: S0003")
-        .replace("title: Add tweeter series 2.2R", "title: Tweeter YAML branch");
+        .replace(
+            "title: Add tweeter series 2.2R",
+            "title: Tweeter YAML branch",
+        );
     let s4_yaml_res = client.call_tool(
         "xo_state_create_from_yaml",
         json!({ "project": "test-2way", "yaml": s3_yaml, "activate": false }),
@@ -257,23 +292,41 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
     assert_eq!(s4_yaml_res["id"], "S0004");
 
     // Activate S0003, promote S0003, diff S0001->S0003, list states, mirror S0003->right (S0005)
-    let _ = client.call_tool("xo_state_activate", json!({ "project": "test-2way", "state": "S0003" }));
-    let _ = client.call_tool("xo_state_promote", json!({ "project": "test-2way", "state": "S0003" }));
-    let diff = client.call_tool("xo_state_diff", json!({ "project": "test-2way", "from": "S0001", "to": "S0003" }));
+    let _ = client.call_tool(
+        "xo_state_activate",
+        json!({ "project": "test-2way", "state": "S0003" }),
+    );
+    let _ = client.call_tool(
+        "xo_state_promote",
+        json!({ "project": "test-2way", "state": "S0003" }),
+    );
+    let diff = client.call_tool(
+        "xo_state_diff",
+        json!({ "project": "test-2way", "from": "S0001", "to": "S0003" }),
+    );
     assert!(!diff["diff"]["ops"].as_array().unwrap().is_empty());
     let slist = client.call_tool("xo_state_list", json!({ "project": "test-2way" }));
     assert!(slist["states"].as_array().unwrap().len() >= 4);
-    let mir = client.call_tool("xo_state_mirror", json!({ "project": "test-2way", "from": "S0003", "to_side": "right" }));
+    let mir = client.call_tool(
+        "xo_state_mirror",
+        json!({ "project": "test-2way", "from": "S0003", "to_side": "right" }),
+    );
     let right_state = mir["id"].as_str().unwrap().to_string();
 
     // 5. Session start, note, attach
-    let sess = client.call_tool("xo_session_start", json!({ "project": "test-2way", "side": "left", "position": "P1", "notes": "bench run 1" }));
+    let sess = client.call_tool(
+        "xo_session_start",
+        json!({ "project": "test-2way", "side": "left", "position": "P1", "notes": "bench run 1" }),
+    );
     let sess_id = sess["session"]["id"].as_str().unwrap().to_string();
     let _ = client.call_tool("xo_note", json!({ "project": "test-2way", "text": "Sounds cleaner on female vocals", "side": "left", "state": "S0003", "rating_1_to_5": 4 }));
     let _ = client.call_tool("xo_attach", json!({ "project": "test-2way", "path": photo_file.to_str().unwrap(), "caption": "Breadboard wiring", "side": "left", "state": "S0003" }));
 
     // 6. List source & import measurements (naked, solo, sum, null for S0001, sum+null for S0003, sum for right)
-    let src_list = client.call_tool("xo_measurement_list_source", json!({ "project": "test-2way", "path": sum_s1.to_str().unwrap() }));
+    let src_list = client.call_tool(
+        "xo_measurement_list_source",
+        json!({ "project": "test-2way", "path": sum_s1.to_str().unwrap() }),
+    );
     assert_eq!(src_list["entries"].as_array().unwrap().len(), 1);
 
     let _m_wn = client.import_one(&w_naked, json!({
@@ -291,29 +344,44 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
     let m_sum1 = client.import_one(&sum_s1, json!({
         "side": "left", "state": "S0001", "session": sess_id, "kind": "summed", "active_ways": ["woofer", "tweeter"], "position": "P1"
     }));
-    let m_null1 = client.import_one(&null_s1, json!({
-        "side": "left", "state": "S0001", "session": sess_id, "kind": "null_reverse",
-        "active_ways": ["woofer", "tweeter"], "crossover": "X1",
-        "polarity_override": { "tweeter": "inverted" }, "position": "P1"
-    }));
+    let m_null1 = client.import_one(
+        &null_s1,
+        json!({
+            "side": "left", "state": "S0001", "session": sess_id, "kind": "null_reverse",
+            "active_ways": ["woofer", "tweeter"], "crossover": "X1",
+            "polarity_override": { "tweeter": "inverted" }, "position": "P1"
+        }),
+    );
     let m_sum3 = client.import_one(&sum_s3, json!({
         "side": "left", "state": "S0003", "session": sess_id, "kind": "summed", "active_ways": ["woofer", "tweeter"], "position": "P1"
     }));
-    let _m_null3 = client.import_one(&null_s3, json!({
-        "side": "left", "state": "S0003", "session": sess_id, "kind": "null_reverse",
-        "active_ways": ["woofer", "tweeter"], "crossover": "X1",
-        "polarity_override": { "tweeter": "inverted" }, "position": "P1"
-    }));
+    let _m_null3 = client.import_one(
+        &null_s3,
+        json!({
+            "side": "left", "state": "S0003", "session": sess_id, "kind": "null_reverse",
+            "active_ways": ["woofer", "tweeter"], "crossover": "X1",
+            "polarity_override": { "tweeter": "inverted" }, "position": "P1"
+        }),
+    );
     let _m_sumr = client.import_one(&sum_r, json!({
         "side": "right", "state": right_state, "kind": "summed", "active_ways": ["woofer", "tweeter"], "position": "P1"
     }));
 
     // 7. Measurement list, digest (brief budget check), curves (decimated), refresh
-    let mlist = client.call_tool("xo_measurement_list", json!({ "project": "test-2way", "side": "left" }));
+    let mlist = client.call_tool(
+        "xo_measurement_list",
+        json!({ "project": "test-2way", "side": "left" }),
+    );
     assert_eq!(mlist["measurements"].as_array().unwrap().len(), 8);
 
-    let dig = client.call_tool("xo_measurement_digest", json!({ "project": "test-2way", "measurement": m_sum1, "detail": "brief" }));
-    assert!(serde_json::to_string(&dig).unwrap().len() < 6500, "brief digest exceeded ~1.5k token budget");
+    let dig = client.call_tool(
+        "xo_measurement_digest",
+        json!({ "project": "test-2way", "measurement": m_sum1, "detail": "brief" }),
+    );
+    assert!(
+        serde_json::to_string(&dig).unwrap().len() < 6500,
+        "brief digest exceeded ~1.5k token budget"
+    );
 
     let curves = client.call_tool("xo_measurement_curves", json!({ "project": "test-2way", "measurement": m_sum1, "range_hz": [100.0, 10000.0], "points": 60 }));
     assert_eq!(curves["points"].as_array().unwrap().len(), 60);
@@ -321,11 +389,19 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
     let _ = client.call_tool("xo_digest_refresh", json!({ "project": "test-2way" }));
 
     // 8. Null test, crossover evaluate, timing fit
-    let null_res = client.call_tool("xo_null_test", json!({ "project": "test-2way", "measurement": m_null1 }));
+    let null_res = client.call_tool(
+        "xo_null_test",
+        json!({ "project": "test-2way", "measurement": m_null1 }),
+    );
     assert!(null_res["null_test"]["null_depth_db"].as_f64().unwrap() < -10.0);
 
     let xo_eval = client.call_tool("xo_crossover_evaluate", json!({ "project": "test-2way", "side": "left", "state": "S0001", "crossover": "X1", "position": "P1" }));
-    assert!(xo_eval["evaluation"]["summary"]["acoustic_xo_hz"].as_f64().unwrap() > 1500.0);
+    assert!(
+        xo_eval["evaluation"]["summary"]["acoustic_xo_hz"]
+            .as_f64()
+            .unwrap()
+            > 1500.0
+    );
 
     let tf_run = client.call_tool("xo_timing_fit", json!({ "project": "test-2way", "side": "left", "state": "S0001", "crossover": "X1", "position": "P1", "run": true }));
     assert!(tf_run["timing_fit"].is_object());
@@ -333,22 +409,40 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
     assert!(tf_get["fit"].is_object());
 
     // 9. Compare, iteration verdict, problems, plan, suggest, pair_match
-    let cmp = client.call_tool("xo_compare", json!({ "project": "test-2way", "a": m_sum1, "b": m_sum3 }));
+    let cmp = client.call_tool(
+        "xo_compare",
+        json!({ "project": "test-2way", "a": m_sum1, "b": m_sum3 }),
+    );
     assert!(cmp["comparison"]["verdict"].is_string());
 
-    let verd = client.call_tool("xo_iteration_verdict", json!({ "project": "test-2way", "side": "left", "state": "S0003", "position": "P1" }));
+    let verd = client.call_tool(
+        "xo_iteration_verdict",
+        json!({ "project": "test-2way", "side": "left", "state": "S0003", "position": "P1" }),
+    );
     assert!(verd["verdict"]["verdict"].is_string());
 
-    let probs = client.call_tool("xo_problems", json!({ "project": "test-2way", "side": "left" }));
+    let probs = client.call_tool(
+        "xo_problems",
+        json!({ "project": "test-2way", "side": "left" }),
+    );
     assert!(probs["problems"].is_array());
 
-    let plan = client.call_tool("xo_measurement_plan", json!({ "project": "test-2way", "side": "left" }));
+    let plan = client.call_tool(
+        "xo_measurement_plan",
+        json!({ "project": "test-2way", "side": "left" }),
+    );
     assert!(plan["plan"]["items"].is_array());
 
-    let sug = client.call_tool("xo_suggest_next", json!({ "project": "test-2way", "side": "left" }));
+    let sug = client.call_tool(
+        "xo_suggest_next",
+        json!({ "project": "test-2way", "side": "left" }),
+    );
     assert!(sug["suggestions"]["suggestions"].is_array());
 
-    let pair = client.call_tool("xo_pair_match", json!({ "project": "test-2way", "position": "P1" }));
+    let pair = client.call_tool(
+        "xo_pair_match",
+        json!({ "project": "test-2way", "position": "P1" }),
+    );
     assert!(pair["pair_match"]["bands"].is_array());
 
     // 9b. Step X9 xo_measurement_capture (plan_only succeeds with wiring prompt; confirm_playback=false refuses live audio)
@@ -381,8 +475,16 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
     assert_eq!(cap_refused["result"]["isError"], true);
 
     // 9c. Steps X10-X12 MCP tools (xo_simulate, xo_what_if, xo_sensitivity, xo_impedance_estimate, xo_report, xo_pair_fir)
-    let sim = client.call_tool("xo_simulate", json!({ "project": "test-2way", "state": "S0003" }));
-    assert!(sim["simulation"]["input_impedance"]["z_min_ohm"].as_f64().unwrap() > 1.0);
+    let sim = client.call_tool(
+        "xo_simulate",
+        json!({ "project": "test-2way", "state": "S0003" }),
+    );
+    assert!(
+        sim["simulation"]["input_impedance"]["z_min_ohm"]
+            .as_f64()
+            .unwrap()
+            > 1.0
+    );
 
     let wif = client.call_tool(
         "xo_what_if",
@@ -394,13 +496,22 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
     );
     assert!(wif["what_if"]["predicted_bands"].is_array());
 
-    let sens = client.call_tool("xo_sensitivity", json!({ "project": "test-2way", "state": "S0003", "target_metric": "band_mean_db" }));
+    let sens = client.call_tool(
+        "xo_sensitivity",
+        json!({ "project": "test-2way", "state": "S0003", "target_metric": "band_mean_db" }),
+    );
     assert!(sens["sensitivity"]["ranked"].is_array());
 
-    let zest = client.call_tool("xo_impedance_estimate", json!({ "project": "test-2way", "side": "left", "way": "woofer" }));
+    let zest = client.call_tool(
+        "xo_impedance_estimate",
+        json!({ "project": "test-2way", "side": "left", "way": "woofer" }),
+    );
     assert!(zest["estimate"]["model"]["re_ohm"].as_f64().unwrap() > 1.0);
 
-    let rep = client.call_tool("xo_report", json!({ "project": "test-2way", "side": "left", "state": "S0003" }));
+    let rep = client.call_tool(
+        "xo_report",
+        json!({ "project": "test-2way", "side": "left", "state": "S0003" }),
+    );
     assert!(Path::new(rep["report"]["markdown_path"].as_str().unwrap()).is_file());
 
     let pfir = client.call_tool("xo_pair_fir", json!({ "project": "test-2way", "left_state": "S0003", "right_state": right_state, "taps": 4096 }));
@@ -411,39 +522,65 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
         "prompts/get",
         json!({ "name": "crossover_iteration_step", "arguments": { "project": "test-2way", "side": "left" } }),
     );
-    let ptext = prompt_resp["result"]["messages"][0]["content"]["text"].as_str().unwrap();
+    let ptext = prompt_resp["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
     assert!(ptext.contains("Test 2-Way Monitor") && ptext.contains("xo_iteration_verdict"));
 
     // 11. Error shapes (`isError: true`) for invalid inputs (including R1 F-4 & F-9 guards)
     for (tool, bad_args) in [
-        ("xo_measurement_curves", json!({ "project": "test-2way", "measurement": m_sum1, "points": 999 })),
-        ("xo_state_get", json!({ "project": "test-2way", "state": "S9999" })),
+        (
+            "xo_measurement_curves",
+            json!({ "project": "test-2way", "measurement": m_sum1, "points": 999 }),
+        ),
+        (
+            "xo_state_get",
+            json!({ "project": "test-2way", "state": "S9999" }),
+        ),
         ("xo_project_status", json!({ "project": "does-not-exist" })),
-        ("xo_measurement_capture", json!({
-            "project": "test-2way", "side": "left", "kind": "driver_naked",
-            "active_ways": ["woofer"], "max_level_dbfs": 0.0, "plan_only": true
-        })),
-        ("xo_measurement_capture", json!({
-            "project": "test-2way", "side": "left", "kind": "driver_naked",
-            "active_ways": ["woofer", "tweeter"], "plan_only": true
-        })),
-        ("xo_measurement_capture", json!({
-            "project": "test-2way", "side": "left", "kind": "driver_naked",
-            "active_ways": ["woofer"], "position": "NO_SUCH_POS", "plan_only": true
-        })),
-        ("xo_state_create", json!({
-            "project": "test-2way", "side": "left", "title": "accidental noop"
-        })),
+        (
+            "xo_measurement_capture",
+            json!({
+                "project": "test-2way", "side": "left", "kind": "driver_naked",
+                "active_ways": ["woofer"], "max_level_dbfs": 0.0, "plan_only": true
+            }),
+        ),
+        (
+            "xo_measurement_capture",
+            json!({
+                "project": "test-2way", "side": "left", "kind": "driver_naked",
+                "active_ways": ["woofer", "tweeter"], "plan_only": true
+            }),
+        ),
+        (
+            "xo_measurement_capture",
+            json!({
+                "project": "test-2way", "side": "left", "kind": "driver_naked",
+                "active_ways": ["woofer"], "position": "NO_SUCH_POS", "plan_only": true
+            }),
+        ),
+        (
+            "xo_state_create",
+            json!({
+                "project": "test-2way", "side": "left", "title": "accidental noop"
+            }),
+        ),
     ] {
         let err_resp = client.rpc("tools/call", json!({ "name": tool, "arguments": bad_args }));
-        assert_eq!(err_resp["result"]["isError"], true, "expected isError=true for {tool}");
+        assert_eq!(
+            err_resp["result"]["isError"], true,
+            "expected isError=true for {tool}"
+        );
     }
 
     // Valid plan_only tweeter naked capture reports D11 800 Hz clamp preview
-    let plan_tw = client.call_tool("xo_measurement_capture", json!({
-        "project": "test-2way", "side": "left", "kind": "driver_naked",
-        "active_ways": ["tweeter"], "start_hz": 20.0, "plan_only": true
-    }));
+    let plan_tw = client.call_tool(
+        "xo_measurement_capture",
+        json!({
+            "project": "test-2way", "side": "left", "kind": "driver_naked",
+            "active_ways": ["tweeter"], "start_hz": 20.0, "plan_only": true
+        }),
+    );
     assert_eq!(plan_tw["effective_start_hz"], 800.0);
     assert_eq!(plan_tw["tweeter_floor_clamped"], true);
 
@@ -453,10 +590,48 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
 
     // 12. CLI parity spot-checks (`status`, `plan`, `suggest`, `schema measurement`, `state get`)
     for args in [
-        vec!["xo", "status", "--project", "test-2way", "--xo-root", repo_dir.to_str().unwrap(), "--json"],
-        vec!["xo", "plan", "--project", "test-2way", "--xo-root", repo_dir.to_str().unwrap(), "--side", "left", "--json"],
-        vec!["xo", "suggest", "--project", "test-2way", "--xo-root", repo_dir.to_str().unwrap(), "--side", "left", "--json"],
-        vec!["xo", "state", "get", "--project", "test-2way", "--xo-root", repo_dir.to_str().unwrap(), "S0003", "--json"],
+        vec![
+            "xo",
+            "status",
+            "--project",
+            "test-2way",
+            "--xo-root",
+            repo_dir.to_str().unwrap(),
+            "--json",
+        ],
+        vec![
+            "xo",
+            "plan",
+            "--project",
+            "test-2way",
+            "--xo-root",
+            repo_dir.to_str().unwrap(),
+            "--side",
+            "left",
+            "--json",
+        ],
+        vec![
+            "xo",
+            "suggest",
+            "--project",
+            "test-2way",
+            "--xo-root",
+            repo_dir.to_str().unwrap(),
+            "--side",
+            "left",
+            "--json",
+        ],
+        vec![
+            "xo",
+            "state",
+            "get",
+            "--project",
+            "test-2way",
+            "--xo-root",
+            repo_dir.to_str().unwrap(),
+            "S0003",
+            "--json",
+        ],
         vec!["xo", "schema", "measurement"],
     ] {
         let out = Command::new(bin_path()).args(&args).output().unwrap();
@@ -466,7 +641,8 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
             args,
             String::from_utf8_lossy(&out.stderr)
         );
-        let parsed: Value = serde_json::from_slice(&out.stdout).expect("valid JSON output from CLI");
+        let parsed: Value =
+            serde_json::from_slice(&out.stdout).expect("valid JSON output from CLI");
         assert!(parsed.is_object());
     }
 
@@ -508,13 +684,28 @@ fn r8_mcp_compact_summary_first_schemas_strict_parsing_and_error_contracts() {
     // F-20: initialize.instructions covers xo_* + playbook, and playbook covers X9-X12
     let init = rpc("initialize", json!({ "protocolVersion": "2024-11-05" }));
     let instr = init["result"]["instructions"].as_str().unwrap();
-    assert!(instr.contains("xo_*"), "F-20: initialize.instructions should mention xo_*");
-    assert!(instr.contains("roomfir://xo/playbook"), "F-20: initialize.instructions should mention xo playbook");
+    assert!(
+        instr.contains("xo_*"),
+        "F-20: initialize.instructions should mention xo_*"
+    );
+    assert!(
+        instr.contains("roomfir://xo/playbook"),
+        "F-20: initialize.instructions should mention xo playbook"
+    );
 
     let pb = rpc("resources/read", json!({ "uri": "roomfir://xo/playbook" }));
     let pb_text = pb["result"]["contents"][0]["text"].as_str().unwrap();
-    for tool_name in ["xo_measurement_capture", "xo_what_if", "xo_simulate", "xo_report", "xo_pair_fir"] {
-        assert!(pb_text.contains(tool_name), "F-20: playbook missing {tool_name}");
+    for tool_name in [
+        "xo_measurement_capture",
+        "xo_what_if",
+        "xo_simulate",
+        "xo_report",
+        "xo_pair_fir",
+    ] {
+        assert!(
+            pb_text.contains(tool_name),
+            "F-20: playbook missing {tool_name}"
+        );
     }
 
     // F-10 & F-12: tools/list exposes typed ChangeOp / ImportMappingItem schemas and missing properties
@@ -528,15 +719,26 @@ fn r8_mcp_compact_summary_first_schemas_strict_parsing_and_error_contracts() {
     };
     let st_create = find_tool("xo_state_create");
     assert!(st_create["inputSchema"]["properties"]["allow_noop"].is_object());
-    assert!(st_create["inputSchema"]["properties"]["ops"]["items"]["properties"]["op"]["enum"].is_array());
+    assert!(
+        st_create["inputSchema"]["properties"]["ops"]["items"]["properties"]["op"]["enum"]
+            .is_array()
+    );
 
     let what_if = find_tool("xo_what_if");
     assert!(what_if["inputSchema"]["properties"]["state"].is_object());
-    assert!(what_if["inputSchema"]["properties"]["ops"]["items"]["properties"]["op"]["enum"].is_array());
+    assert!(
+        what_if["inputSchema"]["properties"]["ops"]["items"]["properties"]["op"]["enum"].is_array()
+    );
 
     let meas_imp = find_tool("xo_measurement_import");
-    assert!(meas_imp["inputSchema"]["properties"]["mappings"]["items"]["properties"]["kind"]["enum"].is_array());
-    assert!(meas_imp["inputSchema"]["properties"]["mappings"]["items"]["properties"]["repeat_of"].is_object());
+    assert!(
+        meas_imp["inputSchema"]["properties"]["mappings"]["items"]["properties"]["kind"]["enum"]
+            .is_array()
+    );
+    assert!(
+        meas_imp["inputSchema"]["properties"]["mappings"]["items"]["properties"]["repeat_of"]
+            .is_object()
+    );
 
     let meas_cap = find_tool("xo_measurement_capture");
     assert!(meas_cap["inputSchema"]["properties"]["kind"]["enum"].is_array());
@@ -554,7 +756,10 @@ fn r8_mcp_compact_summary_first_schemas_strict_parsing_and_error_contracts() {
     assert_eq!(init_proj["result"]["isError"], false);
     // F-11: compact JSON with `"summary"` first
     let raw_text = init_proj["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(!raw_text.contains('\n'), "F-11: tool payload should be compact JSON");
+    assert!(
+        !raw_text.contains('\n'),
+        "F-11: tool payload should be compact JSON"
+    );
     assert!(
         raw_text.starts_with(r#"{"summary":"#),
         "F-11: tool payload must start with {{\"summary\":, got: {}",
@@ -569,25 +774,59 @@ fn r8_mcp_compact_summary_first_schemas_strict_parsing_and_error_contracts() {
             "arguments": { "project": "r8-proj", "yaml": ":::not valid yaml[[[" }
         }),
     );
-    assert_eq!(bad_yaml_val["result"]["isError"], false, "F-17: parse error must be structured validation result");
-    let bad_yaml_json: Value = serde_json::from_str(bad_yaml_val["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        bad_yaml_val["result"]["isError"], false,
+        "F-17: parse error must be structured validation result"
+    );
+    let bad_yaml_json: Value = serde_json::from_str(
+        bad_yaml_val["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(bad_yaml_json["validation"]["valid"], false);
-    assert_eq!(bad_yaml_json["validation"]["errors"][0]["code"], "yaml_parse_error");
+    assert_eq!(
+        bad_yaml_json["validation"]["errors"][0]["code"],
+        "yaml_parse_error"
+    );
 
     // F-17: prompts/get crossover_iteration_step on unknown project returns JSON-RPC -32602
     let bad_prompt = rpc(
         "prompts/get",
         json!({ "name": "crossover_iteration_step", "arguments": { "project": "no-such-project", "side": "left" } }),
     );
-    assert_eq!(bad_prompt["error"]["code"], -32602, "F-17: unknown project prompt must return -32602");
+    assert_eq!(
+        bad_prompt["error"]["code"], -32602,
+        "F-17: unknown project prompt must return -32602"
+    );
 
     // F-13 & F2-15: strict parameter validation rejects wrong-typed args with SPECIFIC param error text
     for (tool, args, expected_substr) in [
-        ("xo_pair_match", json!({ "project": "r8-proj", "position": 5 }), "must be a string"),
-        ("xo_measurement_curves", json!({ "project": "r8-proj", "measurement": "M0001", "range_hz": [100.0, 200.0, 300.0] }), "range_hz"),
-        ("xo_pair_fir", json!({ "project": "r8-proj", "band_hz": "not-a-pair" }), "band_hz"),
-        ("xo_sensitivity", json!({ "project": "r8-proj", "state": "S0001", "band": 123 }), "must be a string"),
-        ("xo_state_mirror", json!({ "project": "r8-proj", "from": "S0001", "to_side": "" }), "empty string"),
+        (
+            "xo_pair_match",
+            json!({ "project": "r8-proj", "position": 5 }),
+            "must be a string",
+        ),
+        (
+            "xo_measurement_curves",
+            json!({ "project": "r8-proj", "measurement": "M0001", "range_hz": [100.0, 200.0, 300.0] }),
+            "range_hz",
+        ),
+        (
+            "xo_pair_fir",
+            json!({ "project": "r8-proj", "band_hz": "not-a-pair" }),
+            "band_hz",
+        ),
+        (
+            "xo_sensitivity",
+            json!({ "project": "r8-proj", "state": "S0001", "band": 123 }),
+            "must be a string",
+        ),
+        (
+            "xo_state_mirror",
+            json!({ "project": "r8-proj", "from": "S0001", "to_side": "" }),
+            "empty string",
+        ),
     ] {
         let resp = rpc("tools/call", json!({ "name": tool, "arguments": args }));
         assert_eq!(
@@ -603,18 +842,33 @@ fn r8_mcp_compact_summary_first_schemas_strict_parsing_and_error_contracts() {
 
     // A2-1 & F2-2: Verify MCP JSON schemas match real Rust serde types (no stale `polarity`, `free_air`, lowercase `r`)
     let op_props = &st_create["inputSchema"]["properties"]["ops"]["items"]["properties"];
-    assert!(op_props.get("polarity").is_none(), "A2-1: ChangeOp::SetPolarity uses `to`, not `polarity`");
+    assert!(
+        op_props.get("polarity").is_none(),
+        "A2-1: ChangeOp::SetPolarity uses `to`, not `polarity`"
+    );
     for req_key in ["part", "key", "alignment_intent", "spec", "to"] {
-        assert!(op_props.get(req_key).is_some(), "A2-1: ChangeOp schema missing '{req_key}'");
+        assert!(
+            op_props.get(req_key).is_some(),
+            "A2-1: ChangeOp schema missing '{req_key}'"
+        );
     }
     let imp_props = &meas_imp["inputSchema"]["properties"]["mappings"]["items"]["properties"];
-    assert_eq!(imp_props["mounting"]["enum"], json!(["in_cabinet", "baffle", "bench"]));
-    assert_eq!(imp_props["inactive_handling"]["enum"], json!(["disconnected", "shorted"]));
+    assert_eq!(
+        imp_props["mounting"]["enum"],
+        json!(["in_cabinet", "baffle", "bench"])
+    );
+    assert_eq!(
+        imp_props["inactive_handling"]["enum"],
+        json!(["disconnected", "shorted"])
+    );
     assert!(imp_props["probe"]["properties"].get("R").is_some());
     assert!(imp_props["probe"]["properties"].get("r").is_none());
 
     let cap_props = &meas_cap["inputSchema"]["properties"];
-    assert_eq!(cap_props["mounting"]["enum"], json!(["in_cabinet", "baffle", "bench"]));
+    assert_eq!(
+        cap_props["mounting"]["enum"],
+        json!(["in_cabinet", "baffle", "bench"])
+    );
     assert!(cap_props["probe"]["properties"].get("R").is_some());
 
     // F2-7: Conflicting (side="left", state="S0002" [right]) must return explicit side-conflict error
@@ -626,7 +880,9 @@ fn r8_mcp_compact_summary_first_schemas_strict_parsing_and_error_contracts() {
         }),
     );
     assert_eq!(side_conflict["result"]["isError"], true);
-    let sc_txt = side_conflict["result"]["content"][0]["text"].as_str().unwrap_or("");
+    let sc_txt = side_conflict["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
     assert!(
         sc_txt.contains("side conflict"),
         "F2-7: expected explicit side conflict error, got: {sc_txt}"
@@ -651,7 +907,9 @@ fn r8_mcp_compact_summary_first_schemas_strict_parsing_and_error_contracts() {
         }),
     );
     assert_eq!(bad_imp["result"]["isError"], true);
-    let bi_txt = bad_imp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    let bi_txt = bad_imp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
     assert!(
         bi_txt.contains("unknown field"),
         "F2-12: ImportMappingItem must reject unknown field, got: {bi_txt}"

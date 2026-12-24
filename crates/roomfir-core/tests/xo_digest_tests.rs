@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use realfft::num_complex::Complex64;
+use roomfir_core::xover::XO_PROJECT_SCHEMA;
 use roomfir_core::xover::bands::derive_band_plan;
 use roomfir_core::xover::digest::{
     DigestStaleness, compute_and_store_digest, compute_repeatability_sigma, digest_freq_grid,
@@ -19,13 +20,12 @@ use roomfir_core::xover::digest::{
 };
 use roomfir_core::xover::ingest::{ImportMappingItem, import_measurements};
 use roomfir_core::xover::schema::{
-    AuthorKind, BandPlanSpec, BandVerdict, CrossoverPoint, CurvesTable, DetailLevel, DriverMounting,
-    DriverSpec, FeatureType, InactiveHandling, MeasurementDefaults, MeasurementKind, MicPosition,
-    ProjectGoals, Side, SpeakerSpec, TargetGoal, TargetGoalKind, TimingBasis, VerdictPriority,
-    XoProject,
+    AuthorKind, BandPlanSpec, BandVerdict, CrossoverPoint, CurvesTable, DetailLevel,
+    DriverMounting, DriverSpec, FeatureType, InactiveHandling, MeasurementDefaults,
+    MeasurementKind, MicPosition, ProjectGoals, Side, SpeakerSpec, TargetGoal, TargetGoalKind,
+    TimingBasis, VerdictPriority, XoProject,
 };
 use roomfir_core::xover::store::XoProjectStore;
-use roomfir_core::xover::XO_PROJECT_SCHEMA;
 
 use support::xo_synth::{
     DriverModel, GoldenScenarios, format_rew_fr_txt, log_freq_grid, sample_frequency_response,
@@ -33,12 +33,14 @@ use support::xo_synth::{
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "roomfir_x5_{tag}_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    )
-    .replace(['(', ')', ' '], "_"));
+    let p = std::env::temp_dir().join(
+        format!(
+            "roomfir_x5_{tag}_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )
+        .replace(['(', ')', ' '], "_"),
+    );
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
@@ -281,17 +283,27 @@ fn digest_staleness_determinism_naked_d11_repeatability_and_size_budget() {
         .clone();
 
     // Missing -> Fresh
-    assert_eq!(digest_staleness(&store, &m1).unwrap(), DigestStaleness::Missing);
+    assert_eq!(
+        digest_staleness(&store, &m1).unwrap(),
+        DigestStaleness::Missing
+    );
     let r1 = compute_and_store_digest(&store, &m1, false, AuthorKind::Mcp).unwrap();
     assert!(r1.recomputed_facts && r1.recomputed_evaluation);
-    assert_eq!(digest_staleness(&store, &m1).unwrap(), DigestStaleness::Fresh);
+    assert_eq!(
+        digest_staleness(&store, &m1).unwrap(),
+        DigestStaleness::Fresh
+    );
 
     // Byte determinism check (forced recompute produces byte-identical digest.yaml & curves.csv)
-    let d_yaml_1 = std::fs::read_to_string(store.root().join("measurements/M0001/digest.yaml")).unwrap();
-    let c_csv_1 = std::fs::read_to_string(store.root().join("measurements/M0001/curves.csv")).unwrap();
+    let d_yaml_1 =
+        std::fs::read_to_string(store.root().join("measurements/M0001/digest.yaml")).unwrap();
+    let c_csv_1 =
+        std::fs::read_to_string(store.root().join("measurements/M0001/curves.csv")).unwrap();
     let _ = compute_and_store_digest(&store, &m1, true, AuthorKind::Mcp).unwrap();
-    let d_yaml_2 = std::fs::read_to_string(store.root().join("measurements/M0001/digest.yaml")).unwrap();
-    let c_csv_2 = std::fs::read_to_string(store.root().join("measurements/M0001/curves.csv")).unwrap();
+    let d_yaml_2 =
+        std::fs::read_to_string(store.root().join("measurements/M0001/digest.yaml")).unwrap();
+    let c_csv_2 =
+        std::fs::read_to_string(store.root().join("measurements/M0001/curves.csv")).unwrap();
     assert_eq!(d_yaml_1, d_yaml_2, "digest.yaml must be byte-deterministic");
     assert_eq!(c_csv_1, c_csv_2, "curves.csv must be byte-deterministic");
 
@@ -388,7 +400,11 @@ fn digest_staleness_determinism_naked_d11_repeatability_and_size_budget() {
     let d_wf = compute_and_store_digest(&store, &m_wf_id, false, AuthorKind::Mcp)
         .unwrap()
         .digest;
-    let naked_wf = d_wf.facts.naked.as_ref().expect("expected naked driver facts");
+    let naked_wf = d_wf
+        .facts
+        .naked
+        .as_ref()
+        .expect("expected naked driver facts");
     assert!(!naked_wf.required_network_db.is_empty());
     assert!(
         naked_wf
@@ -707,7 +723,11 @@ fn r2_step4_lowess_feature_finder_repeat_of_validation_cache_sha_and_solo_stopba
         })
         .collect();
     let fb = find_spectral_features(freqs, &lr4_breakup, &valid);
-    assert_eq!(fb.len(), 1, "C2-3: LR4+breakup must detect exactly 1 feature, got: {fb:?}");
+    assert_eq!(
+        fb.len(),
+        1,
+        "C2-3: LR4+breakup must detect exactly 1 feature, got: {fb:?}"
+    );
     assert_eq!(fb[0].feature_type, FeatureType::Peak);
     assert!(
         (fb[0].magnitude_db - 8.0).abs() <= 1.0,
@@ -722,7 +742,10 @@ fn r2_step4_lowess_feature_finder_repeat_of_validation_cache_sha_and_solo_stopba
         (500.0, -6.0, 1.0, FeatureType::Dip),
         (2000.0, 4.0, 4.0, FeatureType::Peak),
     ] {
-        let curve: Vec<f64> = freqs.iter().map(|&f| 85.0 + peaking_db(f, f0, gain, q)).collect();
+        let curve: Vec<f64> = freqs
+            .iter()
+            .map(|&f| 85.0 + peaking_db(f, f0, gain, q))
+            .collect();
         let fs = find_spectral_features(freqs, &curve, &valid);
         assert_eq!(
             fs.len(),
@@ -739,11 +762,20 @@ fn r2_step4_lowess_feature_finder_repeat_of_validation_cache_sha_and_solo_stopba
 
     // 3. C2-4 & C2-5 & C2-6: store-level tests
     let root = temp_dir("r2_step4_digest");
-    let store = XoProjectStore::init(&root, "r2s4", sample_project_2way(), None, None, AuthorKind::Cli)
-        .unwrap()
-        .value;
+    let store = XoProjectStore::init(
+        &root,
+        "r2s4",
+        sample_project_2way(),
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
     let spk = GoldenScenarios::lr4_aligned();
-    let ir_w = synthesize_ir(48_000, 8192, 256, true, |f| spk.eval_sum(&["woofer"], None, f));
+    let ir_w = synthesize_ir(48_000, 8192, 256, true, |f| {
+        spk.eval_sum(&["woofer"], None, f)
+    });
     let wav_w = root.join("w.wav");
     write_mono_f32_wav(&wav_w, 48_000, &ir_w).unwrap();
 
@@ -777,7 +809,9 @@ fn r2_step4_lowess_feature_finder_repeat_of_validation_cache_sha_and_solo_stopba
     .value[0]
         .id
         .clone();
-    let d1 = compute_and_store_digest(&store, &m1, false, AuthorKind::Cli).unwrap().digest;
+    let d1 = compute_and_store_digest(&store, &m1, false, AuthorKind::Cli)
+        .unwrap()
+        .digest;
 
     // C2-6: woofer solo deep stopband (`air`, > 22 dB below ref) must be NotApplicable, NOT Bad!
     let air_band = d1
@@ -850,7 +884,10 @@ fn r2_step4_lowess_feature_finder_repeat_of_validation_cache_sha_and_solo_stopba
     );
 
     // C2-5: changing crossover target_hz OR adding datasheet.fs_hz must trigger FactsStale
-    assert_eq!(digest_staleness(&store, &m1).unwrap(), DigestStaleness::Fresh);
+    assert_eq!(
+        digest_staleness(&store, &m1).unwrap(),
+        DigestStaleness::Fresh
+    );
     let mut proj_edit = store.load_project().unwrap();
     proj_edit.crossovers[0].target_hz = 1800.0;
     std::fs::write(
@@ -864,7 +901,10 @@ fn r2_step4_lowess_feature_finder_repeat_of_validation_cache_sha_and_solo_stopba
         "C2-5: changing crossover target_hz must trigger FactsStale"
     );
     let _ = compute_and_store_digest(&store, &m1, false, AuthorKind::Cli).unwrap();
-    assert_eq!(digest_staleness(&store, &m1).unwrap(), DigestStaleness::Fresh);
+    assert_eq!(
+        digest_staleness(&store, &m1).unwrap(),
+        DigestStaleness::Fresh
+    );
 
     proj_edit.drivers.get_mut("tweeter").unwrap().datasheet = Some(DriverDatasheet {
         re_ohm: None,
@@ -893,7 +933,10 @@ fn r2_step4_lowess_feature_finder_repeat_of_validation_cache_sha_and_solo_stopba
 fn r3_step4_whittaker_no_snowball_real_neon_curves_sweep_gate_and_digest_v2() {
     use roomfir_core::xover::schema::{DIGEST_VERSION, GatingMeta, SweepMeta};
 
-    assert_eq!(DIGEST_VERSION, 2, "C3-10: DIGEST_VERSION must be bumped to 2");
+    assert_eq!(
+        DIGEST_VERSION, 2,
+        "C3-10: DIGEST_VERSION must be bumped to 2"
+    );
 
     let grid = digest_freq_grid();
     let freqs = &grid.freqs_hz;
@@ -973,7 +1016,10 @@ fn r3_step4_whittaker_no_snowball_real_neon_curves_sweep_gate_and_digest_v2() {
                 let mut s_vec = Vec::new();
                 let mut v_vec = Vec::new();
                 for line in txt.lines() {
-                    if line.starts_with('#') || line.starts_with("freq_hz") || line.trim().is_empty() {
+                    if line.starts_with('#')
+                        || line.starts_with("freq_hz")
+                        || line.trim().is_empty()
+                    {
                         continue;
                     }
                     let cols: Vec<&str> = line.split(',').collect();
@@ -1002,9 +1048,16 @@ fn r3_step4_whittaker_no_snowball_real_neon_curves_sweep_gate_and_digest_v2() {
 
     // 4. G3-2: IR-path valid range respects meta.sweep.end_hz and filters decay peaks below gate!
     let root = temp_dir("r3_step4_g3_2");
-    let store = XoProjectStore::init(&root, "r3s4", sample_project_2way(), None, None, AuthorKind::Cli)
-        .unwrap()
-        .value;
+    let store = XoProjectStore::init(
+        &root,
+        "r3s4",
+        sample_project_2way(),
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
     let spk = GoldenScenarios::lr4_aligned();
     // Inject a 160 Hz ringing resonance (below 333 Hz gate) + 20.2 kHz ringing (above 20 kHz sweep)
     let mut ir = synthesize_ir(48_000, 16_384, 512, true, |f| {
@@ -1055,7 +1108,11 @@ fn r3_step4_whittaker_no_snowball_real_neon_curves_sweep_gate_and_digest_v2() {
         length_s: Some(2.0),
     });
     std::fs::write(
-        store.root().join("measurements").join(&mid).join("meta.yaml"),
+        store
+            .root()
+            .join("measurements")
+            .join(&mid)
+            .join("meta.yaml"),
         serde_yaml::to_string(&meta).unwrap(),
     )
     .unwrap();
@@ -1064,7 +1121,11 @@ fn r3_step4_whittaker_no_snowball_real_neon_curves_sweep_gate_and_digest_v2() {
         .digest;
     let curves = load_curves(&store, &mid).unwrap();
     assert!(
-        curves.rows.iter().filter(|r| r.freq_hz >= 20_000.0).all(|r| !r.valid),
+        curves
+            .rows
+            .iter()
+            .filter(|r| r.freq_hz >= 20_000.0)
+            .all(|r| !r.valid),
         "G3-2: bins >= 20 kHz on a 20 kHz sweep must be marked valid=false"
     );
     assert!(

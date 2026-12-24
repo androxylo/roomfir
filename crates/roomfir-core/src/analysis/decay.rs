@@ -132,7 +132,9 @@ pub fn analyze_decay(
         .min(post_avail)
         .max(64)
         .min(1 << 16);
-    let fft_len = (max_win_samples * 2).next_power_of_two().clamp(4_096, 1 << 17);
+    let fft_len = (max_win_samples * 2)
+        .next_power_of_two()
+        .clamp(4_096, 1 << 17);
     let bin_hz = fs / (fft_len as f64);
     let max_bin = fft_len / 2;
 
@@ -236,7 +238,12 @@ pub fn analyze_decay(
         anomaly_score_01.push(score);
     }
 
-    let peaks = extract_decay_peaks(&grid.freqs_hz, &residual_db, &excess_db, cfg.anomaly_excess_db);
+    let peaks = extract_decay_peaks(
+        &grid.freqs_hz,
+        &residual_db,
+        &excess_db,
+        cfg.anomaly_excess_db,
+    );
 
     Ok(DecayAnalysis {
         freqs_hz: grid.freqs_hz.clone(),
@@ -298,7 +305,8 @@ pub fn compute_csd_waterfall(
 
     let mut raw_slices: Vec<Vec<f64>> = Vec::with_capacity(times_ms.len());
     for (s_idx, &t_ms) in times_ms.iter().enumerate() {
-        let start_off = ((t_ms.max(0.0) * 1e-3 * fs).round() as usize).min(post_avail.saturating_sub(1));
+        let start_off =
+            ((t_ms.max(0.0) * 1e-3 * fs).round() as usize).min(post_avail.saturating_sub(1));
         let is_early = s_idx == 0 && t_ms <= 0.5;
         let spec_db = compute_windowed_slice_db(
             ir,
@@ -331,7 +339,11 @@ pub fn compute_csd_waterfall(
     };
     let slices_db: Vec<Vec<f64>> = raw_slices
         .into_iter()
-        .map(|s| s.into_iter().map(|v| (v - norm_ref).clamp(-54.0, 0.0)).collect())
+        .map(|s| {
+            s.into_iter()
+                .map(|v| (v - norm_ref).clamp(-54.0, 0.0))
+                .collect()
+        })
         .collect();
 
     Ok(WaterfallMatrix {
@@ -355,7 +367,11 @@ fn compute_windowed_slice_db(
 ) -> Result<Vec<f64>, String> {
     time_buf.fill(0.0);
     let start = peak_index + start_offset;
-    let avail = ir.len().saturating_sub(start).min(win_len).min(time_buf.len());
+    let avail = ir
+        .len()
+        .saturating_sub(start)
+        .min(win_len)
+        .min(time_buf.len());
     if avail < 4 {
         return Ok(vec![-120.0; time_buf.len() / 2 + 1]);
     }
@@ -520,7 +536,8 @@ pub fn estimate_narrowband_t20_s(
     buf[..n].copy_from_slice(ir);
     let mut spec = r2c.make_output_vec();
     let mut scratch_fwd = r2c.make_scratch_vec();
-    r2c.process_with_scratch(&mut buf, &mut spec, &mut scratch_fwd).ok()?;
+    r2c.process_with_scratch(&mut buf, &mut spec, &mut scratch_fwd)
+        .ok()?;
 
     let bin_hz = fs / (k as f64);
     for (j, bin) in spec.iter_mut().enumerate() {
@@ -535,7 +552,8 @@ pub fn estimate_narrowband_t20_s(
     spec[nyq].im = 0.0;
 
     let mut scratch_inv = c2r.make_scratch_vec();
-    c2r.process_with_scratch(&mut spec, &mut buf, &mut scratch_inv).ok()?;
+    c2r.process_with_scratch(&mut spec, &mut buf, &mut scratch_inv)
+        .ok()?;
     let inv_k = 1.0 / (k as f64);
     let post = &mut buf[peak_idx..n];
     for v in post.iter_mut() {
@@ -662,7 +680,10 @@ pub fn refine_mode_f0_and_q(
         buf.fill(0.0);
         let copy_len = ir.len().min(k_fft);
         buf[..copy_len].copy_from_slice(&ir[..copy_len]);
-        if r2c.process_with_scratch(&mut buf, &mut spec, &mut scratch).is_err() {
+        if r2c
+            .process_with_scratch(&mut buf, &mut spec, &mut scratch)
+            .is_err()
+        {
             continue;
         }
         let bin_hz = fs / (k_fft as f64);

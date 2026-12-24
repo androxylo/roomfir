@@ -408,7 +408,11 @@ pub fn design_kirkeby_magnitude_with_modal(
     let grid_max = freqs_hz[n - 1];
     let meas_edge_hz = 0.45 * f64::from(meas_sample_rate_hz);
     let eff_high_hz = cfg.corr_max_hz.min(meas_edge_hz).min(grid_max);
-    let eff_low_hz = cfg.corr_min_hz.max(grid_min).min(eff_high_hz * 0.5).max(1.0);
+    let eff_low_hz = cfg
+        .corr_min_hz
+        .max(grid_min)
+        .min(eff_high_hz * 0.5)
+        .max(1.0);
     let trans_oct = cfg.edge_transition_oct.max(0.05);
 
     let target_max_ref = target
@@ -418,7 +422,10 @@ pub fn design_kirkeby_magnitude_with_modal(
         .fold(0.0_f64, f64::max)
         .max(cfg.max_boost_db);
     let log2_f: Vec<f64> = freqs_hz.iter().map(|&f| f.max(1e-6).log2()).collect();
-    let slope_lim: Vec<f64> = freqs_hz.iter().map(|&f| slope_limit_db_per_oct(f)).collect();
+    let slope_lim: Vec<f64> = freqs_hz
+        .iter()
+        .map(|&f| slope_limit_db_per_oct(f))
+        .collect();
 
     let bb_cut = broadband_cut_offset_db(
         freqs_hz,

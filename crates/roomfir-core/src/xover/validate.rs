@@ -287,8 +287,16 @@ pub fn validate_project(project: &XoProject) -> ValidationReport {
             }
         }
         if let (Some(i_lo), Some(i_hi)) = (
-            project.speaker.ways.iter().position(|w| w == &xo.between[0]),
-            project.speaker.ways.iter().position(|w| w == &xo.between[1]),
+            project
+                .speaker
+                .ways
+                .iter()
+                .position(|w| w == &xo.between[0]),
+            project
+                .speaker
+                .ways
+                .iter()
+                .position(|w| w == &xo.between[1]),
         ) && i_lo > i_hi
         {
             r.warn(
@@ -348,7 +356,8 @@ pub fn validate_project(project: &XoProject) -> ValidationReport {
         }
     }
 
-    if project.speaker.ways.len() >= 2 && project.crossovers.len() < project.speaker.ways.len() - 1 {
+    if project.speaker.ways.len() >= 2 && project.crossovers.len() < project.speaker.ways.len() - 1
+    {
         r.warn(
             "incomplete_crossover_coverage",
             "crossovers",
@@ -612,19 +621,13 @@ pub fn validate_state_with_history(
                         r.warn(
                             "missing_change",
                             "change",
-                            format!(
-                                "child state with parent '{parent_id}' has no change record"
-                            ),
+                            format!("child state with parent '{parent_id}' has no change record"),
                         );
                     }
                 }
             }
         }
-    } else if state
-        .change
-        .as_ref()
-        .is_some_and(|c| !c.ops.is_empty())
-    {
+    } else if state.change.as_ref().is_some_and(|c| !c.ops.is_empty()) {
         // A2-2: root state (parent=None) cannot carry non-empty change.ops
         r.error(
             "root_state_has_ops",
@@ -806,9 +809,7 @@ fn is_valid_circuit_id(id: &str) -> bool {
 }
 
 fn is_valid_block_id(id: &str) -> bool {
-    is_valid_circuit_id(id)
-        && !matches!(id, "start" | "end")
-        && !is_reserved_auto_element_id(id)
+    is_valid_circuit_id(id) && !matches!(id, "start" | "end") && !is_reserved_auto_element_id(id)
 }
 
 fn validate_way(
@@ -1056,9 +1057,7 @@ fn validate_block(
                         r.error(
                             "invalid_topology",
                             format!("{base}.topology"),
-                            format!(
-                                "topology '{topo}' must alternate 'L' and 'C' elements (A-2)"
-                            ),
+                            format!("topology '{topo}' must alternate 'L' and 'C' elements (A-2)"),
                         );
                         return;
                     }
@@ -1220,7 +1219,10 @@ fn validate_block(
             r.error(
                 "missing_required_part",
                 format!("{base}.parts.{name}"),
-                format!("block '{}' ({:?}) is missing required part '{name}'", block.id, block.block),
+                format!(
+                    "block '{}' ({:?}) is missing required part '{name}'",
+                    block.id, block.block
+                ),
             );
         }
     }
@@ -1244,8 +1246,8 @@ fn validate_block(
             continue;
         };
 
-        let is_prefilter_resistor = block.block == BlockKind::SeriesResistor
-            && block.role == Some(ResistorRole::PreFilter);
+        let is_prefilter_resistor =
+            block.block == BlockKind::SeriesResistor && block.role == Some(ResistorRole::PreFilter);
 
         let ctx = PartContext {
             in_signal_path,
@@ -1255,9 +1257,7 @@ fn validate_block(
             expected_kind: Some(expected_kind),
             logical_path: format!("{way_id}.{}.{part_name}", block.id),
         };
-        if let Some(val) =
-            validate_impedance_expr(expr, &part_path, &ctx, missing_lcr_parts, r)
-        {
+        if let Some(val) = validate_impedance_expr(expr, &part_path, &ctx, missing_lcr_parts, r) {
             parsed_primary_values.insert(part_name.clone(), val);
         }
     }
@@ -1294,9 +1294,7 @@ fn validate_block(
             r.warn(
                 "implausible_value",
                 format!("{base}.parts.R"),
-                format!(
-                    "zobel resistor {r_ohm:.2}R is < 0.5× reference Re ({ref_re:.2}R)"
-                ),
+                format!("zobel resistor {r_ohm:.2}R is < 0.5× reference Re ({ref_re:.2}R)"),
             );
         }
     }
@@ -1322,7 +1320,11 @@ fn validate_impedance_expr(
         ImpedanceExpr::Part(spec) => validate_part(spec, path, ctx, missing_lcr_parts, r),
         ImpedanceExpr::Series(s) => {
             if s.series.is_empty() {
-                r.error("empty_composite", format!("{path}.series"), "series composite must be non-empty");
+                r.error(
+                    "empty_composite",
+                    format!("{path}.series"),
+                    "series composite must be non-empty",
+                );
             }
             for (i, child) in s.series.iter().enumerate() {
                 let child_ctx = PartContext {
@@ -1342,7 +1344,11 @@ fn validate_impedance_expr(
         }
         ImpedanceExpr::Parallel(p) => {
             if p.parallel.is_empty() {
-                r.error("empty_composite", format!("{path}.parallel"), "parallel composite must be non-empty");
+                r.error(
+                    "empty_composite",
+                    format!("{path}.parallel"),
+                    "parallel composite must be non-empty",
+                );
             }
             for (i, child) in p.parallel.iter().enumerate() {
                 let child_ctx = PartContext {
@@ -1529,7 +1535,11 @@ fn validate_part(
 
     // Implausible value warnings
     if let Some(val) = primary_val {
-        if ctx.is_tweeter && ctx.in_signal_path && actual_kind == QuantityKind::Capacitance && val > 100e-6 {
+        if ctx.is_tweeter
+            && ctx.in_signal_path
+            && actual_kind == QuantityKind::Capacitance
+            && val > 100e-6
+        {
             r.warn(
                 "implausible_value",
                 path,
@@ -1540,7 +1550,11 @@ fn validate_part(
                 ),
             );
         }
-        if ctx.is_woofer && ctx.in_signal_path && actual_kind == QuantityKind::Inductance && val > 10e-3 {
+        if ctx.is_woofer
+            && ctx.in_signal_path
+            && actual_kind == QuantityKind::Inductance
+            && val > 10e-3
+        {
             r.warn(
                 "implausible_value",
                 path,
@@ -1556,7 +1570,10 @@ fn validate_part(
     primary_val
 }
 
-fn parse_unit_field(field: &UnitField, expected: QuantityKind) -> Result<f64, (&'static str, String)> {
+fn parse_unit_field(
+    field: &UnitField,
+    expected: QuantityKind,
+) -> Result<f64, (&'static str, String)> {
     field.parse(expected).map_err(|e| {
         let code = match e {
             UnitError::BareNumber(_) => "bare_number",
@@ -1600,7 +1617,11 @@ fn validate_netlist(
     for (p_idx, part) in nl.parts.iter().enumerate() {
         let p_path = format!("{path}.parts[{p_idx}]");
         if part.id.trim().is_empty() {
-            r.error("missing_part_id", format!("{p_path}.id"), "netlist part id must be non-empty");
+            r.error(
+                "missing_part_id",
+                format!("{p_path}.id"),
+                "netlist part id must be non-empty",
+            );
         } else if !is_valid_circuit_id(&part.id) {
             r.error(
                 "invalid_part_id",
@@ -1681,7 +1702,10 @@ fn validate_netlist(
             r.error(
                 "netlist_floating_node",
                 format!("{path}.nodes"),
-                format!("node '{node}' in netlist '{}' is floating or disconnected", nl.id),
+                format!(
+                    "node '{node}' in netlist '{}' is floating or disconnected",
+                    nl.id
+                ),
             );
         }
     }
@@ -1705,8 +1729,14 @@ fn check_alignment_intent_consistency(
     };
 
     for (wa, wb) in pairs {
-        let ia = state.ways.get(&wa).and_then(|w| w.alignment_intent.as_deref());
-        let ib = state.ways.get(&wb).and_then(|w| w.alignment_intent.as_deref());
+        let ia = state
+            .ways
+            .get(&wa)
+            .and_then(|w| w.alignment_intent.as_deref());
+        let ib = state
+            .ways
+            .get(&wb)
+            .and_then(|w| w.alignment_intent.as_deref());
         if let (Some(a), Some(b)) = (ia, ib)
             && !a.eq_ignore_ascii_case(b)
         {

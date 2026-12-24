@@ -15,9 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub use ap_capture::CapturedAudio;
-use ap_capture::{
-    CaptureSource, WasapiCaptureSource, enumerate_wasapi_capture_devices,
-};
+use ap_capture::{CaptureSource, WasapiCaptureSource, enumerate_wasapi_capture_devices};
 use ap_core::buffer::{InterleavedInt32Buffer, StereoF64Buffer};
 use ap_core::format::{DacWireFormat, StreamSpec};
 use ap_core::headroom::TrackPeakMetadata;
@@ -336,11 +334,15 @@ impl WasapiHardwareTransceiver {
         let target = if preferred_render_rate_hz == 352_800 {
             caps.target_for_352800
                 .or(caps.target_for_384000)
-                .ok_or_else(|| format!("DAC '{dac_name}' supports no compatible exclusive PCM format"))?
+                .ok_or_else(|| {
+                    format!("DAC '{dac_name}' supports no compatible exclusive PCM format")
+                })?
         } else {
             caps.target_for_384000
                 .or(caps.target_for_352800)
-                .ok_or_else(|| format!("DAC '{dac_name}' supports no compatible exclusive PCM format"))?
+                .ok_or_else(|| {
+                    format!("DAC '{dac_name}' supports no compatible exclusive PCM format")
+                })?
         };
         let render_rate_hz = target.sample_rate_hz;
         let wire_format = target.wire_format;
@@ -367,7 +369,10 @@ impl WasapiHardwareTransceiver {
 
 impl AcousticTransceiver for WasapiHardwareTransceiver {
     fn device_names(&self) -> (String, String) {
-        (self.dac_name.clone(), self.capture.device_name().to_string())
+        (
+            self.dac_name.clone(),
+            self.capture.device_name().to_string(),
+        )
     }
 
     fn capture_rate_hz(&self) -> u32 {
@@ -413,10 +418,8 @@ impl AcousticTransceiver for WasapiHardwareTransceiver {
         };
 
         // Start capture well ahead (350 ms pre-roll) and record past the full playback duration + room tail.
-        let cap_dur = validate_hardware_capture_duration(
-            actual_play_s.max(record_duration_s + 1.2),
-            0.8,
-        )?;
+        let cap_dur =
+            validate_hardware_capture_duration(actual_play_s.max(record_duration_s + 1.2), 0.8)?;
         let wire_fmt = self.wire_format;
         let dac_stop = self.sink.stop_handle();
         let sink = &mut self.sink;
@@ -481,8 +484,10 @@ impl AcousticTransceiver for WasapiHardwareTransceiver {
         let trail_frames = (1.0 * sr_f).round() as usize;
 
         let total_audio_frames: usize = passes.iter().map(|(l, r)| l.len().min(r.len())).sum();
-        let total_frames =
-            lead_frames + total_audio_frames + gap_frames * passes.len().saturating_sub(1) + trail_frames;
+        let total_frames = lead_frames
+            + total_audio_frames
+            + gap_frames * passes.len().saturating_sub(1)
+            + trail_frames;
         let total_play_s = (total_frames as f64) / sr_f;
         // SES2: validate upfront instead of silently truncating at 119 s!
         let cap_dur = validate_hardware_capture_duration(total_play_s, 1.2)?;
@@ -643,7 +648,8 @@ impl AcousticTransceiver for SimulatedRoomTransceiver {
             mono = baked.apply_to_ir(&mono, self.sample_rate_hz)?;
         }
 
-        let lead_samples = (self.lead_silence_s.max(0.0) * f64::from(self.sample_rate_hz)).round() as usize;
+        let lead_samples =
+            (self.lead_silence_s.max(0.0) * f64::from(self.sample_rate_hz)).round() as usize;
         let total_offset = self.loop_latency_samples + lead_samples;
         let target_len = ((record_duration_s * f64::from(self.sample_rate_hz)).ceil() as usize
             + lead_samples)
@@ -698,7 +704,9 @@ impl StereoConvolverFactory for PreparedIrFactory {
                 self.ir.sample_rate_hz
             ));
         }
-        Ok(Box::new(PartitionedStereoConvolver::new(Arc::clone(&self.ir))))
+        Ok(Box::new(PartitionedStereoConvolver::new(Arc::clone(
+            &self.ir,
+        ))))
     }
 }
 
@@ -715,7 +723,9 @@ pub fn run_verification_session<T: AcousticTransceiver>(
     stop_flag: &AtomicBool,
 ) -> Result<CapturedSession, String> {
     cfg.verify.validate()?;
-    if !cfg.playback_gain_db.is_finite() || cfg.playback_gain_db > 0.0 || cfg.playback_gain_db < -40.0
+    if !cfg.playback_gain_db.is_finite()
+        || cfg.playback_gain_db > 0.0
+        || cfg.playback_gain_db < -40.0
     {
         return Err(format!(
             "invalid session playback_gain_db={} (must be in [-40, 0])",
@@ -820,8 +830,13 @@ pub fn run_verification_session<T: AcousticTransceiver>(
         if stop_flag.load(Ordering::Relaxed) {
             return Err("verification session stopped by user".to_string());
         }
-        let (buf_l, buf_r) = if let Some((ref active_pipe, ref bypass_pipe, spec, ref locked_hr, _)) =
-            tier_b_state
+        let (buf_l, buf_r) = if let Some((
+            ref active_pipe,
+            ref bypass_pipe,
+            spec,
+            ref locked_hr,
+            _,
+        )) = tier_b_state
         {
             let n_c = sweep.samples.len();
             let in_l = match excitation {
@@ -910,12 +925,8 @@ pub fn run_verification_session<T: AcousticTransceiver>(
 
     // Capture either via a single continuous hardware stream (preferred on live WASAPI) or per-pass fallback.
     let gap_s = cfg.tail_s.max(1.0);
-    let continuous = transceiver.play_and_capture_continuous(
-        &pass_refs,
-        render_rate_hz,
-        gap_s,
-        stop_flag,
-    )?;
+    let continuous =
+        transceiver.play_and_capture_continuous(&pass_refs, render_rate_hz, gap_s, stop_flag)?;
 
     let mut per_pass_captures: Vec<(CapturedAudio, Option<isize>)> = Vec::with_capacity(6);
     if let Some((full_cap, pass_start_s)) = continuous {
@@ -950,8 +961,8 @@ pub fn run_verification_session<T: AcousticTransceiver>(
         let anchor_lag = anchor_dec.lag_samples;
 
         for k in 0..6 {
-            let expected_start = anchor_lag
-                + (((pass_start_s[k] - pass_start_s[0]) * cap_sr_f).round() as isize);
+            let expected_start =
+                anchor_lag + (((pass_start_s[k] - pass_start_s[0]) * cap_sr_f).round() as isize);
             let pre_margin = (0.20 * cap_sr_f).round() as isize;
             let pass_dur_s = (rendered[k].0.len() as f64) / f64::from(render_rate_hz);
             let post_margin = ((pass_dur_s + cfg.tail_s + 0.20) * cap_sr_f).round() as isize;
@@ -991,13 +1002,8 @@ pub fn run_verification_session<T: AcousticTransceiver>(
         for (pass_idx, (buf_l, buf_r, _, _)) in rendered.iter().enumerate() {
             let pass_dur_s = (buf_l.len() as f64) / f64::from(render_rate_hz);
             let req_dur_s = record_duration_s.max(pass_dur_s + cfg.tail_s);
-            let captured = transceiver.play_and_capture(
-                buf_l,
-                buf_r,
-                render_rate_hz,
-                req_dur_s,
-                stop_flag,
-            )?;
+            let captured =
+                transceiver.play_and_capture(buf_l, buf_r, render_rate_hz, req_dur_s, stop_flag)?;
             // H2: reject truncated captures shorter than the sweep + tail (allowing small driver slack).
             let min_expected_samples = ((pass_dur_s + cfg.tail_s * 0.5) * 0.95 * cap_sr_f)
                 .round()
@@ -1015,7 +1021,10 @@ pub fn run_verification_session<T: AcousticTransceiver>(
     let locked_per_pass = transceiver.has_locked_per_pass_clock();
     let mut completed: Vec<CapturedPass> = Vec::with_capacity(6);
     for (idx, ((captured, rel_offset), &(_, _, playback_peak_abs, playback_clipped_samples))) in
-        per_pass_captures.into_iter().zip(rendered.iter()).enumerate()
+        per_pass_captures
+            .into_iter()
+            .zip(rendered.iter())
+            .enumerate()
     {
         if captured.discontinuities > 0 {
             return Err(format!(
@@ -1150,7 +1159,11 @@ pub fn resample_fft_exact(
     let in_fft = input.len().next_power_of_two().max(256);
     let ratio = f64::from(dst_rate_hz) / f64::from(src_rate_hz);
     let out_fft = (((in_fft as f64) * ratio).round() as usize).max(2);
-    let out_fft = if out_fft % 2 == 1 { out_fft + 1 } else { out_fft };
+    let out_fft = if out_fft % 2 == 1 {
+        out_fft + 1
+    } else {
+        out_fft
+    };
     let out_len = (((input.len() as f64) * ratio).round() as usize).max(1);
 
     let mut planner = RealFftPlanner::<f64>::new();

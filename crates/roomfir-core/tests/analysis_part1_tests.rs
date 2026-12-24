@@ -38,7 +38,11 @@ fn fdw_unit_impulse_is_flat_zero_db_and_zero_phase() {
 
     assert_eq!(spec.mag_db.len(), grid.len());
     for (i, (&db, &c)) in spec.mag_db.iter().zip(spec.complex.iter()).enumerate() {
-        assert!(db.abs() < 1e-6, "bin {i} ({} Hz): mag_db={db}", grid.freqs_hz[i]);
+        assert!(
+            db.abs() < 1e-6,
+            "bin {i} ({} Hz): mag_db={db}",
+            grid.freqs_hz[i]
+        );
         assert!(
             c.im.abs() < 1e-6 && (c.re - 1.0).abs() < 1e-6,
             "bin {i}: expected 1+0j, got {c:?}"
@@ -100,8 +104,8 @@ fn spatial_power_average_computes_exact_power_mean_and_flags_null_spread() {
     let p2 = vec![0.0, 0.0, -0.1];
     let p3 = vec![0.0, 0.0, 0.0];
 
-    let avg = spatial_power_average(&freqs, &[&p1, &p2, &p3], DEFAULT_SPATIAL_NULL_SPREAD_DB)
-        .unwrap();
+    let avg =
+        spatial_power_average(&freqs, &[&p1, &p2, &p3], DEFAULT_SPATIAL_NULL_SPREAD_DB).unwrap();
     assert_eq!(avg.position_count, 3);
     assert!((avg.power_avg_db[0] - 0.0).abs() < 1e-12);
     // Exact power average at 120 Hz: 10*log10((10^-1.8 + 1 + 1) / 3)
@@ -170,8 +174,8 @@ fn local_rs225_2_mdat_fdw_and_smoothing_smoke() {
         let ir = m.ir.as_ref().unwrap();
         let sr = m.sample_rate_hz.unwrap();
         let arr = find_direct_arrival(ir, m.ir_peak_index).unwrap();
-        let fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, &grid, &FdwConfig::default())
-            .unwrap();
+        let fdw =
+            compute_fdw_spectrum(ir, sr, arr.peak_index, &grid, &FdwConfig::default()).unwrap();
         let smoothed = smooth_psychoacoustic(&fdw.freqs_hz, &fdw.mag_db).unwrap();
         assert!(smoothed.iter().all(|v| v.is_finite()));
         // Midband (500-2000 Hz) should be meaningfully above the 20 Hz sub-bass rolloff.

@@ -462,7 +462,9 @@ impl<'a> StreamReader<'a> {
     fn enter_depth(&mut self) -> Result<(), String> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
-            return Err(format!("Java stream nesting exceeds max depth ({MAX_DEPTH})"));
+            return Err(format!(
+                "Java stream nesting exceeds max depth ({MAX_DEPTH})"
+            ));
         }
         Ok(())
     }
@@ -557,16 +559,16 @@ impl<'a> StreamReader<'a> {
                 Ok(JavaValue::Ref(idx))
             }
             TC_CLASS => {
-                let cd_idx = self.read_classdesc()?.ok_or_else(|| {
-                    format!("TC_CLASS with null classdesc at byte {}", self.pos)
-                })?;
+                let cd_idx = self
+                    .read_classdesc()?
+                    .ok_or_else(|| format!("TC_CLASS with null classdesc at byte {}", self.pos))?;
                 let name = self.classdesc_name(cd_idx)?.to_string();
                 self.push_value_handle(JavaValue::Class(name))
             }
             TC_ENUM => {
-                let cd_idx = self.read_classdesc()?.ok_or_else(|| {
-                    format!("TC_ENUM with null classdesc at byte {}", self.pos)
-                })?;
+                let cd_idx = self
+                    .read_classdesc()?
+                    .ok_or_else(|| format!("TC_ENUM with null classdesc at byte {}", self.pos))?;
                 let class_name = self.classdesc_name(cd_idx)?.to_string();
                 let handle_idx = self.reserve_handle()?;
                 let name_val = self.read_object()?;
@@ -627,7 +629,9 @@ impl<'a> StreamReader<'a> {
                 let raw = self.read_u32()?;
                 let idx = self.decode_handle_index(raw)?;
                 if !matches!(self.handles.get(idx), Some(JavaHandle::ClassDesc(_))) {
-                    return Err(format!("handle {idx} referenced as classdesc is not a ClassDesc"));
+                    return Err(format!(
+                        "handle {idx} referenced as classdesc is not a ClassDesc"
+                    ));
                 }
                 Ok(Some(idx))
             }
@@ -741,7 +745,9 @@ impl<'a> StreamReader<'a> {
         let class_name = self.classdesc_name(cd_idx)?.to_string();
         let len_i32 = self.read_i32()?;
         if len_i32 < 0 {
-            return Err(format!("negative Java array length {len_i32} for {class_name}"));
+            return Err(format!(
+                "negative Java array length {len_i32} for {class_name}"
+            ));
         }
         let len = len_i32 as usize;
         if len > MAX_ARRAY_LEN {

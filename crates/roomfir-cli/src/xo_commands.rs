@@ -38,8 +38,7 @@ use roomfir_core::xover::problems::{
 };
 use roomfir_core::xover::provenance::now_utc_iso8601;
 use roomfir_core::xover::repo::{
-    LfsPolicy, RepoGitConfig, XoRepoConfig, init_projects_repo, resolve_xo_root,
-    sync_projects_repo,
+    LfsPolicy, RepoGitConfig, XoRepoConfig, init_projects_repo, resolve_xo_root, sync_projects_repo,
 };
 use roomfir_core::xover::report::generate_xo_report;
 use roomfir_core::xover::schema::{
@@ -843,7 +842,12 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 MicPosition {
                     description: Some("on-axis reference, 1.0 m".to_string()),
                     distance_m: Some(1.0),
-                    axis: Some(way_list.last().cloned().unwrap_or_else(|| "tweeter".to_string())),
+                    axis: Some(
+                        way_list
+                            .last()
+                            .cloned()
+                            .unwrap_or_else(|| "tweeter".to_string()),
+                    ),
                     h_deg: Some(0.0),
                     v_deg: Some(0.0),
                     nearfield: false,
@@ -891,14 +895,8 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 },
             };
 
-            let res = XoProjectStore::init(
-                &resolved.path,
-                &slug,
-                proj,
-                None,
-                None,
-                AuthorKind::Cli,
-            )?;
+            let res =
+                XoProjectStore::init(&resolved.path, &slug, proj, None, None, AuthorKind::Cli)?;
             let out = serde_json::json!({
                 "project_dir": res.value.root().to_string_lossy(),
                 "slug": res.value.slug(),
@@ -982,14 +980,8 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             let proj = store.load_project()?;
             let xo_id = cli_resolve_crossover(crossover, &proj)?;
             let pos = cli_resolve_position(position, &proj);
-            let res = evaluate_crossover(
-                &store,
-                side.into(),
-                &state,
-                &xo_id,
-                &pos,
-                AuthorKind::Cli,
-            )?;
+            let res =
+                evaluate_crossover(&store, side.into(), &state, &xo_id, &pos, AuthorKind::Cli)?;
             if json {
                 println!(
                     "{}",
@@ -1078,7 +1070,10 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                             &bands,
                             AuthorKind::Cli,
                         ) {
-                            eprintln!("warning: problem reconciliation failed for {}: {e}", meta.id);
+                            eprintln!(
+                                "warning: problem reconciliation failed for {}: {e}",
+                                meta.id
+                            );
                         }
                     }
                     Err(e) => {
@@ -1159,21 +1154,28 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             }
             let probe = match probe_json {
                 Some(ref raw) => Some(
-                    serde_json::from_str(raw)
-                        .map_err(|e| format!("invalid --probe-json: {e}"))?,
+                    serde_json::from_str(raw).map_err(|e| format!("invalid --probe-json: {e}"))?,
                 ),
                 None => None,
             };
             let mounting_val = match mounting {
                 Some(ref raw) => Some(
-                    serde_json::from_value(serde_json::Value::String(raw.clone()))
-                        .map_err(|_| format!("invalid --mounting '{raw}' (expected in_cabinet|free_air|baffle)"))?,
+                    serde_json::from_value(serde_json::Value::String(raw.clone())).map_err(
+                        |_| {
+                            format!(
+                                "invalid --mounting '{raw}' (expected in_cabinet|free_air|baffle)"
+                            )
+                        },
+                    )?,
                 ),
                 None => None,
             };
             let resolved_pos = cli_resolve_position(position, &proj);
             let resolved_xo = crossover.or_else(|| {
-                if matches!(kind_val, MeasurementKind::NullReverse | MeasurementKind::PairSum) {
+                if matches!(
+                    kind_val,
+                    MeasurementKind::NullReverse | MeasurementKind::PairSum
+                ) {
                     proj.crossovers.first().map(|c| c.id.clone())
                 } else {
                     None
@@ -1219,7 +1221,8 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                     st_obj.as_ref(),
                     &req,
                 )?;
-                let (prompt, prompt_safety) = build_capture_wiring_prompt(&proj, st_obj.as_ref(), &req);
+                let (prompt, prompt_safety) =
+                    build_capture_wiring_prompt(&proj, st_obj.as_ref(), &req);
                 let safety = check.safety_note.or(prompt_safety);
                 if json {
                     println!(
@@ -1280,7 +1283,9 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             let store = open_store(&project, xo_root.as_deref())?;
             let d = match load_digest(&store, &measurement) {
                 Ok(d) => d,
-                Err(_) => compute_and_store_digest(&store, &measurement, false, AuthorKind::Cli)?.digest,
+                Err(_) => {
+                    compute_and_store_digest(&store, &measurement, false, AuthorKind::Cli)?.digest
+                }
             };
             let lvl = match detail.as_str() {
                 "brief" => DetailLevel::Brief,
@@ -1369,7 +1374,9 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                                 && m.position == pos
                         })
                         .map(|m| m.id.clone())
-                        .ok_or_else(|| format!("no summed measurement for state '{sid}' at '{pos}'"))
+                        .ok_or_else(|| {
+                            format!("no summed measurement for state '{sid}' at '{pos}'")
+                        })
                 };
                 (pick(&a)?, pick(&b)?)
             } else {
@@ -1416,10 +1423,7 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 }
             };
             let st_b = store.load_state(&sb)?;
-            let s: Side = side
-                .map(Into::into)
-                .or(st_b.side)
-                .unwrap_or(Side::Left);
+            let s: Side = side.map(Into::into).or(st_b.side).unwrap_or(Side::Left);
             let sa = st_b
                 .parent
                 .ok_or_else(|| format!("state '{sb}' has no parent"))?;
@@ -1639,14 +1643,8 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             let proj = store.load_project()?;
             let xo_id = cli_resolve_crossover(crossover, &proj)?;
             let pos = cli_resolve_position(position, &proj);
-            let eval = evaluate_crossover(
-                &store,
-                side.into(),
-                &state,
-                &xo_id,
-                &pos,
-                AuthorKind::Cli,
-            )?;
+            let eval =
+                evaluate_crossover(&store, side.into(), &state, &xo_id, &pos, AuthorKind::Cli)?;
             if json {
                 println!(
                     "{}",
@@ -1687,8 +1685,8 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             json,
         } => {
             let store = open_store(&project, xo_root.as_deref())?;
-            let ops: Vec<ChangeOp> = serde_json::from_str(&ops_json)
-                .map_err(|e| format!("invalid --ops-json: {e}"))?;
+            let ops: Vec<ChangeOp> =
+                serde_json::from_str(&ops_json).map_err(|e| format!("invalid --ops-json: {e}"))?;
             let rep = predict_what_if(&store, &parent, &ops, position.as_deref())?;
             if json {
                 println!(
@@ -1855,11 +1853,13 @@ fn dispatch_xo_state(cmd: XoStateCommands) -> Result<ExitCode, String> {
                     .map_err(|e| format!("read '{}': {e}", yaml_path.display()))?;
                 store.create_state_from_yaml(&text, !no_activate, AuthorKind::Cli)?
             } else {
-                let parent_id = parent
-                    .ok_or_else(|| "--parent is required unless --from-yaml is supplied".to_string())?;
+                let parent_id = parent.ok_or_else(|| {
+                    "--parent is required unless --from-yaml is supplied".to_string()
+                })?;
                 let ops: Vec<ChangeOp> = match ops_json {
-                    Some(s) => serde_json::from_str(&s)
-                        .map_err(|e| format!("invalid --ops-json: {e}"))?,
+                    Some(s) => {
+                        serde_json::from_str(&s).map_err(|e| format!("invalid --ops-json: {e}"))?
+                    }
                     None => Vec::new(),
                 };
                 if ops.is_empty() && !allow_noop {

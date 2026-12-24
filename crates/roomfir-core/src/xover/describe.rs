@@ -10,7 +10,9 @@ use std::f64::consts::PI;
 use realfft::num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 
-use crate::xover::blocks::{ExpandedElement, ExpandedImpedance, ExpandedWay, expand_state, expand_way};
+use crate::xover::blocks::{
+    ExpandedElement, ExpandedImpedance, ExpandedWay, expand_state, expand_way,
+};
 use crate::xover::schema::{
     BlockKind, BlockSpec, ImpedanceExpr, JumperMode, NetworkItem, Polarity, ResistorRole, WaySpec,
     XoProject, XoState,
@@ -199,7 +201,10 @@ fn describe_block(b: &BlockSpec, re_ohm: f64) -> (String, Option<String>) {
                 }
                 _ => String::new(),
             };
-            (format!("L-pad [{rs_txt} series / {rp_txt} shunt{atten}]"), None)
+            (
+                format!("L-pad [{rs_txt} series / {rp_txt} shunt{atten}]"),
+                None,
+            )
         }
         BlockKind::Notch => {
             let kind_txt = b.kind.as_deref().unwrap_or("notch");
@@ -216,7 +221,10 @@ fn describe_block(b: &BlockSpec, re_ohm: f64) -> (String, Option<String>) {
                 }
                 _ => String::new(),
             };
-            (format!("notch {} ({kind_txt}) [{r}, {l}, {c}{f0_txt}]", b.id), None)
+            (
+                format!("notch {} ({kind_txt}) [{r}, {l}, {c}{f0_txt}]", b.id),
+                None,
+            )
         }
         BlockKind::Zobel => {
             let r = fmt_part_lookup(b, "R");
@@ -405,13 +413,12 @@ fn fmt_part_lookup(b: &BlockSpec, name: &str) -> String {
 fn fmt_expr(expr: &ImpedanceExpr) -> String {
     match expr {
         ImpedanceExpr::Part(p) => {
-            let primary = p
-                .r
-                .as_ref()
-                .or(p.l.as_ref())
-                .or(p.c.as_ref())
-                .map(|u| u.as_str())
-                .unwrap_or("?");
+            let primary =
+                p.r.as_ref()
+                    .or(p.l.as_ref())
+                    .or(p.c.as_ref())
+                    .map(|u| u.as_str())
+                    .unwrap_or("?");
             let mut extras = Vec::new();
             if let Some(m) = &p.measured {
                 extras.push(format!("meas {}", m.as_str()));

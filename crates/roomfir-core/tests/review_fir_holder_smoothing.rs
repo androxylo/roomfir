@@ -114,7 +114,13 @@ where
     out
 }
 
-fn gaussian_feature(freqs_hz: &[f64], base_db: f64, center_hz: f64, gain_db: f64, fwhm_oct: f64) -> Vec<f64> {
+fn gaussian_feature(
+    freqs_hz: &[f64],
+    base_db: f64,
+    center_hz: f64,
+    gain_db: f64,
+    fwhm_oct: f64,
+) -> Vec<f64> {
     let sig = fwhm_oct / 2.354_820_045;
     freqs_hz
         .iter()
@@ -228,9 +234,12 @@ fn holder_dip_tolerance() {
 
     // 1. Narrow deep dip: -20 dB, FWHM = 1/24 oct at 1/6-oct smoothing.
     let narrow_dip = gaussian_feature(&grid.freqs_hz, base_db, 1_000.0, -20.0, 1.0 / 24.0);
-    let narrow_p0 = smooth_holder_fractional_octave(&grid.freqs_hz, &narrow_dip, 1.0 / 6.0, 0.0).unwrap();
-    let narrow_p2 = smooth_holder_fractional_octave(&grid.freqs_hz, &narrow_dip, 1.0 / 6.0, 2.0).unwrap();
-    let narrow_p4 = smooth_holder_fractional_octave(&grid.freqs_hz, &narrow_dip, 1.0 / 6.0, 4.0).unwrap();
+    let narrow_p0 =
+        smooth_holder_fractional_octave(&grid.freqs_hz, &narrow_dip, 1.0 / 6.0, 0.0).unwrap();
+    let narrow_p2 =
+        smooth_holder_fractional_octave(&grid.freqs_hz, &narrow_dip, 1.0 / 6.0, 2.0).unwrap();
+    let narrow_p4 =
+        smooth_holder_fractional_octave(&grid.freqs_hz, &narrow_dip, 1.0 / 6.0, 4.0).unwrap();
     let rem_narrow_p0 = base_db - narrow_p0.iter().copied().fold(f64::INFINITY, f64::min);
     let rem_narrow_p2 = base_db - narrow_p2.iter().copied().fold(f64::INFINITY, f64::min);
     let rem_narrow_p4 = base_db - narrow_p4.iter().copied().fold(f64::INFINITY, f64::min);
@@ -250,9 +259,15 @@ fn holder_dip_tolerance() {
         &NullGuardConfig::default(),
     )
     .unwrap();
-    let corr_narrow =
-        design_kirkeby_magnitude(&grid.freqs_hz, &narrow_p4, &target, &ng_narrow, 48_000, &k_cfg)
-            .unwrap();
+    let corr_narrow = design_kirkeby_magnitude(
+        &grid.freqs_hz,
+        &narrow_p4,
+        &target,
+        &ng_narrow,
+        48_000,
+        &k_cfg,
+    )
+    .unwrap();
     assert!(
         corr_narrow.max_boost_db <= 1.5,
         "expected <= 1.5 dB boost on narrow -20 dB dip, got {:.3} dB",
@@ -261,7 +276,8 @@ fn holder_dip_tolerance() {
 
     // 2. Broad dip: -6 dB, FWHM = 1.0 oct at 1/6-oct smoothing.
     let broad_dip = gaussian_feature(&grid.freqs_hz, base_db, 1_000.0, -6.0, 1.0);
-    let broad_p4 = smooth_holder_fractional_octave(&grid.freqs_hz, &broad_dip, 1.0 / 6.0, 4.0).unwrap();
+    let broad_p4 =
+        smooth_holder_fractional_octave(&grid.freqs_hz, &broad_dip, 1.0 / 6.0, 4.0).unwrap();
     let rem_broad_p4 = base_db - broad_p4.iter().copied().fold(f64::INFINITY, f64::min);
     assert!(
         rem_broad_p4 >= 5.5,
@@ -275,9 +291,15 @@ fn holder_dip_tolerance() {
         &NullGuardConfig::default(),
     )
     .unwrap();
-    let corr_broad =
-        design_kirkeby_magnitude(&grid.freqs_hz, &broad_p4, &target, &ng_broad, 48_000, &k_cfg)
-            .unwrap();
+    let corr_broad = design_kirkeby_magnitude(
+        &grid.freqs_hz,
+        &broad_p4,
+        &target,
+        &ng_broad,
+        48_000,
+        &k_cfg,
+    )
+    .unwrap();
     let i_1k = grid.nearest_index(1_000.0);
     let b_1k = max_boost_envelope_db(1_000.0, 6.0);
     assert!(
@@ -309,15 +331,18 @@ fn holder_dip_tolerance() {
     .unwrap();
     let i_150 = grid.nearest_index(150.0);
     assert!(
-        corr_broad_lf.correction_db[i_150] >= 4.5 && corr_broad_lf.correction_db[i_150] <= 6.0 + 1e-9,
+        corr_broad_lf.correction_db[i_150] >= 4.5
+            && corr_broad_lf.correction_db[i_150] <= 6.0 + 1e-9,
         "expected broad -6 dB dip at 150 Hz boosted >= 4.5 dB, got {:.3} dB",
         corr_broad_lf.correction_db[i_150]
     );
 
     // 3. Narrow peak: +10 dB, FWHM = 1/12 oct -> p = 4 preserves a taller peak than p = 2.
     let narrow_peak = gaussian_feature(&grid.freqs_hz, base_db, 1_000.0, 10.0, 1.0 / 12.0);
-    let pk_p2 = smooth_holder_fractional_octave(&grid.freqs_hz, &narrow_peak, 1.0 / 6.0, 2.0).unwrap();
-    let pk_p4 = smooth_holder_fractional_octave(&grid.freqs_hz, &narrow_peak, 1.0 / 6.0, 4.0).unwrap();
+    let pk_p2 =
+        smooth_holder_fractional_octave(&grid.freqs_hz, &narrow_peak, 1.0 / 6.0, 2.0).unwrap();
+    let pk_p4 =
+        smooth_holder_fractional_octave(&grid.freqs_hz, &narrow_peak, 1.0 / 6.0, 4.0).unwrap();
     let rem_pk_p2 = pk_p2.iter().copied().fold(f64::NEG_INFINITY, f64::max) - base_db;
     let rem_pk_p4 = pk_p4.iter().copied().fold(f64::NEG_INFINITY, f64::max) - base_db;
     assert!(
@@ -334,23 +359,34 @@ fn holder_log_domain_stable() {
     deep_nulls[grid.nearest_index(2_500.0)] = -300.0;
     for &p in &[8.0, 12.0] {
         let out = smooth_psychoacoustic_holder(&grid.freqs_hz, &deep_nulls, p).expect("deep nulls");
-        assert!(out.iter().all(|v| v.is_finite()), "non-finite output at p={p} with deep nulls");
+        assert!(
+            out.iter().all(|v| v.is_finite()),
+            "non-finite output at p={p} with deep nulls"
+        );
     }
 
     let const_neg200 = vec![-200.0_f64; grid.len()];
-    let out_neg = smooth_psychoacoustic_holder(&grid.freqs_hz, &const_neg200, 8.0).expect("-200 dB");
+    let out_neg =
+        smooth_psychoacoustic_holder(&grid.freqs_hz, &const_neg200, 8.0).expect("-200 dB");
     for &v in &out_neg {
-        assert!(v.is_finite() && (v - (-200.0)).abs() < 1e-9, "unexpected -200 dB output: {v}");
+        assert!(
+            v.is_finite() && (v - (-200.0)).abs() < 1e-9,
+            "unexpected -200 dB output: {v}"
+        );
     }
 
     let mut huge_peaks = vec![0.0_f64; grid.len()];
     huge_peaks[grid.nearest_index(1_000.0)] = 200.0;
     let out_pos = smooth_psychoacoustic_holder(&grid.freqs_hz, &huge_peaks, 12.0).expect("+200 dB");
-    assert!(out_pos.iter().all(|v| v.is_finite()), "non-finite output with +200 dB peak at p=12");
+    assert!(
+        out_pos.iter().all(|v| v.is_finite()),
+        "non-finite output with +200 dB peak at p=12"
+    );
 
     for bad_p in [-1.0, f64::NAN, f64::INFINITY] {
         assert!(
-            smooth_holder_variable_octave(&grid.freqs_hz, &deep_nulls, |_| 1.0 / 6.0, bad_p).is_err(),
+            smooth_holder_variable_octave(&grid.freqs_hz, &deep_nulls, |_| 1.0 / 6.0, bad_p)
+                .is_err(),
             "expected Err for invalid p={bad_p}"
         );
     }
@@ -369,12 +405,18 @@ fn holder_envelope_pipeline_and_dip_fill_config() {
     for bad_p in [-0.1, 12.1, f64::NAN, f64::INFINITY] {
         let mut c = RoomfirConfig::default();
         c.design.envelope_power = bad_p;
-        assert!(c.validate().is_err(), "expected validation error for envelope_power={bad_p}");
+        assert!(
+            c.validate().is_err(),
+            "expected validation error for envelope_power={bad_p}"
+        );
     }
     for bad_df in [-0.1, 1.1, f64::NAN, f64::INFINITY] {
         let mut c = RoomfirConfig::default();
         c.design.dip_fill = bad_df;
-        assert!(c.validate().is_err(), "expected validation error for dip_fill={bad_df}");
+        assert!(
+            c.validate().is_err(),
+            "expected validation error for dip_fill={bad_df}"
+        );
     }
 
     let set = common::synth_room_set(5, common::Scenario::Dips);
@@ -439,7 +481,9 @@ fn holder_envelope_pipeline_and_dip_fill_config() {
             .enumerate()
             .filter(|&(_, (&f, _))| (2_400.0..=3_800.0).contains(&f))
             .map(|(i, (_, &g))| (i, g))
-            .fold((i_3k, f64::NEG_INFINITY), |best, cur| if cur.1 > best.1 { cur } else { best })
+            .fold((i_3k, f64::NEG_INFINITY), |best, cur| {
+                if cur.1 > best.1 { cur } else { best }
+            })
     };
     let (i_peak_boost, peak_boost_p4) = max_boost_3k_band(&d_p4.left_correction.correction_db);
     assert!(

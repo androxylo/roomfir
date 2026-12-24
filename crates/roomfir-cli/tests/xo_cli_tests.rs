@@ -105,7 +105,10 @@ ways:
         .unwrap();
     assert!(out_schema.status.success());
     let schema_json: serde_json::Value = serde_json::from_slice(&out_schema.stdout).unwrap();
-    assert_eq!(schema_json["properties"]["schema"]["const"], "roomfir.xo_state/1");
+    assert_eq!(
+        schema_json["properties"]["schema"]["const"],
+        "roomfir.xo_state/1"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -227,7 +230,11 @@ fn r8_cli_capture_options_and_project_defaults() {
         ])
         .output()
         .unwrap();
-    assert!(init_out.status.success(), "xo init failed: {}", String::from_utf8_lossy(&init_out.stderr));
+    assert!(
+        init_out.status.success(),
+        "xo init failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
 
     // Add a tweeter high-pass filter so S0003 is D11-protected for full-range null_reverse capture
     let hp_out = Command::new(roomfir_bin())
@@ -249,7 +256,11 @@ fn r8_cli_capture_options_and_project_defaults() {
         ])
         .output()
         .unwrap();
-    assert!(hp_out.status.success(), "add HP state failed: {}", String::from_utf8_lossy(&hp_out.stderr));
+    assert!(
+        hp_out.status.success(),
+        "add HP state failed: {}",
+        String::from_utf8_lossy(&hp_out.stderr)
+    );
 
     // F-7: xo capture --kind null_reverse --polarity-override tweeter=inverted --plan-only --json
     let cap_null = Command::new(roomfir_bin())
@@ -324,7 +335,12 @@ fn r8_cli_capture_options_and_project_defaults() {
     );
     let probe_json: serde_json::Value = serde_json::from_slice(&cap_probe.stdout).unwrap();
     assert_eq!(probe_json["confirm_playback_required"], true);
-    assert!(probe_json["wiring_prompt"].as_str().unwrap().contains("woofer"));
+    assert!(
+        probe_json["wiring_prompt"]
+            .as_str()
+            .unwrap()
+            .contains("woofer")
+    );
 
     // F-8: xo compare rejects mixed Mxxxx and Sxxxx IDs
     let cmp_bad = Command::new(roomfir_bin())
@@ -341,7 +357,10 @@ fn r8_cli_capture_options_and_project_defaults() {
         ])
         .output()
         .unwrap();
-    assert!(!cmp_bad.status.success(), "F-8: mixed Mxxxx/Sxxxx compare must fail");
+    assert!(
+        !cmp_bad.status.success(),
+        "F-8: mixed Mxxxx/Sxxxx compare must fail"
+    );
 
     let _ = std::fs::remove_dir_all(&xo_root);
 }

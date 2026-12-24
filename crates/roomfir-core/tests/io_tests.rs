@@ -11,7 +11,9 @@ use roomfir_core::config::{RoomGeometryConfig, RoomfirConfig};
 use roomfir_core::io::cal::{DualMicCalibration, MicCalibration, should_apply_external_cal};
 use roomfir_core::io::fallback::{load_fr_txt, load_ir_wav, parse_fr_txt};
 use roomfir_core::io::mdat::{load_mdat, parse_mdat_bytes};
-use roomfir_core::io::{CalibrationState, Channel, FrequencyResponse, Measurement, classify_channel};
+use roomfir_core::io::{
+    CalibrationState, Channel, FrequencyResponse, Measurement, classify_channel,
+};
 
 /// Synthetic Java ObjectOutputStream builder for testing `.mdat` extraction without private files.
 struct MockMdatBuilder {
@@ -109,7 +111,11 @@ impl MockMdatBuilder {
                 (b'L', "splCalOffset", Some("Ljava/lang/Double;")),
                 (b'[', "splValues", Some("[F")),
                 (b'L', "irData", Some("Lroomeqwizard/IRData;")),
-                (b'L', "distortionData", Some("Lroomeqwizard/DistortionData;")),
+                (
+                    b'L',
+                    "distortionData",
+                    Some("Lroomeqwizard/DistortionData;"),
+                ),
             ],
         );
         self.i32(sample_rate_hz);
@@ -304,14 +310,18 @@ fn mic_calibration_parses_imm6_and_umik_formats_and_interpolates_log_freq() {
     };
     assert!(ir_meas.apply_dual_calibration(&dual, false).unwrap());
     assert_eq!(ir_meas.cal_state, CalibrationState::ExternalApplied);
-    assert_eq!(ir_meas.applied_cal.as_ref().unwrap().source_name, "umik_90deg.txt");
+    assert_eq!(
+        ir_meas.applied_cal.as_ref().unwrap().source_name,
+        "umik_90deg.txt"
+    );
     // Double-apply must be strictly blocked even with force=true.
     assert!(!ir_meas.apply_dual_calibration(&dual, true).unwrap());
 
     let grid = LogFreqGrid::standard_audio();
     let cal_ir = ir_meas.ir.as_deref().unwrap();
     let arr = find_direct_arrival(cal_ir, ir_meas.ir_peak_index).unwrap();
-    let fdw = compute_fdw_spectrum(cal_ir, 48_000, arr.peak_index, &grid, &FdwConfig::default()).unwrap();
+    let fdw =
+        compute_fdw_spectrum(cal_ir, 48_000, arr.peak_index, &grid, &FdwConfig::default()).unwrap();
     for &f_check in &[100.0, 1_000.0, 5_000.0, 10_000.0, 15_000.0] {
         let idx = grid.nearest_index(f_check);
         assert!(
@@ -355,7 +365,11 @@ fn samples_umik1_calibration_files_parse_and_load_via_example_config() {
             .expect("example config must set calibration.vertical_path"),
     );
     assert!(direct_path.is_file(), "missing {}", direct_path.display());
-    assert!(vertical_path.is_file(), "missing {}", vertical_path.display());
+    assert!(
+        vertical_path.is_file(),
+        "missing {}",
+        vertical_path.display()
+    );
     assert_eq!(cfg.effective_mic_angle_deg(), 90.0);
 
     let cal_0 = MicCalibration::load(&direct_path).expect("parse 7211809.txt");
@@ -374,7 +388,10 @@ fn samples_umik1_calibration_files_parse_and_load_via_example_config() {
         direct_0deg: Some(cal_0),
         vertical_90deg: Some(cal_90),
     };
-    assert_eq!(dual.select_for_angle(Some(0.0)).unwrap().source_name, "7211809.txt");
+    assert_eq!(
+        dual.select_for_angle(Some(0.0)).unwrap().source_name,
+        "7211809.txt"
+    );
     assert_eq!(
         dual.select_for_angle(Some(90.0)).unwrap().source_name,
         "7211809_90deg.txt"
@@ -401,7 +418,10 @@ fn synthetic_mdat_extracts_lr_ir_fr_harmonics_and_guards() {
     assert_eq!(l.cal_state, CalibrationState::Embedded);
     assert!(!should_apply_external_cal(l, false));
     assert!(should_apply_external_cal(l, true));
-    assert_eq!(l.ir.as_deref(), Some(&[0.0, 0.1_f32 as f64, 1.0, -0.25][..]));
+    assert_eq!(
+        l.ir.as_deref(),
+        Some(&[0.0, 0.1_f32 as f64, 1.0, -0.25][..])
+    );
     assert_eq!(l.ir_peak_index, Some(2));
     assert!((l.ir_start_time_s - (-0.5)).abs() < 1e-12);
 

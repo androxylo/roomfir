@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::xover::digest::{DigestStaleness, digest_staleness};
 use crate::xover::ingest::list_measurements;
+use crate::xover::is_tweeter_way;
 use crate::xover::problems::load_problems_ledger;
 use crate::xover::repo::RootSource;
-use crate::xover::is_tweeter_way;
 use crate::xover::schema::{
     ChangeOp, MeasurementKind, Polarity, ProblemKind, ProblemSeverity, ProblemSide, ProblemStatus,
     Side, XoComparison, XoProject, XoState,
@@ -124,17 +124,18 @@ pub fn build_measurement_plan(
         .unwrap_or_else(|| "P1".to_string());
 
     let all = list_measurements(store)?;
-    let has_meas = |kind: MeasurementKind, ways: &[String], xo: Option<&str>, require_state: bool| -> bool {
-        all.iter().any(|m| {
-            m.side == side
-                && m.position == position
-                && m.kind == kind
-                && (!require_state || m.state.as_deref() == Some(state_id.as_str()))
-                && (xo.is_none() || m.crossover.as_deref() == xo)
-                && ways.iter().all(|w| m.active_ways.contains(w))
-                && m.active_ways.len() == ways.len()
-        })
-    };
+    let has_meas =
+        |kind: MeasurementKind, ways: &[String], xo: Option<&str>, require_state: bool| -> bool {
+            all.iter().any(|m| {
+                m.side == side
+                    && m.position == position
+                    && m.kind == kind
+                    && (!require_state || m.state.as_deref() == Some(state_id.as_str()))
+                    && (xo.is_none() || m.crossover.as_deref() == xo)
+                    && ways.iter().all(|w| m.active_ways.contains(w))
+                    && m.active_ways.len() == ways.len()
+            })
+        };
 
     let changed_ways = affected_ways(&state, &project);
     let mut items = Vec::new();
@@ -168,7 +169,11 @@ pub fn build_measurement_plan(
     // 2. Solo measurement for each changed way
     for w in &changed_ways {
         let ways = vec![w.clone()];
-        let pol = state.ways.get(w).map(|ws| ws.polarity).unwrap_or(Polarity::Normal);
+        let pol = state
+            .ways
+            .get(w)
+            .map(|ws| ws.polarity)
+            .unwrap_or(Polarity::Normal);
         let others: Vec<String> = project
             .speaker
             .ways
@@ -210,7 +215,9 @@ pub fn build_measurement_plan(
         crossover: None,
         position: position.clone(),
         completed: has_meas(MeasurementKind::Summed, &all_ways, None, true),
-        reason: format!("Full speaker summed response for {state_id} (required for verdict & timing fit, D1)"),
+        reason: format!(
+            "Full speaker summed response for {state_id} (required for verdict & timing fit, D1)"
+        ),
         wiring_instructions: format!(
             "Side {}: connect all ways ({}) through network with polarities as soldered.",
             side.as_str(),
@@ -239,7 +246,10 @@ pub fn build_measurement_plan(
                 .iter()
                 .filter(|w| !pair_ways.contains(w))
                 .collect();
-            format!(" Disconnect {}.", third.into_iter().cloned().collect::<Vec<_>>().join(", "))
+            format!(
+                " Disconnect {}.",
+                third.into_iter().cloned().collect::<Vec<_>>().join(", ")
+            )
         } else {
             String::new()
         };
@@ -405,8 +415,12 @@ pub fn suggest_next_steps(
         suggestions.push(NextStepItem {
             rank,
             category: "measure".to_string(),
-            title: format!("Complete {} missing measurement(s) for {state_id}", plan.missing_count),
-            rationale: "Measure the current soldered circuit before making further edits.".to_string(),
+            title: format!(
+                "Complete {} missing measurement(s) for {state_id}",
+                plan.missing_count
+            ),
+            rationale: "Measure the current soldered circuit before making further edits."
+                .to_string(),
             problem_id: None,
             suggested_action: format!("Capture/import: {}", next_missing.join(", ")),
         });
@@ -470,8 +484,14 @@ pub fn suggest_next_steps(
     }
 
     // 3. If left has a champion and right does not yet, suggest xo_state_mirror + informational pair match
-    let left_champ = project.champion_state.get(&Side::Left).and_then(|o| o.as_deref());
-    let right_champ = project.champion_state.get(&Side::Right).and_then(|o| o.as_deref());
+    let left_champ = project
+        .champion_state
+        .get(&Side::Left)
+        .and_then(|o| o.as_deref());
+    let right_champ = project
+        .champion_state
+        .get(&Side::Right)
+        .and_then(|o| o.as_deref());
     if left_champ.is_some() && right_champ.is_none() {
         suggestions.push(NextStepItem {
             rank,
@@ -601,10 +621,30 @@ pub fn project_status(
         states.len(),
         measurements.len(),
         stale_digest_count,
-        fmt_opt(project.active_state.get(&Side::Left).and_then(|o| o.as_deref())),
-        fmt_opt(project.active_state.get(&Side::Right).and_then(|o| o.as_deref())),
-        fmt_opt(project.champion_state.get(&Side::Left).and_then(|o| o.as_deref())),
-        fmt_opt(project.champion_state.get(&Side::Right).and_then(|o| o.as_deref())),
+        fmt_opt(
+            project
+                .active_state
+                .get(&Side::Left)
+                .and_then(|o| o.as_deref())
+        ),
+        fmt_opt(
+            project
+                .active_state
+                .get(&Side::Right)
+                .and_then(|o| o.as_deref())
+        ),
+        fmt_opt(
+            project
+                .champion_state
+                .get(&Side::Left)
+                .and_then(|o| o.as_deref())
+        ),
+        fmt_opt(
+            project
+                .champion_state
+                .get(&Side::Right)
+                .and_then(|o| o.as_deref())
+        ),
     );
 
     Ok(ProjectStatusReport {

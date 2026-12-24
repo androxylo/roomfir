@@ -36,7 +36,14 @@ fn write_mono_f32_wav(path: &Path, sample_rate_hz: u32, samples: &[f64]) {
     }
 }
 
-fn synth_peaking_ir(fs: f64, f0_hz: f64, gain_db: f64, q: f64, len: usize, lead: usize) -> Vec<f64> {
+fn synth_peaking_ir(
+    fs: f64,
+    f0_hz: f64,
+    gain_db: f64,
+    q: f64,
+    len: usize,
+    lead: usize,
+) -> Vec<f64> {
     let a = 10.0_f64.powf(gain_db / 40.0);
     let w0 = 2.0 * PI * f0_hz / fs;
     let alpha = w0.sin() / (2.0 * q);
@@ -63,8 +70,15 @@ fn synth_peaking_ir(fs: f64, f0_hz: f64, gain_db: f64, q: f64, len: usize, lead:
 
 #[test]
 fn cli_config_init_outputs_valid_toml() {
-    let out = Command::new(bin_path()).arg("config-init").output().unwrap();
-    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(bin_path())
+        .arg("config-init")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8(out.stdout).unwrap();
     let parsed = RoomfirConfig::from_toml_str(&text).unwrap();
     assert_eq!(parsed, RoomfirConfig::default());
@@ -79,8 +93,16 @@ fn cli_inspect_design_and_verify_end_to_end_json() {
 
     let l_wav = tmp.join("L_main.wav");
     let r_wav = tmp.join("R_main.wav");
-    write_mono_f32_wav(&l_wav, 48_000, &synth_peaking_ir(48_000.0, 80.0, 7.0, 4.0, 16_384, 2_054));
-    write_mono_f32_wav(&r_wav, 48_000, &synth_peaking_ir(48_000.0, 80.0, 5.0, 4.0, 16_384, 2_048));
+    write_mono_f32_wav(
+        &l_wav,
+        48_000,
+        &synth_peaking_ir(48_000.0, 80.0, 7.0, 4.0, 16_384, 2_054),
+    );
+    write_mono_f32_wav(
+        &r_wav,
+        48_000,
+        &synth_peaking_ir(48_000.0, 80.0, 5.0, 4.0, 16_384, 2_048),
+    );
 
     // 1. `roomfir inspect --json` (including CLI room-geometry flags!)
     let insp = Command::new(bin_path())
@@ -101,7 +123,11 @@ fn cli_inspect_design_and_verify_end_to_end_json() {
         .arg(&r_wav)
         .output()
         .unwrap();
-    assert!(insp.status.success(), "inspect stderr={}", String::from_utf8_lossy(&insp.stderr));
+    assert!(
+        insp.status.success(),
+        "inspect stderr={}",
+        String::from_utf8_lossy(&insp.stderr)
+    );
     let insp_json: Value = serde_json::from_slice(&insp.stdout).unwrap();
     assert_eq!(insp_json["delay_source"], "timing_reference");
     assert_eq!(insp_json["left"]["sample_rate_hz"], 48_000);
@@ -110,7 +136,11 @@ fn cli_inspect_design_and_verify_end_to_end_json() {
     // RC10: CLI `design --out` must refuse to overwrite a directory containing an unrelated report.md!
     let foreign_dir = tmp.join("unrelated_dir");
     fs::create_dir_all(&foreign_dir).unwrap();
-    fs::write(foreign_dir.join("report.md"), "# User Notes\nDo not overwrite me.\n").unwrap();
+    fs::write(
+        foreign_dir.join("report.md"),
+        "# User Notes\nDo not overwrite me.\n",
+    )
+    .unwrap();
     let clobber = Command::new(bin_path())
         .args(["design", "--timing-ref", "--taps", "32768", "--out"])
         .arg(&foreign_dir)
@@ -131,13 +161,26 @@ fn cli_inspect_design_and_verify_end_to_end_json() {
     // 2. `roomfir design --out <dir> --taps 32768 --format f64 --json`
     let prof_dir = tmp.join("profile");
     let des = Command::new(bin_path())
-        .args(["design", "--timing-ref", "--taps", "32768", "--format", "f64", "--json", "--out"])
+        .args([
+            "design",
+            "--timing-ref",
+            "--taps",
+            "32768",
+            "--format",
+            "f64",
+            "--json",
+            "--out",
+        ])
         .arg(&prof_dir)
         .arg(&l_wav)
         .arg(&r_wav)
         .output()
         .unwrap();
-    assert!(des.status.success(), "design stderr={}", String::from_utf8_lossy(&des.stderr));
+    assert!(
+        des.status.success(),
+        "design stderr={}",
+        String::from_utf8_lossy(&des.stderr)
+    );
     let des_json: Value = serde_json::from_slice(&des.stdout).unwrap();
     assert_eq!(des_json["manifest"]["schema"], "ap.room_profile/2");
     assert!(prof_dir.join("profile.yaml").exists());
@@ -153,7 +196,11 @@ fn cli_inspect_design_and_verify_end_to_end_json() {
         .arg(prof_dir.join("ir_384000.f64.wav"))
         .output()
         .unwrap();
-    assert!(ver.status.success(), "verify stderr={}", String::from_utf8_lossy(&ver.stderr));
+    assert!(
+        ver.status.success(),
+        "verify stderr={}",
+        String::from_utf8_lossy(&ver.stderr)
+    );
     let ver_json: Value = serde_json::from_slice(&ver.stdout).unwrap();
     assert_eq!(ver_json["sample_rate_hz"], 384_000);
     assert_eq!(ver_json["upols_impulse_ok"], true);
@@ -200,7 +247,12 @@ fn cli_inspect_design_and_verify_end_to_end_json() {
     assert_eq!(va_json["report"]["c9_passed"], true);
     assert!(prof_dir.join("verify_report.json").is_file());
     assert!(prof_dir.join("verify_report.md").is_file());
-    assert!(prof_dir.join("rew").join("verified_left_active.txt").is_file());
+    assert!(
+        prof_dir
+            .join("rew")
+            .join("verified_left_active.txt")
+            .is_file()
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -223,12 +275,24 @@ fn cli_config_calibration_paths_resolve_and_apply_in_inspect_and_design() {
 
     let l_wav = tmp.join("L_main.wav");
     let r_wav = tmp.join("R_main.wav");
-    write_mono_f32_wav(&l_wav, 48_000, &synth_peaking_ir(48_000.0, 100.0, 4.0, 3.0, 8_192, 512));
-    write_mono_f32_wav(&r_wav, 48_000, &synth_peaking_ir(48_000.0, 100.0, 4.0, 3.0, 8_192, 512));
+    write_mono_f32_wav(
+        &l_wav,
+        48_000,
+        &synth_peaking_ir(48_000.0, 100.0, 4.0, 3.0, 8_192, 512),
+    );
+    write_mono_f32_wav(
+        &r_wav,
+        48_000,
+        &synth_peaking_ir(48_000.0, 100.0, 4.0, 3.0, 8_192, 512),
+    );
 
     // Write a relative calibration file with a +6 dB midband mic offset so applying it lowers SPL by 6 dB.
     let cal_90 = tmp.join("mic_90.txt");
-    fs::write(&cal_90, "\"Sens Factor = -1.0dB\"\n20.0 6.0\n1000.0 6.0\n20000.0 6.0\n").unwrap();
+    fs::write(
+        &cal_90,
+        "\"Sens Factor = -1.0dB\"\n20.0 6.0\n1000.0 6.0\n20000.0 6.0\n",
+    )
+    .unwrap();
     let cfg_path = tmp.join("roomfir.toml");
     fs::write(
         &cfg_path,
@@ -283,7 +347,8 @@ fn cli_config_calibration_paths_resolve_and_apply_in_inspect_and_design() {
     // 2. Explicitly uncalibrated FR .txt (* Calibration: none) applies config [calibration] automatically!
     let l_txt = tmp.join("L_uncal.txt");
     let r_txt = tmp.join("R_uncal.txt");
-    let flat_fr = "* Calibration: none\n20.0 80.0\n200.0 80.0\n1000.0 80.0\n4000.0 80.0\n20000.0 80.0\n";
+    let flat_fr =
+        "* Calibration: none\n20.0 80.0\n200.0 80.0\n1000.0 80.0\n4000.0 80.0\n20000.0 80.0\n";
     fs::write(&l_txt, flat_fr).unwrap();
     fs::write(&r_txt, flat_fr).unwrap();
     let txt_out = Command::new(bin_path())
@@ -319,7 +384,11 @@ fn local_cli_inspect_rs225_2_mdat_json() {
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["left"]["primary_label"], "L");
     assert_eq!(v["right"]["primary_label"], "R");

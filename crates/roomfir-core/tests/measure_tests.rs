@@ -206,8 +206,14 @@ fn csd_waterfall_and_multi_method_resonance_fusion_identify_ringing_mode() {
 
     let times = [0.0, 50.0, 120.0, 200.0, 300.0];
     let wf = compute_csd_waterfall(&ir, sr, peak, 20.0, 500.0, &times).unwrap();
-    let i65 = wf.freqs_hz.partition_point(|&f| f < 65.0).min(wf.freqs_hz.len() - 1);
-    let i250 = wf.freqs_hz.partition_point(|&f| f < 250.0).min(wf.freqs_hz.len() - 1);
+    let i65 = wf
+        .freqs_hz
+        .partition_point(|&f| f < 65.0)
+        .min(wf.freqs_hz.len() - 1);
+    let i250 = wf
+        .freqs_hz
+        .partition_point(|&f| f < 250.0)
+        .min(wf.freqs_hz.len() - 1);
     // At 200 ms (slice 3), the lingering 65 Hz room mode must stand > 15 dB above clean 250 Hz!
     assert!(
         wf.slices_db[3][i65] > wf.slices_db[3][i250] + 15.0,
@@ -222,7 +228,13 @@ fn csd_waterfall_and_multi_method_resonance_fusion_identify_ringing_mode() {
     let fdw = compute_fdw_spectrum(&ir, sr, peak, &grid, &FdwConfig::default()).unwrap();
     let decay = analyze_decay(&ir, sr, peak, &grid, &DecayConfig::default()).unwrap();
     let phase = analyze_direct_phase(&ir, sr, arr, &grid).unwrap();
-    let bass = analyze_bass(&grid.freqs_hz, &fdw.mag_db, Some(&decay), &ResonanceConfig::default()).unwrap();
+    let bass = analyze_bass(
+        &grid.freqs_hz,
+        &fdw.mag_db,
+        Some(&decay),
+        &ResonanceConfig::default(),
+    )
+    .unwrap();
     let fake_corr: Vec<f64> = grid
         .freqs_hz
         .iter()
@@ -326,11 +338,18 @@ fn phase3_simulated_6_pass_session_calibrates_and_flattens_room_mode() {
     // Verify metadata provenance on bypass vs filter-active passes.
     assert_eq!(session.left_bypass.measurement.active_profile_hash, None);
     assert_eq!(
-        session.left_active.measurement.active_profile_hash.as_deref(),
+        session
+            .left_active
+            .measurement
+            .active_profile_hash
+            .as_deref(),
         Some("fnv1a128:test_profile")
     );
     assert_eq!(session.left_active.measurement.mic_angle_deg, Some(90.0));
-    assert_eq!(session.left_active.measurement.cal_state, CalibrationState::ExternalApplied);
+    assert_eq!(
+        session.left_active.measurement.cal_state,
+        CalibrationState::ExternalApplied
+    );
     assert_eq!(session.cal_source_name.as_deref(), Some("umik_90deg.txt"));
 
     // Verify the active room filter ACTUALLY tamed the +8 dB 100 Hz room peak!
@@ -355,7 +374,10 @@ fn phase3_simulated_6_pass_session_calibrates_and_flattens_room_mode() {
     .unwrap();
     let peak_byp = fdw_byp.mag_db[i_100] - fdw_byp.mag_db[i_1k];
     let peak_act = fdw_act.mag_db[i_100] - fdw_act.mag_db[i_1k];
-    assert!(peak_byp > 6.5, "bypass should show +8 dB 100 Hz mode, got {peak_byp:+.2} dB");
+    assert!(
+        peak_byp > 6.5,
+        "bypass should show +8 dB 100 Hz mode, got {peak_byp:+.2} dB"
+    );
     assert!(
         peak_act.abs() < 2.0,
         "filter-active capture should flatten 100 Hz mode, got {peak_act:+.2} dB"
@@ -443,9 +465,7 @@ fn swp1_swp2_deconv_guards_near_edge_peak_and_short_sweep_h2_leakage() {
 #[test]
 fn ses2_ses3_ses4_ses5_duration_limit_preplayback_clip_guard_and_continuous_alignment() {
     use ap_capture::CapturedAudio;
-    use roomfir_core::measure::session::{
-        AcousticTransceiver, validate_hardware_capture_duration,
-    };
+    use roomfir_core::measure::session::{AcousticTransceiver, validate_hardware_capture_duration};
 
     // SES2: durations exceeding 120 s must return Err instead of silently truncating at 119 s.
     assert!(validate_hardware_capture_duration(119.5, 1.2).is_err());
@@ -548,9 +568,9 @@ fn ses2_ses3_ses4_ses5_duration_limit_preplayback_clip_guard_and_continuous_alig
             full_l.resize(full_l.len() + trail, 0.0);
             full_r.resize(full_r.len() + trail, 0.0);
             let dur_s = (full_l.len() as f64) / sr_f + 0.5;
-            let cap = self
-                .inner
-                .play_and_capture(&full_l, &full_r, render_rate_hz, dur_s, stop_flag)?;
+            let cap =
+                self.inner
+                    .play_and_capture(&full_l, &full_r, render_rate_hz, dur_s, stop_flag)?;
             Ok(Some((cap, starts)))
         }
     }
@@ -617,7 +637,9 @@ fn review2_h2_rejects_low_snr_silence_late_transient_and_truncated_captures() {
     let mut rng = 0x1234_5678_9abc_def0_u64;
     let mut noise = vec![0.0_f64; (sr as usize) * 2];
     for s in &mut noise {
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let u = ((rng >> 11) as f64) / ((1u64 << 53) as f64);
         *s = (u * 2.0 - 1.0) * 0.05;
     }
@@ -652,8 +674,12 @@ fn review2_h2_rejects_low_snr_silence_late_transient_and_truncated_captures() {
         fn device_names(&self) -> (String, String) {
             ("Mock DAC".to_string(), "Mock Mic".to_string())
         }
-        fn capture_rate_hz(&self) -> u32 { self.0.capture_rate_hz() }
-        fn lead_offset_s(&self) -> f64 { self.0.lead_offset_s() }
+        fn capture_rate_hz(&self) -> u32 {
+            self.0.capture_rate_hz()
+        }
+        fn lead_offset_s(&self) -> f64 {
+            self.0.lead_offset_s()
+        }
         fn play_and_capture(
             &mut self,
             left_render: &[f64],

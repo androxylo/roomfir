@@ -272,11 +272,18 @@ pub fn compute_peak_expansion(
 
 /// Format [`PeakExpansionTable`] as CSV (`peak_expansion.csv`, ULTIMATE §2 / §8.2).
 pub fn format_peak_expansion_csv(table: &PeakExpansionTable) -> String {
-    let mut out = String::from("band_hz,left_ratio,left_db,right_ratio,right_db,worst_ratio,worst_db\n");
+    let mut out =
+        String::from("band_hz,left_ratio,left_db,right_ratio,right_db,worst_ratio,worst_db\n");
     for r in &table.rows {
         out.push_str(&format!(
             "{:.1},{:.6},{:.3},{:.6},{:.3},{:.6},{:.3}\n",
-            r.band_hz, r.left_ratio, r.left_db, r.right_ratio, r.right_db, r.worst_ratio, r.worst_db
+            r.band_hz,
+            r.left_ratio,
+            r.left_db,
+            r.right_ratio,
+            r.right_db,
+            r.worst_ratio,
+            r.worst_db
         ));
     }
     out

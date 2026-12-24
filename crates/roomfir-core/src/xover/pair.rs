@@ -128,27 +128,38 @@ fn compute_pair_match_core(
     let circuit_asymmetry = diff_states(&state_l, &state_r);
 
     let all = list_measurements(store)?;
-    let find_latest = |side: Side, st: Option<&str>, k: MeasurementKind| -> Option<XoMeasurementMeta> {
-        let mut m: Vec<XoMeasurementMeta> = all
-            .iter()
-            .filter(|x| {
-                x.side == side
+    let find_latest =
+        |side: Side, st: Option<&str>, k: MeasurementKind| -> Option<XoMeasurementMeta> {
+            let mut m: Vec<XoMeasurementMeta> = all
+                .iter()
+                .filter(|x| {
+                    x.side == side
                     && x.position == position
                     && x.kind == k
                     && x.fir.is_none() // D-12: exclude post-FIR captures from passive pair analysis
                     && (st.is_none() || x.state.as_deref() == st)
-            })
-            .cloned()
-            .collect();
-        m.sort_by(|a, b| id_numeric_key(&b.id).cmp(&id_numeric_key(&a.id)).then_with(|| b.id.cmp(&a.id)));
-        m.into_iter().next()
-    };
+                })
+                .cloned()
+                .collect();
+            m.sort_by(|a, b| {
+                id_numeric_key(&b.id)
+                    .cmp(&id_numeric_key(&a.id))
+                    .then_with(|| b.id.cmp(&a.id))
+            });
+            m.into_iter().next()
+        };
 
     let ml = find_latest(Side::Left, Some(&left_state_id), kind).ok_or_else(|| {
-        format!("missing left {:?} measurement for state {left_state_id} at {position}", kind)
+        format!(
+            "missing left {:?} measurement for state {left_state_id} at {position}",
+            kind
+        )
     })?;
     let mr = find_latest(Side::Right, Some(&right_state_id), kind).ok_or_else(|| {
-        format!("missing right {:?} measurement for state {right_state_id} at {position}", kind)
+        format!(
+            "missing right {:?} measurement for state {right_state_id} at {position}",
+            kind
+        )
     })?;
 
     let dl = compute_and_store_digest(store, &ml.id, false, actor)?.digest;
@@ -176,7 +187,11 @@ fn compute_pair_match_core(
                 })
                 .cloned()
                 .collect();
-            v.sort_by(|a, b| id_numeric_key(&b.id).cmp(&id_numeric_key(&a.id)).then_with(|| b.id.cmp(&a.id)));
+            v.sort_by(|a, b| {
+                id_numeric_key(&b.id)
+                    .cmp(&id_numeric_key(&a.id))
+                    .then_with(|| b.id.cmp(&a.id))
+            });
             v.into_iter().next()
         };
         if let (Some(nl), Some(nr)) = (
@@ -190,12 +205,22 @@ fn compute_pair_match_core(
                 let naked_off = compute_curve_offset(&cnl, &cnr, ref_band);
                 naked_pairs.push((cnl.clone(), cnr.clone(), naked_off));
                 if let (Some(sl), Some(sr)) = (
-                    find_way(Side::Left, Some(&left_state_id), MeasurementKind::DriverSolo),
-                    find_way(Side::Right, Some(&right_state_id), MeasurementKind::DriverSolo),
+                    find_way(
+                        Side::Left,
+                        Some(&left_state_id),
+                        MeasurementKind::DriverSolo,
+                    ),
+                    find_way(
+                        Side::Right,
+                        Some(&right_state_id),
+                        MeasurementKind::DriverSolo,
+                    ),
                 ) {
                     let _ = compute_and_store_digest(store, &sl.id, false, actor);
                     let _ = compute_and_store_digest(store, &sr.id, false, actor);
-                    if let (Ok(csl), Ok(csr)) = (load_curves(store, &sl.id), load_curves(store, &sr.id)) {
+                    if let (Ok(csl), Ok(csr)) =
+                        (load_curves(store, &sl.id), load_curves(store, &sr.id))
+                    {
                         solo_pairs.push((cnl, cnr, csl, csr, naked_off));
                     }
                 }
@@ -232,7 +257,11 @@ fn compute_pair_match_core(
             let mut sq = Vec::new();
             for (cnl, cnr, naked_off) in &naked_pairs {
                 for (rl, rr) in cnl.rows.iter().zip(cnr.rows.iter()) {
-                    if rl.valid && rr.valid && rl.freq_hz >= b.range_hz[0] && rl.freq_hz <= b.range_hz[1] {
+                    if rl.valid
+                        && rr.valid
+                        && rl.freq_hz >= b.range_hz[0]
+                        && rl.freq_hz <= b.range_hz[1]
+                    {
                         let d = (rl.spl_db_s6 - rr.spl_db_s6) - naked_off;
                         sq.push(d * d);
                     }
@@ -296,9 +325,7 @@ fn compute_pair_match_core(
         let exceeds = rms_d > tol;
         // D-3: Only flag suspected_network_fault when Δnetwork dominates AND the summed L/R
         // response in this band actually exceeds tolerance!
-        if exceeds
-            && let Some(dn) = delta_network_rms
-        {
+        if exceeds && let Some(dn) = delta_network_rms {
             let dd = delta_driver_rms.unwrap_or(0.0);
             if dn > 1.2 && dn > dd * 1.5 {
                 suspected_network_fault = true;
@@ -437,7 +464,10 @@ pub fn evaluate_pair_match(
         store,
         ProblemSide::Pair,
         None,
-        &format!("{}+{}", computed.report.left_measurement, computed.report.right_measurement),
+        &format!(
+            "{}+{}",
+            computed.report.left_measurement, computed.report.right_measurement
+        ),
         &computed.detected_pair_problems,
         &[ProblemKind::PairMismatch],
         actor,
@@ -472,7 +502,10 @@ pub fn evaluate_pair_match(
         session_check: None,
         verdict: VerdictKind::NoSignificantChange, // informational only (D12)
         confidence: ConfidenceLevel::High,
-        reasons: vec!["informational pair analysis only; does not affect crossover verdicts (D12)".to_string()],
+        reasons: vec![
+            "informational pair analysis only; does not affect crossover verdicts (D12)"
+                .to_string(),
+        ],
         summary: computed.report.summary.clone(),
         bands: computed.comp_bands,
         hypothesis_check: Vec::new(),
@@ -481,7 +514,10 @@ pub fn evaluate_pair_match(
     };
     let yaml = serde_yaml::to_string(&comp)
         .map_err(|e| format!("serialize pair comparison {cid}: {e}"))?;
-    atomic_write_str(&store.root().join("comparisons").join(format!("{cid}.yaml")), &yaml)?;
+    atomic_write_str(
+        &store.root().join("comparisons").join(format!("{cid}.yaml")),
+        &yaml,
+    )?;
     store.append_journal_unlocked(&JournalEvent::new(
         "pair_comparison_created",
         actor,

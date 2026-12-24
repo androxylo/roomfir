@@ -40,7 +40,9 @@ use crate::analysis::sbir::{
 use crate::analysis::smoothing::{
     smooth_db_hann, smooth_fractional_octave, smooth_psychoacoustic, smooth_psychoacoustic_holder,
 };
-use crate::analysis::spatial::{SpatialAverage, spatial_power_average, spatial_power_average_weighted};
+use crate::analysis::spatial::{
+    SpatialAverage, spatial_power_average, spatial_power_average_weighted,
+};
 use crate::analysis::{ArrivalInfo, LogFreqGrid, find_direct_arrival, interp_log_freq};
 use crate::config::{RoomfirConfig, TargetAnchorMode};
 use crate::design::align::{LrAlignment, compute_lr_alignment};
@@ -58,9 +60,7 @@ use crate::design::modal::{
 use crate::design::null_guard::{
     NullGuardConfig, NullGuardMap, build_null_guard, compute_excess_group_delay_cycles,
 };
-use crate::design::synthesize::{
-    SynthesizedStereoFilter, synthesize_stereo_filter_with_phase,
-};
+use crate::design::synthesize::{SynthesizedStereoFilter, synthesize_stereo_filter_with_phase};
 use crate::io::{Channel, Measurement, MeasurementMeta, MeasurementSet};
 use crate::target::{AdaptiveTarget, apply_asymmetric_sub100_targets, build_adaptive_target};
 
@@ -260,21 +260,25 @@ pub fn inspect_measurement_set(
 
     // FIR-8: level-aware worst-seat distortion boost budget `B_dist(f)` and LF excursion proxy `B_exc(f)`.
     if cfg.design.distortion_boost_budget {
-        let dl = left
-            .distortion
-            .as_ref()
-            .map_or(0, |w| apply_distortion_boost_cap(&grid.freqs_hz, w, &mut left_target));
-        let dr = right
-            .distortion
-            .as_ref()
-            .map_or(0, |w| apply_distortion_boost_cap(&grid.freqs_hz, w, &mut right_target));
+        let dl = left.distortion.as_ref().map_or(0, |w| {
+            apply_distortion_boost_cap(&grid.freqs_hz, w, &mut left_target)
+        });
+        let dr = right.distortion.as_ref().map_or(0, |w| {
+            apply_distortion_boost_cap(&grid.freqs_hz, w, &mut right_target)
+        });
         left.distortion_capped_bins = dl;
         right.distortion_capped_bins = dr;
         if cfg.target.respect_lf_rolloff {
-            left.excursion_capped_bins =
-                apply_excursion_boost_cap(&grid.freqs_hz, &mut left_target, cfg.target.port_tuning_hz);
-            right.excursion_capped_bins =
-                apply_excursion_boost_cap(&grid.freqs_hz, &mut right_target, cfg.target.port_tuning_hz);
+            left.excursion_capped_bins = apply_excursion_boost_cap(
+                &grid.freqs_hz,
+                &mut left_target,
+                cfg.target.port_tuning_hz,
+            );
+            right.excursion_capped_bins = apply_excursion_boost_cap(
+                &grid.freqs_hz,
+                &mut right_target,
+                cfg.target.port_tuning_hz,
+            );
         }
     }
 
@@ -430,7 +434,8 @@ pub fn design_stereo_filters(
     // Optional smooth all-pass crossover phase linearization: uses explicit override if provided,
     // or per-channel auto-detected topology (linearizing BOTH crossovers on a 3-way speaker and
     // the single crossover on a 2-way speaker — handles asymmetric DIY pairs cleanly!).
-    let (left_phase_corr, right_phase_corr, bulk_delay_s) = if cfg.design.crossover_phase_linearize {
+    let (left_phase_corr, right_phase_corr, bulk_delay_s) = if cfg.design.crossover_phase_linearize
+    {
         let fallback_xo = inspection.detected_crossover_hz.unwrap_or(2_500.0);
         let bulk_s = cfg.design.crossover_phase_bulk_delay_ms * 1e-3;
         let max_corr_hz = cfg.design.corr_max_hz.min(0.42 * f64::from(meas_sr));
@@ -541,17 +546,19 @@ fn analyze_channel(
     let mut primary_etc = None;
     let mut primary_egd = None;
     let mut dists = Vec::new();
-    let measurement_metas: Vec<MeasurementMeta> = active_measurements.iter().map(|m| m.meta()).collect();
-    let positions_m: Vec<Option<[f64; 3]>> = active_measurements.iter().map(|m| m.position_m).collect();
+    let measurement_metas: Vec<MeasurementMeta> =
+        active_measurements.iter().map(|m| m.meta()).collect();
+    let positions_m: Vec<Option<[f64; 3]>> =
+        active_measurements.iter().map(|m| m.position_m).collect();
 
     for m in &active_measurements {
         if let Some(d) = m.distortion.as_ref() {
             dists.push(d);
         }
         if let Some(ir) = m.ir.as_deref() {
-            let sr = m.sample_rate_hz.ok_or_else(|| {
-                format!("measurement '{}' has IR but no sample_rate_hz", m.label)
-            })?;
+            let sr = m
+                .sample_rate_hz
+                .ok_or_else(|| format!("measurement '{}' has IR but no sample_rate_hz", m.label))?;
             if let Some(prev_sr) = channel_ir_sr {
                 if prev_sr != sr {
                     return Err(format!(
@@ -581,10 +588,16 @@ fn analyze_channel(
             // DS4: take arrival, decay, phase, ETC, and EGD from the first measurement that carries an IR.
             if primary_arrival.is_none() {
                 primary_arrival = Some(arr);
-                primary_decay = analyze_decay(ir, sr, arr.peak_index, grid, &DecayConfig::default()).ok();
+                primary_decay =
+                    analyze_decay(ir, sr, arr.peak_index, grid, &DecayConfig::default()).ok();
                 primary_phase = analyze_direct_phase(ir, sr, arr, grid).ok();
                 primary_etc = analyze_reflections(ir, sr).ok();
-                primary_egd = Some(compute_excess_group_delay_cycles(ir, sr, arr.peak_index, grid)?);
+                primary_egd = Some(compute_excess_group_delay_cycles(
+                    ir,
+                    sr,
+                    arr.peak_index,
+                    grid,
+                )?);
             }
         } else if let Some(fr) = m.fr.as_ref() {
             let raw = interp_log_freq(&fr.freqs_hz, &fr.spl_db, &grid.freqs_hz);
@@ -611,14 +624,18 @@ fn analyze_channel(
         listener_m,
         cfg.design.spatial_null_spread_db,
     )?;
-    let spatial_sm6 = spatial_power_average(&grid.freqs_hz, &sm6_refs, cfg.design.spatial_null_spread_db)?;
+    let spatial_sm6 =
+        spatial_power_average(&grid.freqs_hz, &sm6_refs, cfg.design.spatial_null_spread_db)?;
     spatial.spread_db = spatial_sm6.spread_db;
     spatial.std_db = spatial_sm6.std_db;
     spatial.position_dependent_mask = spatial_sm6.position_dependent_mask;
 
     let smoothed_mag_db = smooth_psychoacoustic(&grid.freqs_hz, &spatial.power_avg_db)?;
-    let envelope_mag_db =
-        smooth_psychoacoustic_holder(&grid.freqs_hz, &spatial.power_avg_db, cfg.design.envelope_power)?;
+    let envelope_mag_db = smooth_psychoacoustic_holder(
+        &grid.freqs_hz,
+        &spatial.power_avg_db,
+        cfg.design.envelope_power,
+    )?;
     let res_cfg = ResonanceConfig {
         bass_max_hz: cfg.design.modal_max_freq_hz.max(200.0),
         ..ResonanceConfig::default()
@@ -640,7 +657,8 @@ fn analyze_channel(
     let (modal_predictions, sbir_predictions, geometry_reflection_matches) =
         if let Some(ref geom) = cfg.geometry {
             let modes = predict_modes(geom, DEFAULT_MODAL_FMAX_HZ).unwrap_or_default();
-            let sbir = predict_sbir_for_channel(geom, channel, DEFAULT_SBIR_FMAX_HZ).unwrap_or_default();
+            let sbir =
+                predict_sbir_for_channel(geom, channel, DEFAULT_SBIR_FMAX_HZ).unwrap_or_default();
             let etc_matches = primary_etc
                 .as_ref()
                 .and_then(|etc| {
@@ -678,7 +696,8 @@ fn analyze_channel(
         per_seat_harm.push(analyze_harmonics(d, grid, &harm_cfg)?);
     }
     let harmonics = merge_worst_seat(&per_seat_harm);
-    let distortion = worst_seat_distortion(&dists, grid, &harm_cfg, cfg.design.listening_level_db_spl)?;
+    let distortion =
+        worst_seat_distortion(&dists, grid, &harm_cfg, cfg.design.listening_level_db_spl)?;
     let null_guard = build_null_guard(
         &grid.freqs_hz,
         &spatial.power_avg_db,
@@ -770,7 +789,10 @@ fn maybe_apply_subsonic_hpf(
         .iter()
         .zip(corr.correction_db.iter())
         .any(|(&f, &g)| f < 2.0 * target.lf_rolloff_hz && g > 1e-3);
-    if has_boost_below_2x || target_cfg.subsonic_hpf_hz.is_some() || target_cfg.port_tuning_hz.is_some() {
+    if has_boost_below_2x
+        || target_cfg.subsonic_hpf_hz.is_some()
+        || target_cfg.port_tuning_hz.is_some()
+    {
         let f_sub = target_cfg
             .subsonic_hpf_hz
             .unwrap_or(0.7 * target.lf_rolloff_hz)
@@ -815,8 +837,12 @@ fn apply_open_baffle_lf_floor(
         let f_lo = (f_hi * factor).max(f_min);
         let oct_span = (f_hi / f_lo).log2();
         if oct_span > 0.15 {
-            let i_hi = freqs_hz.partition_point(|&f| f < f_hi).min(freqs_hz.len() - 1);
-            let i_lo = freqs_hz.partition_point(|&f| f < f_lo).min(freqs_hz.len() - 1);
+            let i_hi = freqs_hz
+                .partition_point(|&f| f < f_hi)
+                .min(freqs_hz.len() - 1);
+            let i_lo = freqs_hz
+                .partition_point(|&f| f < f_lo)
+                .min(freqs_hz.len() - 1);
             Some((broad[i_hi] - broad[i_lo]) / oct_span)
         } else {
             None

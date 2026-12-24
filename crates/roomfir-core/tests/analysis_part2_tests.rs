@@ -122,8 +122,14 @@ fn harmonics_analyzer_weights_odd_h3_higher_than_h2_and_guards_noise_floor() {
     // Noise-floor-buried 1 kHz bin must be completely ignored.
     assert_eq!(analysis.annoyance_score_01[i_1k], 0.0);
     // Top peak should be around 2.5 kHz.
-    let top = analysis.peaks.first().expect("expected at least 1 harmonic peak");
-    assert!((top.freq_hz - 2_500.0).abs() < 250.0, "unexpected top peak: {top:?}");
+    let top = analysis
+        .peaks
+        .first()
+        .expect("expected at least 1 harmonic peak");
+    assert!(
+        (top.freq_hz - 2_500.0).abs() < 250.0,
+        "unexpected top peak: {top:?}"
+    );
 }
 
 #[test]
@@ -151,7 +157,9 @@ fn bass_analyzer_detects_natural_lf_rolloff_and_primary_bass_resonance() {
         "expected LF -6 dB rolloff ~38 Hz, got {:.1} Hz",
         bass.lf_rolloff_hz
     );
-    let primary = bass.primary_resonance.expect("expected 58 Hz bass resonance");
+    let primary = bass
+        .primary_resonance
+        .expect("expected 58 Hz bass resonance");
     assert!(
         (primary.freq_hz - 58.0).abs() < 3.0,
         "expected resonance ~58 Hz, got {:.1} Hz",
@@ -177,7 +185,15 @@ fn review1_d4_d8_short_ir_decay_returns_err_and_mismatched_decay_grid_rejected()
     // D8: mismatched decay grid must return Err instead of silently mispairing bins.
     let small_grid = LogFreqGrid::new(20.0, 20_000.0, 12.0).unwrap();
     let flat = vec![75.0; small_grid.len()];
-    assert!(analyze_bass(&small_grid.freqs_hz, &flat, Some(&decay), &ResonanceConfig::default()).is_err());
+    assert!(
+        analyze_bass(
+            &small_grid.freqs_hz,
+            &flat,
+            Some(&decay),
+            &ResonanceConfig::default()
+        )
+        .is_err()
+    );
 
     // Review 2 (Decay): slice_window_s < 0.004 must never panic in f64::clamp!
     let mut short_win_cfg = DecayConfig::default();
@@ -344,12 +360,16 @@ fn local_rs225_2_mdat_detects_bass_resonance_decays_and_harmonics() {
         let ir = m.ir.as_ref().unwrap();
         let sr = m.sample_rate_hz.unwrap();
         let arr = find_direct_arrival(ir, m.ir_peak_index).unwrap();
-        let fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, &grid, &FdwConfig::default())
-            .unwrap();
-        let decay = analyze_decay(ir, sr, arr.peak_index, &grid, &DecayConfig::default())
-            .unwrap();
-        let bass = analyze_bass(&fdw.freqs_hz, &fdw.mag_db, Some(&decay), &ResonanceConfig::default())
-            .unwrap();
+        let fdw =
+            compute_fdw_spectrum(ir, sr, arr.peak_index, &grid, &FdwConfig::default()).unwrap();
+        let decay = analyze_decay(ir, sr, arr.peak_index, &grid, &DecayConfig::default()).unwrap();
+        let bass = analyze_bass(
+            &fdw.freqs_hz,
+            &fdw.mag_db,
+            Some(&decay),
+            &ResonanceConfig::default(),
+        )
+        .unwrap();
         let harm = analyze_harmonics(
             m.distortion.as_ref().unwrap(),
             &grid,

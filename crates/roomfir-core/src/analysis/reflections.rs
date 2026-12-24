@@ -300,8 +300,18 @@ pub fn predict_shoebox_reflections(
         return Err("speaker and listener positions must not coincide".to_string());
     }
     let expected_lr_delay_us = ((d_l - d_r) / SPEED_OF_SOUND_M_S) * 1_000_000.0;
-    let left = first_order_for_speaker(geom.dims_m, geom.speaker_l_m, geom.listener_m, geom.surface_absorption);
-    let right = first_order_for_speaker(geom.dims_m, geom.speaker_r_m, geom.listener_m, geom.surface_absorption);
+    let left = first_order_for_speaker(
+        geom.dims_m,
+        geom.speaker_l_m,
+        geom.listener_m,
+        geom.surface_absorption,
+    );
+    let right = first_order_for_speaker(
+        geom.dims_m,
+        geom.speaker_r_m,
+        geom.listener_m,
+        geom.surface_absorption,
+    );
     Ok(PredictedRoomReflections {
         direct_distance_l_m: d_l,
         direct_distance_r_m: d_r,

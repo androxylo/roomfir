@@ -58,7 +58,9 @@ fn review_rf_rel2_player_checkout_is_pinned_to_a_ref() {
             .lines()
             .find_map(|l| l.trim_start().strip_prefix("ref:"))
             .map(str::trim)
-            .unwrap_or_else(|| panic!("{name}: audiophile_player checkout has no `ref:`:\n{block}"));
+            .unwrap_or_else(|| {
+                panic!("{name}: audiophile_player checkout has no `ref:`:\n{block}")
+            });
         assert!(
             is_commit_sha(ref_val),
             "{name}: audiophile_player ref must be a 40-char commit SHA, got '{ref_val}'"
@@ -84,7 +86,8 @@ fn review_rf_rel3_actions_are_pinned_to_commit_shas() {
             .lines()
             .filter_map(|l| {
                 let t = l.trim_start();
-                t.strip_prefix("uses:").or_else(|| t.strip_prefix("- uses:"))
+                t.strip_prefix("uses:")
+                    .or_else(|| t.strip_prefix("- uses:"))
             })
             .map(|u| u.split('#').next().unwrap_or("").trim())
             .filter(|u| {
@@ -159,7 +162,13 @@ fn review_ply3_ci_uses_locked_and_tests_all_consumed_ap_crates() {
         );
     }
 
-    for krate in ["ap-core", "ap-dsp", "ap-output-win", "ap-capture", "ap-verify"] {
+    for krate in [
+        "ap-core",
+        "ap-dsp",
+        "ap-output-win",
+        "ap-capture",
+        "ap-verify",
+    ] {
         assert!(
             ap_clippy.contains(&format!("-p {krate}")),
             "ci.yml ap clippy must include -p {krate}:\n{ap_clippy}"

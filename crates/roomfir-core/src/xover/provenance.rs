@@ -114,9 +114,9 @@ pub fn validate_ntfs_safe_name(name: &str) -> Result<(), String> {
     }
     let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
     const RESERVED: &[&str] = &[
-        "CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6",
-        "COM7", "COM8", "COM9", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
-        "LPT8", "LPT9",
+        "CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+        "COM8", "COM9", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8",
+        "LPT9",
     ];
     if RESERVED.contains(&stem.as_str()) {
         return Err(format!(
@@ -331,7 +331,10 @@ pub fn scan_bytes_for_hygiene_leaks(location: &str, bytes: &[u8]) -> Vec<Hygiene
 
 /// Stream-scan a file on disk in bounded overlapping chunks without loading multi-hundred-MB
 /// LFS files whole into memory (F2-4, B2-N2).
-pub fn scan_file_for_hygiene_leaks(location: &str, path: &std::path::Path) -> Result<Vec<HygieneFinding>, String> {
+pub fn scan_file_for_hygiene_leaks(
+    location: &str,
+    path: &std::path::Path,
+) -> Result<Vec<HygieneFinding>, String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)
         .map_err(|e| format!("hygiene scan failed opening '{location}': {e}"))?;
@@ -573,9 +576,9 @@ fn has_prefix_followed_by<F: Fn(u8) -> bool>(
     if slice.len() < total {
         return false;
     }
-    slice.windows(total).any(|w| {
-        &w[..prefix.len()] == prefix && w[prefix.len()..].iter().all(|&b| pred(b))
-    })
+    slice
+        .windows(total)
+        .any(|w| &w[..prefix.len()] == prefix && w[prefix.len()..].iter().all(|&b| pred(b)))
 }
 
 fn contains_binary_secret_grammar(slice: &[u8]) -> bool {

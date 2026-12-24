@@ -195,7 +195,9 @@ pub fn evaluate_panel_candidate_from_irs(
     let fdw_cfg = FdwConfig::default();
     let pred_refl = predict_shoebox_reflections(geom)?;
 
-    let measure_side = |ir: &[f64], preds: &[crate::analysis::reflections::PredictedReflection]| -> Result<(f64, f64, f64), String> {
+    let measure_side = |ir: &[f64],
+                        preds: &[crate::analysis::reflections::PredictedReflection]|
+     -> Result<(f64, f64, f64), String> {
         let arr = find_direct_arrival(ir, None)?;
         let etc = analyze_reflections(ir, sample_rate_hz)?;
         let matches = compare_etc_to_geometry(&etc, preds, 2.0);
@@ -207,10 +209,18 @@ pub fn evaluate_panel_candidate_from_irs(
         const ETC_ABSORBED_FLOOR_DB: f64 = -45.0;
         let refl_db = match matches.iter().find(|m| m.surface == candidate.surface) {
             Some(m) => m.measured_level_db.unwrap_or(ETC_ABSORBED_FLOOR_DB),
-            None => etc.first_reflection_level_db.unwrap_or(ETC_ABSORBED_FLOOR_DB),
+            None => etc
+                .first_reflection_level_db
+                .unwrap_or(ETC_ABSORBED_FLOOR_DB),
         };
 
-        let decay = analyze_decay(ir, sample_rate_hz, arr.peak_index, &grid, &DecayConfig::default())?;
+        let decay = analyze_decay(
+            ir,
+            sample_rate_hz,
+            arr.peak_index,
+            &grid,
+            &DecayConfig::default(),
+        )?;
         let f_tgt = candidate.target_freq_hz.clamp(25.0, 10_000.0);
         // Compare absolute late-window CSD residual energy (dB rel direct), NOT local-median excess,
         // so absorbing broadband reflections never artificially inflates relative excess!
@@ -354,14 +364,12 @@ pub fn save_panel_experiment(path: &Path, exp: &PanelExperiment) -> Result<(), S
     }
     let json = serde_json::to_string_pretty(exp)
         .map_err(|e| format!("failed to serialize panel experiment: {e}"))?;
-    fs::write(path, json)
-        .map_err(|e| format!("failed to write '{}': {e}", path.display()))
+    fs::write(path, json).map_err(|e| format!("failed to write '{}': {e}", path.display()))
 }
 
 /// Load a persisted [`PanelExperiment`] JSON state file.
 pub fn load_panel_experiment(path: &Path) -> Result<PanelExperiment, String> {
     let text = fs::read_to_string(path)
         .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
-    serde_json::from_str(&text)
-        .map_err(|e| format!("failed to parse '{}': {e}", path.display()))
+    serde_json::from_str(&text).map_err(|e| format!("failed to parse '{}': {e}", path.display()))
 }

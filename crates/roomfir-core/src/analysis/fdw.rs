@@ -85,7 +85,11 @@ pub fn compute_fdw_spectrum(
     let min_post_s = cfg.min_window_s.min(max_post_s).max(1.0 / fs);
 
     let max_post_samples = ((max_post_s * fs).ceil() as usize).min(ir.len() - 1 - peak_index);
-    let max_pre_samples = ((cfg.max_pre_s.min(max_post_s * cfg.pre_ratio).min(max_avail_pre_s) * fs)
+    let max_pre_samples = ((cfg
+        .max_pre_s
+        .min(max_post_s * cfg.pre_ratio)
+        .min(max_avail_pre_s)
+        * fs)
         .ceil() as usize)
         .min(peak_index);
 
@@ -120,7 +124,9 @@ pub fn compute_fdw_spectrum(
         let post_n = ((post_s * fs).round() as usize)
             .min(ir.len() - 1 - peak_index)
             .min(fft_len / 2 - 1);
-        let pre_s = (post_s * cfg.pre_ratio).min(cfg.max_pre_s).min(max_avail_pre_s);
+        let pre_s = (post_s * cfg.pre_ratio)
+            .min(cfg.max_pre_s)
+            .min(max_avail_pre_s);
         let pre_n = ((pre_s * fs).round() as usize)
             .min(peak_index)
             .min(fft_len / 2 - 1);

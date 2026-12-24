@@ -39,7 +39,10 @@ impl MeasurementKind {
 
     /// True when the measurement is a single-driver measurement subject to D11 tweeter floor.
     pub fn is_single_driver_acoustic(self) -> bool {
-        matches!(self, Self::DriverSolo | Self::DriverNaked | Self::NakedProbe)
+        matches!(
+            self,
+            Self::DriverSolo | Self::DriverNaked | Self::NakedProbe
+        )
     }
 }
 

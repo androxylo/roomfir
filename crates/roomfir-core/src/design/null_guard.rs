@@ -106,8 +106,12 @@ pub fn compute_excess_group_delay_cycles(
     let mut band_egd: Vec<(f64, Vec<f64>)> = Vec::with_capacity(BANDS.len());
 
     for &(_f_hi, post_s, pre_s) in &BANDS {
-        let post_n = ((post_s * fs).round() as usize).min(max_avail_post).min(16_000);
-        let pre_n = ((pre_s * fs).round() as usize).min(max_avail_pre).min(2_048);
+        let post_n = ((post_s * fs).round() as usize)
+            .min(max_avail_post)
+            .min(16_000);
+        let pre_n = ((pre_s * fs).round() as usize)
+            .min(max_avail_pre)
+            .min(2_048);
         // Zero-pad >= 4x (up to 131,072) so deep narrow min-phase notches (Q=30, -40 dB) never alias (D7/DS6).
         let fft_len = (post_n + pre_n + 2)
             .saturating_mul(4)
@@ -197,7 +201,9 @@ pub fn build_null_guard(
 ) -> Result<NullGuardMap, String> {
     let n = freqs_hz.len();
     if n < 2 || unsmoothed_mag_db.len() != n {
-        return Err("build_null_guard requires matching non-empty freqs_hz and magnitude".to_string());
+        return Err(
+            "build_null_guard requires matching non-empty freqs_hz and magnitude".to_string(),
+        );
     }
     if let Some(egd) = excess_gd_cycles
         && egd.len() != n
@@ -233,7 +239,10 @@ pub fn build_null_guard(
         } else {
             is_dip && cfg.guard_dips_without_phase
         };
-        let pos = is_dip && position_dependent_mask.and_then(|m| m.get(i).copied()).unwrap_or(false);
+        let pos = is_dip
+            && position_dependent_mask
+                .and_then(|m| m.get(i).copied())
+                .unwrap_or(false);
 
         is_non_min_phase_null.push(nmp);
         is_position_null.push(pos);
@@ -246,7 +255,8 @@ pub fn build_null_guard(
 
     // Dilate / smooth severity slightly across ±half_oct using a max-preserving cosine envelope
     // so flagged null centers stay strictly at 1.0 (or their peak severity) with smooth shoulders.
-    let null_severity_01 = smooth_envelope_preserve_peaks(freqs_hz, &raw_severity, cfg.guard_smoothing_oct);
+    let null_severity_01 =
+        smooth_envelope_preserve_peaks(freqs_hz, &raw_severity, cfg.guard_smoothing_oct);
 
     Ok(NullGuardMap {
         freqs_hz: freqs_hz.to_vec(),

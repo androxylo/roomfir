@@ -205,10 +205,18 @@ ways:
     // J1  -> ShortSeries                                    [1]
     let w = &exp.ways["woofer"];
     assert_eq!(w.elements.len(), 11);
-    assert!(matches!(&w.elements[0], ExpandedElement::Series { source_id, .. } if source_id == "LP4"));
-    assert!(matches!(&w.elements[1], ExpandedElement::Shunt { source_id, .. } if source_id == "LP4"));
-    assert!(matches!(&w.elements[2], ExpandedElement::Series { source_id, .. } if source_id == "LP4"));
-    assert!(matches!(&w.elements[3], ExpandedElement::Shunt { source_id, .. } if source_id == "LP4"));
+    assert!(
+        matches!(&w.elements[0], ExpandedElement::Series { source_id, .. } if source_id == "LP4")
+    );
+    assert!(
+        matches!(&w.elements[1], ExpandedElement::Shunt { source_id, .. } if source_id == "LP4")
+    );
+    assert!(
+        matches!(&w.elements[2], ExpandedElement::Series { source_id, .. } if source_id == "LP4")
+    );
+    assert!(
+        matches!(&w.elements[3], ExpandedElement::Shunt { source_id, .. } if source_id == "LP4")
+    );
     // Check D10 effective value prefers LCR measured (0.99 mH) over nominal (1.0 mH)
     if let ExpandedElement::Series {
         impedance: ExpandedImpedance::Leaf(p),
@@ -241,7 +249,9 @@ ways:
         } if source_id == "CT" && items.len() == 3
     ));
 
-    assert!(matches!(&w.elements[10], ExpandedElement::ShortSeries { source_id } if source_id == "J1"));
+    assert!(
+        matches!(&w.elements[10], ExpandedElement::ShortSeries { source_id } if source_id == "J1")
+    );
 
     // Tweeter elements: HP3T (Series C1, Shunt L1, Series Parallel[C2, BYP_HP.C]), OpenSeries
     let t = &exp.ways["tweeter"];
@@ -253,7 +263,9 @@ ways:
             ..
         } if items.len() == 2
     ));
-    assert!(matches!(&t.elements[3], ExpandedElement::OpenSeries { source_id } if source_id == "JOPEN"));
+    assert!(
+        matches!(&t.elements[3], ExpandedElement::OpenSeries { source_id } if source_id == "JOPEN")
+    );
 
     // Deterministic expansion across repeated calls
     assert_eq!(exp, expand_state(&st).unwrap());
@@ -271,7 +283,9 @@ fn property_apply_diff_roundtrip_over_seeded_random_op_sequences() {
         z ^ (z >> 31)
     };
 
-    let r_vals = ["1.8R", "2.2R", "2.7R", "3.3R", "3.9R", "4.7R", "5.6R", "6.8R"];
+    let r_vals = [
+        "1.8R", "2.2R", "2.7R", "3.3R", "3.9R", "4.7R", "5.6R", "6.8R",
+    ];
     let c_vals = ["4.7uF", "5.6uF", "6.8uF", "8.2uF", "10uF", "12uF"];
 
     for trial in 0..40 {
@@ -387,8 +401,9 @@ fn property_apply_diff_roundtrip_over_seeded_random_op_sequences() {
         let child = apply_ops(&parent, &ops)
             .unwrap_or_else(|e| panic!("trial {trial} apply_ops failed: {e}"));
         let diff = diff_states(&parent, &child);
-        let replayed = apply_ops(&parent, &diff.ops)
-            .unwrap_or_else(|e| panic!("trial {trial} replay diff failed: {e}\ndiff={:?}", diff.ops));
+        let replayed = apply_ops(&parent, &diff.ops).unwrap_or_else(|e| {
+            panic!("trial {trial} replay diff failed: {e}\ndiff={:?}", diff.ops)
+        });
 
         assert_eq!(
             replayed.ways, child.ways,
@@ -454,7 +469,10 @@ fn describe_and_ascii_render_include_closed_form_approximations_and_are_determin
     assert_eq!(d1, d2, "describe must be deterministic");
 
     let tw = &d1.ways["tweeter"];
-    assert!(tw.contains("Tweeter (inverted, intent LR4@2200Hz)"), "tw={tw}");
+    assert!(
+        tw.contains("Tweeter (inverted, intent LR4@2200Hz)"),
+        "tw={tw}"
+    );
     assert!(tw.contains("pre-filter"), "tw={tw}");
     assert!(tw.contains("3rd-order high-pass"), "tw={tw}");
     assert!(tw.contains("L-pad"), "tw={tw}");
@@ -465,7 +483,10 @@ fn describe_and_ascii_render_include_closed_form_approximations_and_are_determin
     let wf = &d1.ways["woofer"];
     assert!(wf.contains("2nd-order low-pass"), "wf={wf}");
     assert!(wf.contains("notch N1"), "wf={wf}");
-    assert!(wf.contains("4.69 kHz") || wf.contains("4.70 kHz") || wf.contains("4.68 kHz"), "wf={wf}");
+    assert!(
+        wf.contains("4.69 kHz") || wf.contains("4.70 kHz") || wf.contains("4.68 kHz"),
+        "wf={wf}"
+    );
     assert!(wf.contains("Zobel"), "wf={wf}");
 
     // ASCII render includes AMP+, series brackets, shunt taps, and polarity sign
@@ -476,30 +497,35 @@ fn describe_and_ascii_render_include_closed_form_approximations_and_are_determin
 
     // Jumper open / short renders cleanly
     let mut jmp_state = base_2way_state();
-    jmp_state.ways.get_mut("tweeter").unwrap().network.push(NetworkItem::Block(BlockSpec {
-        block: BlockKind::Jumper,
-        id: "J".into(),
-        order: None,
-        topology: None,
-        role: None,
-        kind: None,
-        target: None,
-        target_hz: None,
-        target_db: None,
-        mode: Some(JumperMode::Open),
-        alignment_intent: None,
-        intent: None,
-        bypassed: None,
-        parts: BTreeMap::new(),
-    }));
+    jmp_state
+        .ways
+        .get_mut("tweeter")
+        .unwrap()
+        .network
+        .push(NetworkItem::Block(BlockSpec {
+            block: BlockKind::Jumper,
+            id: "J".into(),
+            order: None,
+            topology: None,
+            role: None,
+            kind: None,
+            target: None,
+            target_hz: None,
+            target_db: None,
+            mode: Some(JumperMode::Open),
+            alignment_intent: None,
+            intent: None,
+            bypassed: None,
+            parts: BTreeMap::new(),
+        }));
     let dj = describe_state(&jmp_state, Some(&proj)).unwrap();
     assert!(dj.ascii["tweeter"].contains("/OPEN/"));
 }
 
 #[test]
 fn r4_review_fixes_a1_to_a27_ops_topology_bypass_deny_unknown_and_validation() {
-    use roomfir_core::xover::schema::state::SeriesElement;
     use roomfir_core::xover::schema::WaySpec;
+    use roomfir_core::xover::schema::state::SeriesElement;
     use roomfir_core::xover::units::{QuantityKind, canonical_string};
     use roomfir_core::xover::validate::validate_state;
 
@@ -563,9 +589,18 @@ ways:
     let exp_pi = expand_state(&pi_lp).unwrap();
     let els = &exp_pi.ways["woofer"].elements;
     assert_eq!(els.len(), 3);
-    assert!(matches!(els[0], ExpandedElement::Shunt { .. }), "A-2: C1 in LP Pi must be Shunt");
-    assert!(matches!(els[1], ExpandedElement::Series { .. }), "A-2: L1 in LP Pi must be Series");
-    assert!(matches!(els[2], ExpandedElement::Shunt { .. }), "A-2: C2 in LP Pi must be Shunt");
+    assert!(
+        matches!(els[0], ExpandedElement::Shunt { .. }),
+        "A-2: C1 in LP Pi must be Shunt"
+    );
+    assert!(
+        matches!(els[1], ExpandedElement::Series { .. }),
+        "A-2: L1 in LP Pi must be Series"
+    );
+    assert!(
+        matches!(els[2], ExpandedElement::Shunt { .. }),
+        "A-2: C2 in LP Pi must be Shunt"
+    );
     let desc_pi = describe_state(&pi_lp, None).unwrap();
     assert!(
         desc_pi.ways["woofer"].contains("10uF shunt -> 1.0mH (0.2R DCR) series -> 10uF shunt"),
@@ -636,7 +671,10 @@ ways:
     let exp_byp = expand_state(&byp_state).unwrap();
     // Z1 collapsed to Open -> omitted; B1 collapsed to ShortSeries; NL1 has only R1 (R2 dropped)
     assert_eq!(exp_byp.ways["woofer"].elements.len(), 2);
-    assert!(matches!(exp_byp.ways["woofer"].elements[0], ExpandedElement::ShortSeries { .. }));
+    assert!(matches!(
+        exp_byp.ways["woofer"].elements[0],
+        ExpandedElement::ShortSeries { .. }
+    ));
     if let ExpandedElement::Netlist { parts, .. } = &exp_byp.ways["woofer"].elements[1] {
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].id, "R1");
@@ -648,7 +686,10 @@ ways:
     let typo_state: Result<XoState, _> = serde_yaml::from_str(
         "schema: roomfir.xo_state/1\nid: S1\ntitle: t\ncreated: '2026'\nunknown_key: 123\nways: {}\n",
     );
-    assert!(typo_state.is_err(), "A-4: unknown field on XoState must be rejected");
+    assert!(
+        typo_state.is_err(),
+        "A-4: unknown field on XoState must be rejected"
+    );
     let typo_nl: Result<XoState, _> = serde_yaml::from_str(
         r#"
 schema: roomfir.xo_state/1
@@ -666,21 +707,29 @@ ways:
             - { id: R1, between: [in, out], R: 2.2R, bogus_field: 42 }
 "#,
     );
-    assert!(typo_nl.is_err(), "A-4: unknown field on NetlistPart must be rejected");
+    assert!(
+        typo_nl.is_err(),
+        "A-4: unknown field on NetlistPart must be rejected"
+    );
 
     // A-5, A-6, A-7, A-15: apply(P, diff(P, C)) == C across anonymous raw elements, added/removed
     // ways, driver changes, and order changes (single ReplaceBlock)!
     let mut modified = base.clone();
     modified.ways.get_mut("woofer").unwrap().driver = "woofer_mk2".to_string();
-    modified.ways.get_mut("woofer").unwrap().network.push(NetworkItem::Series(SeriesElement {
-        series: ImpedanceExpr::Part(PartSpec {
-            r: Some(UnitField::text("0.5R")),
-            ..Default::default()
-        }),
-        id: None,
-        intent: None,
-        bypassed: None,
-    }));
+    modified
+        .ways
+        .get_mut("woofer")
+        .unwrap()
+        .network
+        .push(NetworkItem::Series(SeriesElement {
+            series: ImpedanceExpr::Part(PartSpec {
+                r: Some(UnitField::text("0.5R")),
+                ..Default::default()
+            }),
+            id: None,
+            intent: None,
+            bypassed: None,
+        }));
     modified.ways.insert(
         "mid".to_string(),
         WaySpec {
@@ -694,7 +743,11 @@ ways:
 
     let diff = diff_states(&base, &modified);
     let replayed = apply_ops(&base, &diff.ops).unwrap();
-    assert_eq!(replayed.ways, modified.ways, "A-5/A-6/A-7 roundtrip failed: ops={:?}", diff.ops);
+    assert_eq!(
+        replayed.ways, modified.ways,
+        "A-5/A-6/A-7 roundtrip failed: ops={:?}",
+        diff.ops
+    );
 
     // A-27: AddBlock rejects duplicate ID
     let dup_err = apply_ops(
@@ -705,7 +758,10 @@ ways:
             block: base.ways["woofer"].network[0].clone(),
         }],
     );
-    assert!(dup_err.is_err(), "A-27: duplicate block ID in AddBlock must fail");
+    assert!(
+        dup_err.is_err(),
+        "A-27: duplicate block ID in AddBlock must fail"
+    );
 
     // A-10 & A-12 & A-22: reserved block ID "start", unknown state way vs project, measured divergence warning
     let bad_id_state: XoState = serde_yaml::from_str(
@@ -729,14 +785,19 @@ ways:
     let rep = validate_state(&bad_id_state, Some(&base_project()));
     assert!(rep.errors.iter().any(|e| e.code == "invalid_block_id"));
     assert!(
-        rep.warnings.iter().any(|w| w.code == "measured_nominal_divergence"),
+        rep.warnings
+            .iter()
+            .any(|w| w.code == "measured_nominal_divergence"),
         "A-22: 50% measured/nominal divergence must warn: {:?}",
         rep.warnings
     );
 
     // A-19: canonical_string preserves 6 significant figures
     assert_eq!(canonical_string(QuantityKind::Resistance, 10.05), "10.05R");
-    assert_eq!(canonical_string(QuantityKind::Capacitance, 6.825e-6), "6.825uF");
+    assert_eq!(
+        canonical_string(QuantityKind::Capacitance, 6.825e-6),
+        "6.825uF"
+    );
 }
 
 #[test]
@@ -812,7 +873,10 @@ ways:
             Some("0.18R"),
             "A3-1: primary set_value must preserve dcr"
         );
-        assert!(p.measured.is_none(), "A-1: primary set_value must clear stale measured");
+        assert!(
+            p.measured.is_none(),
+            "A-1: primary set_value must clear stale measured"
+        );
         assert!(p.inventory_id.is_none());
     } else {
         panic!("expected lowpass block");
@@ -837,7 +901,10 @@ ways:
     .unwrap();
     let rep_raw = validate_state(&reserved_raw, None);
     assert!(
-        rep_raw.errors.iter().any(|e| e.code == "invalid_element_id"),
+        rep_raw
+            .errors
+            .iter()
+            .any(|e| e.code == "invalid_element_id"),
         "A-11: reserved raw element id 'series_0' must fail validation: {:?}",
         rep_raw.errors
     );
@@ -865,7 +932,10 @@ ways:
     .unwrap();
     let rep_root = validate_state_with_history(&bad_root, None, &BTreeMap::new());
     assert!(
-        rep_root.errors.iter().any(|e| e.code == "root_state_has_ops"),
+        rep_root
+            .errors
+            .iter()
+            .any(|e| e.code == "root_state_has_ops"),
         "A2-2: root state with ops must fail validation: {:?}",
         rep_root.errors
     );
@@ -911,7 +981,10 @@ ways:
     let d = diff_states(&parent, &child);
     assert_eq!(d.ops.len(), 1);
     let replayed = apply_ops(&parent, &d.ops).unwrap();
-    assert_eq!(replayed.ways, child.ways, "A3-1: apply(P, diff(P, C)) must equal C");
+    assert_eq!(
+        replayed.ways, child.ways,
+        "A3-1: apply(P, diff(P, C)) must equal C"
+    );
     child.change = Some(roomfir_core::xover::schema::StateChange {
         summary: d.summary.clone(),
         ops: d.ops.clone(),
@@ -922,12 +995,18 @@ ways:
     let mut known = BTreeMap::new();
     known.insert("S0013".to_string(), parent.clone());
     let vr = validate_state_with_history(&child, None, &known);
-    assert!(vr.valid, "A3-1: child keeping DCR must validate with history: {:?}", vr.errors);
+    assert!(
+        vr.valid,
+        "A3-1: child keeping DCR must validate with history: {:?}",
+        vr.errors
+    );
 
     // 2. A3-1 randomized property test (2,000 parent/child pairs covering DCR/ESR/measured/bypassed)
     let mut seed: u64 = 0x5EED_CAFE_1234_5678;
     let mut next_u32 = || -> u32 {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (seed >> 32) as u32
     };
     let l_vals = ["0.47mH", "0.68mH", "0.82mH", "1.0mH", "1.2mH"];
@@ -959,14 +1038,21 @@ ways:
         let mut p_st = parent.clone();
         let mut c_st = parent.clone();
         if let NetworkItem::Block(b) = &mut p_st.ways.get_mut("woofer").unwrap().network[0] {
-            b.parts.insert("L1".into(), ImpedanceExpr::Part(mk_part(&mut next_u32)));
+            b.parts
+                .insert("L1".into(), ImpedanceExpr::Part(mk_part(&mut next_u32)));
         }
         if let NetworkItem::Block(b) = &mut c_st.ways.get_mut("woofer").unwrap().network[0] {
-            b.parts.insert("L1".into(), ImpedanceExpr::Part(mk_part(&mut next_u32)));
+            b.parts
+                .insert("L1".into(), ImpedanceExpr::Part(mk_part(&mut next_u32)));
         }
         let dd = diff_states(&p_st, &c_st);
-        let rep = apply_ops(&p_st, &dd.ops).unwrap_or_else(|e| panic!("case {case} apply failed: {e}"));
-        assert_eq!(rep.ways, c_st.ways, "case {case} round-trip mismatch; ops={:?}", dd.ops);
+        let rep =
+            apply_ops(&p_st, &dd.ops).unwrap_or_else(|e| panic!("case {case} apply failed: {e}"));
+        assert_eq!(
+            rep.ways, c_st.ways,
+            "case {case} round-trip mismatch; ops={:?}",
+            dd.ops
+        );
     }
 
     // 3. G3-5: order 1->2 adding C1 produces ONE ReplaceBlock op (not [SetParam, ReplaceBlock]),
@@ -977,7 +1063,12 @@ ways:
         b.parts.remove("C1");
     }
     let d_ord = diff_states(&order1, &parent);
-    assert_eq!(d_ord.ops.len(), 1, "G3-5: order 1->2 must be a single ReplaceBlock op: {:?}", d_ord.ops);
+    assert_eq!(
+        d_ord.ops.len(),
+        1,
+        "G3-5: order 1->2 must be a single ReplaceBlock op: {:?}",
+        d_ord.ops
+    );
 
     let mut dcr_and_l = parent.clone();
     if let NetworkItem::Block(b) = &mut dcr_and_l.ways.get_mut("woofer").unwrap().network[0]
@@ -1031,7 +1122,10 @@ ways:
     let exp_open = expand_state(&byp_open).unwrap();
     assert_eq!(exp_open.ways["tweeter"].elements.len(), 1);
     assert!(
-        matches!(exp_open.ways["tweeter"].elements[0], ExpandedElement::Series { .. }),
+        matches!(
+            exp_open.ways["tweeter"].elements[0],
+            ExpandedElement::Series { .. }
+        ),
         "A-9: open-bypassed bypass_cap must leave preceding series element intact (not push OpenSeries)"
     );
 
@@ -1042,7 +1136,10 @@ ways:
     let exp_short = expand_state(&byp_short).unwrap();
     assert_eq!(exp_short.ways["tweeter"].elements.len(), 1);
     assert!(
-        matches!(exp_short.ways["tweeter"].elements[0], ExpandedElement::ShortSeries { .. }),
+        matches!(
+            exp_short.ways["tweeter"].elements[0],
+            ExpandedElement::ShortSeries { .. }
+        ),
         "A-9: short-bypassed bypass_cap must short the preceding series element"
     );
 
@@ -1078,7 +1175,22 @@ ways:
     .unwrap();
     let rep_ids = validate_state(&bad_ids, None);
     assert!(!rep_ids.valid);
-    assert!(rep_ids.errors.iter().any(|e| e.code == "invalid_element_id"), "A-10 raw 'end': {:?}", rep_ids.errors);
-    assert!(rep_ids.errors.iter().any(|e| e.code == "invalid_block_id"), "A-11 block 'series_1': {:?}", rep_ids.errors);
-    assert!(rep_ids.errors.iter().any(|e| e.code == "invalid_part_id"), "A-10 netlist part 'C.1': {:?}", rep_ids.errors);
+    assert!(
+        rep_ids
+            .errors
+            .iter()
+            .any(|e| e.code == "invalid_element_id"),
+        "A-10 raw 'end': {:?}",
+        rep_ids.errors
+    );
+    assert!(
+        rep_ids.errors.iter().any(|e| e.code == "invalid_block_id"),
+        "A-11 block 'series_1': {:?}",
+        rep_ids.errors
+    );
+    assert!(
+        rep_ids.errors.iter().any(|e| e.code == "invalid_part_id"),
+        "A-10 netlist part 'C.1': {:?}",
+        rep_ids.errors
+    );
 }

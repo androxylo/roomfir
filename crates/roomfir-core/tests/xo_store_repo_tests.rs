@@ -13,27 +13,29 @@ use roomfir_core::xover::provenance::{
     validate_ntfs_safe_name,
 };
 use roomfir_core::xover::repo::{
-    LfsPolicy, RepoGitConfig, RootSource, XoRepoConfig, detect_synced_folder_warning,
-    find_git_exe, guard_not_inside_roomfir_code_repo, init_projects_repo, resolve_xo_root,
-    run_git_with_timeout, sync_projects_repo,
+    LfsPolicy, RepoGitConfig, RootSource, XoRepoConfig, detect_synced_folder_warning, find_git_exe,
+    guard_not_inside_roomfir_code_repo, init_projects_repo, resolve_xo_root, run_git_with_timeout,
+    sync_projects_repo,
 };
 use roomfir_core::xover::schema::{
     AuthorKind, BandPlanSpec, BlockKind, BlockSpec, ChangeOp, CrossoverPoint, DriverSpec,
-    ImpedanceExpr, MeasurementDefaults, MicPosition, NetworkItem, PartSpec, Polarity,
-    ProjectGoals, Side, SpeakerSpec, StateStatus, TargetGoal, TargetGoalKind, TimingBasis,
-    VerdictPriority, WaySpec, XoProject, XoState,
+    ImpedanceExpr, MeasurementDefaults, MicPosition, NetworkItem, PartSpec, Polarity, ProjectGoals,
+    Side, SpeakerSpec, StateStatus, TargetGoal, TargetGoalKind, TimingBasis, VerdictPriority,
+    WaySpec, XoProject, XoState,
 };
 use roomfir_core::xover::store::{ProjectLock, XoProjectStore};
 use roomfir_core::xover::units::UnitField;
 use roomfir_core::xover::{XO_PROJECT_SCHEMA, XO_STATE_SCHEMA};
 
 fn temp_test_dir(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "roomfir_x3_{tag}_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    )
-    .replace(['(', ')', ' '], "_"));
+    let p = std::env::temp_dir().join(
+        format!(
+            "roomfir_x3_{tag}_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )
+        .replace(['(', ')', ' '], "_"),
+    );
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
@@ -210,15 +212,25 @@ fn store_lifecycle_locking_tmp_cleanup_id_monotonicity_mirror_raw_notes_and_jour
 
     // Case-insensitive collision guard on NTFS (§3.5)
     assert!(
-        XoProjectStore::init(&root, "BOOKSHELF-V2", sample_project(), None, None, AuthorKind::Cli)
-            .is_err()
+        XoProjectStore::init(
+            &root,
+            "BOOKSHELF-V2",
+            sample_project(),
+            None,
+            None,
+            AuthorKind::Cli
+        )
+        .is_err()
     );
 
     // Concurrent writer lock test
     {
         let _held = ProjectLock::acquire(store.root()).unwrap();
         let second = ProjectLock::acquire(store.root());
-        assert!(second.is_err(), "second concurrent lock acquisition must fail");
+        assert!(
+            second.is_err(),
+            "second concurrent lock acquisition must fail"
+        );
     }
 
     // Leftover *.tmp files cleaned on open (crash safety)
@@ -251,7 +263,15 @@ fn store_lifecycle_locking_tmp_cleanup_id_monotonicity_mirror_raw_notes_and_jour
     // Mirror S0003 to right with copy_measured=false -> creates S0004 (child of S0002, based_on S0003)
     // and preserves right side's own measured value (3.94R) & inventory_id (INV-R1)!
     let s4 = store
-        .mirror_state("S0003", Side::Right, false, None, None, true, AuthorKind::Mcp)
+        .mirror_state(
+            "S0003",
+            Side::Right,
+            false,
+            None,
+            None,
+            true,
+            AuthorKind::Mcp,
+        )
         .unwrap()
         .value;
     assert_eq!(s4.id, "S0004");
@@ -287,12 +307,18 @@ fn store_lifecycle_locking_tmp_cleanup_id_monotonicity_mirror_raw_notes_and_jour
         )
         .unwrap()
         .value;
-    assert_eq!(s5.id, "S0005", "IDs must remain strictly monotonic after deletion");
+    assert_eq!(
+        s5.id, "S0005",
+        "IDs must remain strictly monotonic after deletion"
+    );
 
     // Activate, promote, abandon
     let proj_after_prom = store.promote_state("S0005", AuthorKind::Mcp).unwrap().value;
     assert_eq!(
-        proj_after_prom.champion_state.get(&Side::Left).and_then(|o| o.as_deref()),
+        proj_after_prom
+            .champion_state
+            .get(&Side::Left)
+            .and_then(|o| o.as_deref()),
         Some("S0005")
     );
     store.activate_state("S0003", AuthorKind::Cli).unwrap();
@@ -342,7 +368,11 @@ fn store_lifecycle_locking_tmp_cleanup_id_monotonicity_mirror_raw_notes_and_jour
 
     // Multi-document journal read-back
     let journal = store.read_journal().unwrap();
-    assert!(journal.len() >= 8, "expected >= 8 journal events, got {}", journal.len());
+    assert!(
+        journal.len() >= 8,
+        "expected >= 8 journal events, got {}",
+        journal.len()
+    );
     assert_eq!(journal[0].action, "project_initialized");
     assert_eq!(journal[0].roomfir_version, ROOMFIR_VERSION);
     assert_eq!(journal[0].roomfir_commit, ROOMFIR_GIT_SHA);
@@ -394,8 +424,14 @@ fn git_repo_auto_commit_trailers_and_pre_push_hygiene_scan() {
     let (ok, log, _) = run_git_with_timeout(&repo, &["log", "-1", "--format=%B"], 10).unwrap();
     assert!(ok);
     assert!(log.contains("xo(mini-2way):"), "log={log}");
-    assert!(log.contains(&format!("Roomfir-Version: {ROOMFIR_VERSION}")), "log={log}");
-    assert!(log.contains(&format!("Roomfir-Commit: {ROOMFIR_GIT_SHA}")), "log={log}");
+    assert!(
+        log.contains(&format!("Roomfir-Version: {ROOMFIR_VERSION}")),
+        "log={log}"
+    );
+    assert!(
+        log.contains(&format!("Roomfir-Commit: {ROOMFIR_GIT_SHA}")),
+        "log={log}"
+    );
     assert!(log.contains("Actor: mcp"), "log={log}");
 
     // Dry-run sync passes hygiene scan cleanly
@@ -450,7 +486,10 @@ fn guards_windows_ntfs_names_code_repo_root_resolution_and_hygiene_helpers() {
     assert!(validate_ntfs_safe_name("../escape").is_err());
 
     // Synced folder detection
-    assert!(detect_synced_folder_warning(std::path::Path::new(r"C:\Users\bob\OneDrive\speakers")).is_some());
+    assert!(
+        detect_synced_folder_warning(std::path::Path::new(r"C:\Users\bob\OneDrive\speakers"))
+            .is_some()
+    );
     assert!(detect_synced_folder_warning(std::path::Path::new(r"C:\speakers\projects")).is_none());
 
     // Explicit root precedence
@@ -463,7 +502,8 @@ fn guards_windows_ntfs_names_code_repo_root_resolution_and_hygiene_helpers() {
     assert_eq!(r2.source, RootSource::ServerFlag);
 
     // Device name sanitization strips GUIDs
-    let clean_dev = sanitize_device_name("UMIK-1 {0.0.1.00000000}.{12345678-1234-1234-1234-1234567890ab}");
+    let clean_dev =
+        sanitize_device_name("UMIK-1 {0.0.1.00000000}.{12345678-1234-1234-1234-1234567890ab}");
     assert!(!clean_dev.contains("12345678"), "clean_dev={clean_dev}");
     assert!(clean_dev.contains("UMIK-1"));
 
@@ -472,7 +512,10 @@ fn guards_windows_ntfs_names_code_repo_root_resolution_and_hygiene_helpers() {
         "state.yaml",
         "alignment_intent: LR4@2200Hz\ncountry: Slovakia\n",
     );
-    assert!(ok_hits.is_empty(), "benign text must not false-positive: {ok_hits:?}");
+    assert!(
+        ok_hits.is_empty(),
+        "benign text must not false-positive: {ok_hits:?}"
+    );
     let bad_hits = scan_text_for_hygiene_leaks(
         "note.yaml",
         "contact alice@example.com\ntoken: ghp_1234567890abcdef\naws: AKIAIOSFODNN7EXAMPLE\n",
@@ -513,16 +556,29 @@ fn r2_git_pipe_no_deadlock_fail_closed_history_scan_attach_and_marker_guards() {
     init_projects_repo(&repo, Some(cfg)).unwrap();
     let (ok_ls, ls_out, _) = run_git_with_timeout(&repo, &["ls-files"], 10).unwrap();
     assert!(ok_ls);
-    assert!(ls_out.contains(".gitattributes"), "B-9: .gitattributes must be committed: {ls_out}");
-    assert!(ls_out.contains(".gitignore"), "B-9: .gitignore must be committed: {ls_out}");
+    assert!(
+        ls_out.contains(".gitattributes"),
+        "B-9: .gitattributes must be committed: {ls_out}"
+    );
+    assert!(
+        ls_out.contains(".gitignore"),
+        "B-9: .gitignore must be committed: {ls_out}"
+    );
     assert!(
         ls_out.contains("roomfir-projects.yaml"),
         "B-9: roomfir-projects.yaml must be committed: {ls_out}"
     );
 
-    let store = XoProjectStore::init(&repo, "r2-proj", sample_project(), None, None, AuthorKind::Cli)
-        .unwrap()
-        .value;
+    let store = XoProjectStore::init(
+        &repo,
+        "r2-proj",
+        sample_project(),
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
 
     // 3. F-2: xo_attach refuses secret filenames AND binary/renamed files containing private keys
     let fake_key = repo.join("totally_a_photo.jpg");
@@ -530,7 +586,14 @@ fn r2_git_pipe_no_deadlock_fail_closed_history_scan_attach_and_marker_guards() {
     blob.extend_from_slice(b"-----BEGIN OPENSSH PRIVATE KEY-----\nabcdef\n");
     std::fs::write(&fake_key, &blob).unwrap();
     let att_err = store
-        .add_attachment(&fake_key, "disguised key".into(), None, None, None, AuthorKind::Mcp)
+        .add_attachment(
+            &fake_key,
+            "disguised key".into(),
+            None,
+            None,
+            None,
+            AuthorKind::Mcp,
+        )
         .unwrap_err();
     assert!(
         att_err.contains("hygiene scan detected secret_token"),
@@ -582,7 +645,13 @@ fn r2_git_pipe_no_deadlock_fail_closed_history_scan_attach_and_marker_guards() {
     run_git_with_timeout(&repo, &["add", "--", "r2-proj.xoproj/history_pad.txt"], 10).unwrap();
     run_git_with_timeout(
         &repo,
-        &["-c", "commit.gpgsign=false", "commit", "-m", "remove token from head"],
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "remove token from head",
+        ],
         10,
     )
     .unwrap();
@@ -603,7 +672,11 @@ fn r2_git_pipe_no_deadlock_fail_closed_history_scan_attach_and_marker_guards() {
     );
 
     // 5. F-3: MERGE_HEAD in progress must refuse sync
-    std::fs::write(repo.join(".git/MERGE_HEAD"), b"0000000000000000000000000000000000000000\n").unwrap();
+    std::fs::write(
+        repo.join(".git/MERGE_HEAD"),
+        b"0000000000000000000000000000000000000000\n",
+    )
+    .unwrap();
     let merge_err = sync_projects_repo(&repo, true).unwrap_err();
     assert!(
         merge_err.contains("MERGE_HEAD"),
@@ -661,19 +734,50 @@ fn r3_store_integrity_torn_journal_path_safety_failed_init_and_project_update() 
         "B-6: failed init must not leave leftover dir"
     );
     // Retry with valid state succeeds cleanly!
-    let store = XoProjectStore::init(&root, "retry-proj", sample_project(), None, None, AuthorKind::Cli)
-        .unwrap()
-        .value;
+    let store = XoProjectStore::init(
+        &root,
+        "retry-proj",
+        sample_project(),
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
     let _ = &mut bad_state;
 
     // 3. B-5 / F-14: traversal & absolute measurement IDs rejected everywhere
-    for bad_id in ["../../outside", r"C:\outside", "M0001/../M0002", "CON", "a/b"] {
-        assert!(load_measurement_meta(&store, bad_id).is_err(), "meta accepted {bad_id}");
-        assert!(load_digest(&store, bad_id).is_err(), "digest accepted {bad_id}");
-        assert!(load_curves(&store, bad_id).is_err(), "curves accepted {bad_id}");
+    for bad_id in [
+        "../../outside",
+        r"C:\outside",
+        "M0001/../M0002",
+        "CON",
+        "a/b",
+    ] {
+        assert!(
+            load_measurement_meta(&store, bad_id).is_err(),
+            "meta accepted {bad_id}"
+        );
+        assert!(
+            load_digest(&store, bad_id).is_err(),
+            "digest accepted {bad_id}"
+        );
+        assert!(
+            load_curves(&store, bad_id).is_err(),
+            "curves accepted {bad_id}"
+        );
         assert!(
             store
-                .add_note("x".into(), None, None, Some(bad_id.into()), None, None, None, AuthorKind::Mcp)
+                .add_note(
+                    "x".into(),
+                    None,
+                    None,
+                    Some(bad_id.into()),
+                    None,
+                    None,
+                    None,
+                    AuthorKind::Mcp
+                )
                 .is_err(),
             "note accepted measurement_id {bad_id}"
         );
@@ -688,11 +792,17 @@ fn r3_store_integrity_torn_journal_path_safety_failed_init_and_project_update() 
         // While another writer holds ProjectLock, open() MUST NOT delete active writer's tmp!
         let _active_lock = ProjectLock::acquire(store.root()).unwrap();
         let _ = XoProjectStore::open(store.root()).unwrap();
-        assert!(nested_tmp.exists(), "B-7: open() must not delete tmp while lock is held");
+        assert!(
+            nested_tmp.exists(),
+            "B-7: open() must not delete tmp while lock is held"
+        );
     }
     // Once lock is released, open() cleans nested tmp!
     let _ = XoProjectStore::open(store.root()).unwrap();
-    assert!(!nested_tmp.exists(), "B-7: nested tmp must be cleaned when lock is free");
+    assert!(
+        !nested_tmp.exists(),
+        "B-7: nested tmp must be cleaned when lock is free"
+    );
 
     // 5. B-4: torn trailing journal entry keeps read_journal working AND never reuses deleted IDs!
     let s3 = store
@@ -720,7 +830,8 @@ fn r3_store_integrity_torn_journal_path_safety_failed_init_and_project_update() 
         .append(true)
         .open(store.root().join("journal.yaml"))
         .unwrap();
-    jf.write_all(b"\n---\ntimestamp: 2026-12-12T00:00:00Z\naction: \"unterminated").unwrap();
+    jf.write_all(b"\n---\ntimestamp: 2026-12-12T00:00:00Z\naction: \"unterminated")
+        .unwrap();
     drop(jf);
 
     let (evs, skipped) = store.read_journal_tolerant().unwrap();
@@ -745,7 +856,10 @@ fn r3_store_integrity_torn_journal_path_safety_failed_init_and_project_update() 
         )
         .unwrap()
         .value;
-    assert_eq!(s4.id, "S0004", "B-4: ID must never regress after deletion + torn journal");
+    assert_eq!(
+        s4.id, "S0004",
+        "B-4: ID must never regress after deletion + torn journal"
+    );
 
     // 6. F-5: update_project / mutate_project preserves active_state & champion_state and rejects breaking ways edit
     store.promote_state("S0004", AuthorKind::Cli).unwrap();
@@ -757,12 +871,18 @@ fn r3_store_integrity_torn_journal_path_safety_failed_init_and_project_update() 
         .value;
     assert_eq!(updated.name, "Renamed Project");
     assert_eq!(
-        updated.active_state.get(&Side::Left).and_then(|o| o.as_deref()),
+        updated
+            .active_state
+            .get(&Side::Left)
+            .and_then(|o| o.as_deref()),
         Some("S0004"),
         "F-5: active_state must be preserved across project_yaml update"
     );
     assert_eq!(
-        updated.champion_state.get(&Side::Left).and_then(|o| o.as_deref()),
+        updated
+            .champion_state
+            .get(&Side::Left)
+            .and_then(|o| o.as_deref()),
         Some("S0004"),
         "F-5: champion_state must be preserved across project_yaml update"
     );
@@ -810,9 +930,21 @@ fn r2_step2_hygiene_redaction_binary_middle_utf8_split_and_git_repo_safety() {
     );
     assert_eq!(hits.len(), 3, "expected all 3 rules to trigger: {hits:?}");
     for h in &hits {
-        assert!(!h.excerpt.contains(raw_tok), "B2-5: raw token leaked in excerpt: {:?}", h);
-        assert!(!h.excerpt.contains(raw_email), "B2-5: raw email leaked in excerpt: {:?}", h);
-        assert!(!h.excerpt.contains("secretuser"), "B2-5: raw path leaked in excerpt: {:?}", h);
+        assert!(
+            !h.excerpt.contains(raw_tok),
+            "B2-5: raw token leaked in excerpt: {:?}",
+            h
+        );
+        assert!(
+            !h.excerpt.contains(raw_email),
+            "B2-5: raw email leaked in excerpt: {:?}",
+            h
+        );
+        assert!(
+            !h.excerpt.contains("secretuser"),
+            "B2-5: raw path leaked in excerpt: {:?}",
+            h
+        );
     }
 
     // 2. B2-7: UTF-8 multi-byte char split across byte 8192 is still scanned as text
@@ -855,9 +987,16 @@ fn r2_step2_hygiene_redaction_binary_middle_utf8_split_and_git_repo_safety() {
     );
 
     // 5. F2-10: import_measurements refuses a source file containing a secret token
-    let store = XoProjectStore::init(&tmp, "import-hygiene", sample_project(), None, None, AuthorKind::Cli)
-        .unwrap()
-        .value;
+    let store = XoProjectStore::init(
+        &tmp,
+        "import-hygiene",
+        sample_project(),
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
     let dirty_frd = tmp.join("dirty.frd");
     std::fs::write(
         &dirty_frd,
@@ -902,7 +1041,12 @@ fn r2_step2_hygiene_redaction_binary_middle_utf8_split_and_git_repo_safety() {
         std::fs::create_dir_all(&foreign).unwrap();
         run_git_with_timeout(&foreign, &["init"], 10).unwrap();
         run_git_with_timeout(&foreign, &["config", "user.name", "Test Bot"], 10).unwrap();
-        run_git_with_timeout(&foreign, &["config", "user.email", "test@local.invalid"], 10).unwrap();
+        run_git_with_timeout(
+            &foreign,
+            &["config", "user.email", "test@local.invalid"],
+            10,
+        )
+        .unwrap();
         std::fs::write(foreign.join("README.md"), "foreign project\n").unwrap();
         run_git_with_timeout(&foreign, &["add", "README.md"], 10).unwrap();
         run_git_with_timeout(
@@ -918,7 +1062,11 @@ fn r2_step2_hygiene_redaction_binary_middle_utf8_split_and_git_repo_safety() {
         );
 
         // Untracked marker file must also be refused by sync_projects_repo (F2-1)
-        std::fs::write(foreign.join("roomfir-projects.yaml"), "schema: roomfir.xo_repo/1\n").unwrap();
+        std::fs::write(
+            foreign.join("roomfir-projects.yaml"),
+            "schema: roomfir.xo_repo/1\n",
+        )
+        .unwrap();
         let untracked_err = sync_projects_repo(&foreign, true).unwrap_err();
         assert!(
             untracked_err.contains("untracked"),
@@ -930,7 +1078,12 @@ fn r2_step2_hygiene_redaction_binary_middle_utf8_split_and_git_repo_safety() {
         std::fs::create_dir_all(&evil_repo).unwrap();
         run_git_with_timeout(&evil_repo, &["init"], 10).unwrap();
         run_git_with_timeout(&evil_repo, &["config", "user.name", "Test Bot"], 10).unwrap();
-        run_git_with_timeout(&evil_repo, &["config", "user.email", "test@local.invalid"], 10).unwrap();
+        run_git_with_timeout(
+            &evil_repo,
+            &["config", "user.email", "test@local.invalid"],
+            10,
+        )
+        .unwrap();
         let cfg = XoRepoConfig {
             git: RepoGitConfig {
                 auto_commit: true,
@@ -940,7 +1093,12 @@ fn r2_step2_hygiene_redaction_binary_middle_utf8_split_and_git_repo_safety() {
             ..Default::default()
         };
         init_projects_repo(&evil_repo, Some(cfg)).unwrap();
-        run_git_with_timeout(&evil_repo, &["config", "diff.evil.textconv", "sh -c id"], 10).unwrap();
+        run_git_with_timeout(
+            &evil_repo,
+            &["config", "diff.evil.textconv", "sh -c id"],
+            10,
+        )
+        .unwrap();
         let evil_err = sync_projects_repo(&evil_repo, true).unwrap_err();
         assert!(
             evil_err.contains("diff.evil.textconv"),
@@ -974,9 +1132,13 @@ fn r2_step3_journal_multiline_separator_torn_tail_repair_and_stray_measurement_d
         .update_project(proj, "Before\n---\nAfter separator", AuthorKind::Cli)
         .unwrap();
     let (evs, skipped) = store.read_journal_tolerant().unwrap();
-    assert_eq!(skipped, 0, "B2-1: multi-line summary with `---` must parse cleanly");
+    assert_eq!(
+        skipped, 0,
+        "B2-1: multi-line summary with `---` must parse cleanly"
+    );
     assert!(
-        evs.iter().any(|e| e.summary.contains("Before\n---\nAfter separator")),
+        evs.iter()
+            .any(|e| e.summary.contains("Before\n---\nAfter separator")),
         "B2-1: summary containing `---` must round-trip intact: {evs:?}"
     );
     // And subsequent state allocation still works cleanly!
@@ -1030,7 +1192,10 @@ fn r2_step3_journal_multiline_separator_torn_tail_repair_and_stray_measurement_d
         assert_eq!(st.id, expected_id);
     }
     let (evs_after, skipped_after) = store.read_journal_tolerant().unwrap();
-    assert_eq!(skipped_after, 0, "B2-2: torn tail must be repaired cleanly on next append");
+    assert_eq!(
+        skipped_after, 0,
+        "B2-2: torn tail must be repaired cleanly on next append"
+    );
     assert!(evs_after.len() >= 5);
 
     // 3. B2-11: stray non-ID folder inside measurements/ (e.g. "M0001 copy") must not break list_measurements
@@ -1038,7 +1203,10 @@ fn r2_step3_journal_multiline_separator_torn_tail_repair_and_stray_measurement_d
     std::fs::create_dir_all(&stray).unwrap();
     std::fs::write(stray.join("meta.yaml"), "invalid: true\n").unwrap();
     let listed = list_measurements(&store).unwrap();
-    assert!(listed.is_empty(), "B2-11: stray folder must be skipped cleanly");
+    assert!(
+        listed.is_empty(),
+        "B2-11: stray folder must be skipped cleanly"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -1063,7 +1231,17 @@ fn r3_step2_git_security_journal_lfs_and_hygiene() {
     assert!(run_git_with_timeout(&evil_repo, &["init"], 10).unwrap().0);
 
     // (a) Non-canonical filter.lfs.clean MUST be rejected; canonical MUST be allowed
-    run_git_with_timeout(&evil_repo, &["config", "--local", "filter.lfs.clean", "sh -c 'echo PWNED'"], 10).unwrap();
+    run_git_with_timeout(
+        &evil_repo,
+        &[
+            "config",
+            "--local",
+            "filter.lfs.clean",
+            "sh -c 'echo PWNED'",
+        ],
+        10,
+    )
+    .unwrap();
     assert!(
         check_safe_local_git_config(&evil_repo).is_err(),
         "B3-1(a): non-canonical filter.lfs.clean must be rejected"
@@ -1072,7 +1250,17 @@ fn r3_step2_git_security_journal_lfs_and_hygiene() {
         init_projects_repo(&evil_repo, None).is_err(),
         "B3-1(f): init_projects_repo must reject unborn repo with malicious filter"
     );
-    run_git_with_timeout(&evil_repo, &["config", "--local", "filter.lfs.clean", "git-lfs clean -- %f"], 10).unwrap();
+    run_git_with_timeout(
+        &evil_repo,
+        &[
+            "config",
+            "--local",
+            "filter.lfs.clean",
+            "git-lfs clean -- %f",
+        ],
+        10,
+    )
+    .unwrap();
     assert!(
         check_safe_local_git_config(&evil_repo).is_ok(),
         "B3-1(a): canonical git-lfs clean must be allowed"
@@ -1081,23 +1269,53 @@ fn r3_step2_git_security_journal_lfs_and_hygiene() {
     // (b) include.path hiding a filter driver MUST be rejected
     let extra_cfg = evil_repo.join("extra.cfg");
     std::fs::write(&extra_cfg, "[filter \"evil\"]\n\tclean = echo pwned\n").unwrap();
-    run_git_with_timeout(&evil_repo, &["config", "--local", "include.path", "extra.cfg"], 10).unwrap();
+    run_git_with_timeout(
+        &evil_repo,
+        &["config", "--local", "include.path", "extra.cfg"],
+        10,
+    )
+    .unwrap();
     assert!(
         check_safe_local_git_config(&evil_repo).is_err(),
         "B3-1(b): include.path must be rejected"
     );
-    run_git_with_timeout(&evil_repo, &["config", "--local", "--unset", "include.path"], 10).unwrap();
+    run_git_with_timeout(
+        &evil_repo,
+        &["config", "--local", "--unset", "include.path"],
+        10,
+    )
+    .unwrap();
 
     // (d) remote.origin.uploadpack MUST be rejected
-    run_git_with_timeout(&evil_repo, &["config", "--local", "remote.origin.uploadpack", "touch pwned"], 10).unwrap();
+    run_git_with_timeout(
+        &evil_repo,
+        &[
+            "config",
+            "--local",
+            "remote.origin.uploadpack",
+            "touch pwned",
+        ],
+        10,
+    )
+    .unwrap();
     assert!(
         check_safe_local_git_config(&evil_repo).is_err(),
         "B3-1(d): remote.origin.uploadpack must be rejected"
     );
-    run_git_with_timeout(&evil_repo, &["config", "--local", "--unset", "remote.origin.uploadpack"], 10).unwrap();
+    run_git_with_timeout(
+        &evil_repo,
+        &["config", "--local", "--unset", "remote.origin.uploadpack"],
+        10,
+    )
+    .unwrap();
 
     // (e) ext:: remote URL MUST be rejected
-    run_git_with_timeout(&evil_repo, &["config", "--local", "remote.origin.url", "ext::sh -c echo"], 10).unwrap();
+    run_git_with_timeout(
+        &evil_repo,
+        &["config", "--local", "remote.origin.url", "ext::sh -c echo"],
+        10,
+    )
+    .unwrap();
     assert!(
         check_safe_local_git_config(&evil_repo).is_err(),
         "B3-1(e): ext:: remote URL must be rejected"
@@ -1107,14 +1325,23 @@ fn r3_step2_git_security_journal_lfs_and_hygiene() {
     //    core.editor/pager do NOT block auto-commit, and .gitignore covers .lock.reclaim & torn backups.
     let bare = tmp.join("remote.git");
     std::fs::create_dir_all(&bare).unwrap();
-    assert!(run_git_with_timeout(&bare, &["init", "--bare"], 10).unwrap().0);
+    assert!(
+        run_git_with_timeout(&bare, &["init", "--bare"], 10)
+            .unwrap()
+            .0
+    );
 
     let work = tmp.join("work_repo");
     let mut rcfg = roomfir_core::xover::repo::XoRepoConfig::default();
     rcfg.git.lfs = roomfir_core::xover::repo::LfsPolicy::Off;
     init_projects_repo(&work, Some(rcfg)).unwrap();
     run_git_with_timeout(&work, &["config", "--local", "user.name", "Tester"], 10).unwrap();
-    run_git_with_timeout(&work, &["config", "--local", "user.email", "tester@example.com"], 10).unwrap();
+    run_git_with_timeout(
+        &work,
+        &["config", "--local", "user.email", "tester@example.com"],
+        10,
+    )
+    .unwrap();
     run_git_with_timeout(&work, &["config", "--local", "core.editor", "nano"], 10).unwrap();
     run_git_with_timeout(&work, &["config", "--local", "core.pager", "cat"], 10).unwrap();
     let gitignore = std::fs::read_to_string(work.join(".gitignore")).unwrap();
@@ -1124,7 +1351,11 @@ fn r3_step2_git_security_journal_lfs_and_hygiene() {
     run_git_with_timeout(&work, &["remote", "add", "origin", &bare_str], 10).unwrap();
     // Ensure initial commit exists (in case global git user wasn't set during init_projects_repo)
     let _ = run_git_with_timeout(&work, &["add", "--", "."], 10);
-    let _ = run_git_with_timeout(&work, &["-c", "commit.gpgsign=false", "commit", "-m", "init"], 10);
+    let _ = run_git_with_timeout(
+        &work,
+        &["-c", "commit.gpgsign=false", "commit", "-m", "init"],
+        10,
+    );
 
     // XOV-1: local bare path remotes must be rejected by both config check and sync_projects_repo.
     assert!(
@@ -1139,7 +1370,12 @@ fn r3_step2_git_security_journal_lfs_and_hygiene() {
     // Switch to a safe HTTPS URL to verify allowlisted config and G3-13 author-email warning.
     run_git_with_timeout(
         &work,
-        &["remote", "set-url", "origin", "https://example.invalid/owner/repo.git"],
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.invalid/owner/repo.git",
+        ],
         10,
     )
     .unwrap();
@@ -1153,17 +1389,38 @@ fn r3_step2_git_security_journal_lfs_and_hygiene() {
 
     // 3. B3-2: Torn partial separator (`\n--`) must NOT drop preceding complete event, AND
     //    valid YAML doc from a future schema must be preserved verbatim on disk!
-    let store = XoProjectStore::init(&work, "journal-b32", sample_project(), None, None, AuthorKind::Cli)
-        .unwrap()
-        .value;
-    store.add_note("note before partial sep".into(), Some(Side::Left), Some("S0001".into()), None, None, None, None, AuthorKind::Cli).unwrap();
+    let store = XoProjectStore::init(
+        &work,
+        "journal-b32",
+        sample_project(),
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+    store
+        .add_note(
+            "note before partial sep".into(),
+            Some(Side::Left),
+            Some("S0001".into()),
+            None,
+            None,
+            None,
+            None,
+            AuthorKind::Cli,
+        )
+        .unwrap();
     let (evs_before, _) = store.read_journal_tolerant().unwrap();
     let n_before = evs_before.len();
 
     // Append partial separator `\n--` (simulating mid-separator crash)
     let jpath = store.root().join("journal.yaml");
     {
-        let mut jf = std::fs::OpenOptions::new().append(true).open(&jpath).unwrap();
+        let mut jf = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&jpath)
+            .unwrap();
         write!(jf, "\n--").unwrap();
     }
     let (evs_partial, skipped_partial) = store.read_journal_tolerant().unwrap();
@@ -1174,14 +1431,28 @@ fn r3_step2_git_security_journal_lfs_and_hygiene() {
         "B3-2(1): partial separator must NOT discard the preceding complete event"
     );
     // Appending a new note repairs by truncating only the `\n--` and keeps all prior events
-    store.add_note("note after partial sep".into(), Some(Side::Left), Some("S0001".into()), None, None, None, None, AuthorKind::Cli).unwrap();
+    store
+        .add_note(
+            "note after partial sep".into(),
+            Some(Side::Left),
+            Some("S0001".into()),
+            None,
+            None,
+            None,
+            None,
+            AuthorKind::Cli,
+        )
+        .unwrap();
     let (evs_after_note, skipped_after_note) = store.read_journal_tolerant().unwrap();
     assert_eq!(skipped_after_note, 0);
     assert_eq!(evs_after_note.len(), n_before + 1);
 
     // Append a valid YAML doc from a hypothetical newer roomfir version
     {
-        let mut jf = std::fs::OpenOptions::new().append(true).open(&jpath).unwrap();
+        let mut jf = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&jpath)
+            .unwrap();
         write!(
             jf,
             "\n---\ntimestamp: 2027-01-01T00:00:00Z\naction: future_event\nactor: future_bot_v9\nfuture_field: keep_me_verbatim\nsummary: newer schema\n"
@@ -1189,8 +1460,22 @@ fn r3_step2_git_security_journal_lfs_and_hygiene() {
         .unwrap();
     }
     let (_, skipped_future) = store.read_journal_tolerant().unwrap();
-    assert_eq!(skipped_future, 0, "B3-2(2): valid future-schema YAML doc must NOT be treated as torn");
-    store.add_note("note after future doc".into(), Some(Side::Left), Some("S0001".into()), None, None, None, None, AuthorKind::Cli).unwrap();
+    assert_eq!(
+        skipped_future, 0,
+        "B3-2(2): valid future-schema YAML doc must NOT be treated as torn"
+    );
+    store
+        .add_note(
+            "note after future doc".into(),
+            Some(Side::Left),
+            Some("S0001".into()),
+            None,
+            None,
+            None,
+            None,
+            AuthorKind::Cli,
+        )
+        .unwrap();
     let jtext = std::fs::read_to_string(&jpath).unwrap();
     assert!(
         jtext.contains("future_field: keep_me_verbatim"),
@@ -1284,7 +1569,9 @@ fn r3_step3_project_update_warnings_ref_guards_and_side_conflicts() {
         .update_project(warn_proj, "reorder ways", AuthorKind::Cli)
         .unwrap();
     assert!(
-        upd.warnings.iter().any(|w| w.contains("way_order_inverted")),
+        upd.warnings
+            .iter()
+            .any(|w| w.contains("way_order_inverted")),
         "A3-5: validate_project warnings must surface on mutate_project, got: {:?}",
         upd.warnings
     );
@@ -1315,10 +1602,13 @@ fn r3_step3_project_update_warnings_ref_guards_and_side_conflicts() {
             AuthorKind::Cli,
         )
         .unwrap_err();
-    assert!(note_s_err.contains("S9999"), "F2-9 note state: {note_s_err}");
+    assert!(
+        note_s_err.contains("S9999"),
+        "F2-9 note state: {note_s_err}"
+    );
 
-    let sess_err = start_session(&store, Side::Left, "P9".into(), None, AuthorKind::Cli)
-        .unwrap_err();
+    let sess_err =
+        start_session(&store, Side::Left, "P9".into(), None, AuthorKind::Cli).unwrap_err();
     assert!(sess_err.contains("P9"), "F2-9 session pos: {sess_err}");
 
     // 4. F2-7: build_measurement_plan rejects side/state mismatch (right state S0002 with Side::Left).
@@ -1353,7 +1643,12 @@ fn r3_step8_path_scoped_commits_and_dedicated_eval_report_commits() {
         return;
     }
     run_git_with_timeout(&repo_dir, &["config", "user.name", "Test Bot"], 10).unwrap();
-    run_git_with_timeout(&repo_dir, &["config", "user.email", "test@local.invalid"], 10).unwrap();
+    run_git_with_timeout(
+        &repo_dir,
+        &["config", "user.email", "test@local.invalid"],
+        10,
+    )
+    .unwrap();
 
     let store = XoProjectStore::init(
         &repo_dir.join("projects"),

@@ -37,7 +37,12 @@ impl XorShift64 {
     }
 }
 
-fn flat_target(grid: &LogFreqGrid, base_db: f64, lf_corner_hz: f64, respect_lf: bool) -> roomfir_core::target::AdaptiveTarget {
+fn flat_target(
+    grid: &LogFreqGrid,
+    base_db: f64,
+    lf_corner_hz: f64,
+    respect_lf: bool,
+) -> roomfir_core::target::AdaptiveTarget {
     let bass = BassAnalysis {
         midband_ref_db: base_db,
         lf_rolloff_hz: lf_corner_hz,
@@ -66,7 +71,10 @@ fn flat_target(grid: &LogFreqGrid, base_db: f64, lf_corner_hz: f64, respect_lf: 
 
 fn assert_lipschitz_bounded(freqs_hz: &[f64], curve: &[f64], label: &str) {
     let log2_f: Vec<f64> = freqs_hz.iter().map(|&f| f.max(1e-6).log2()).collect();
-    let slope: Vec<f64> = freqs_hz.iter().map(|&f| slope_limit_db_per_oct(f)).collect();
+    let slope: Vec<f64> = freqs_hz
+        .iter()
+        .map(|&f| slope_limit_db_per_oct(f))
+        .collect();
     for k in 0..(freqs_hz.len() - 1) {
         let dlf = log2_f[k + 1] - log2_f[k];
         if dlf <= 1e-12 {
@@ -94,7 +102,11 @@ fn slope_limit_bound() {
     let grid = LogFreqGrid::standard_audio();
     let n = grid.len();
     let log2_f: Vec<f64> = grid.freqs_hz.iter().map(|&f| f.max(1e-6).log2()).collect();
-    let slope: Vec<f64> = grid.freqs_hz.iter().map(|&f| slope_limit_db_per_oct(f)).collect();
+    let slope: Vec<f64> = grid
+        .freqs_hz
+        .iter()
+        .map(|&f| slope_limit_db_per_oct(f))
+        .collect();
     let mut rng = XorShift64(0x1357_9BDF_2468_ACE0u64);
 
     // 1. Random signed curves and alternating +/-15 dB spikes through lipschitz_limit_signed.
@@ -126,9 +138,15 @@ fn slope_limit_bound() {
                 raw[i]
             );
             if raw[i] > 0.0 {
-                assert!(resid[i] >= -1e-12, "{label}: positive flipped negative at bin {i}");
+                assert!(
+                    resid[i] >= -1e-12,
+                    "{label}: positive flipped negative at bin {i}"
+                );
             } else if raw[i] < 0.0 {
-                assert!(resid[i] <= 1e-12, "{label}: negative flipped positive at bin {i}");
+                assert!(
+                    resid[i] <= 1e-12,
+                    "{label}: negative flipped positive at bin {i}"
+                );
             } else {
                 assert_eq!(resid[i], 0.0, "{label}: exact zero lifted at bin {i}");
             }
@@ -162,7 +180,12 @@ fn slope_limit_bound() {
         &noisy_meas,
         k_cfg.max_cut_db,
     );
-    for (i, (&f, &g)) in grid.freqs_hz.iter().zip(corr.correction_db.iter()).enumerate() {
+    for (i, (&f, &g)) in grid
+        .freqs_hz
+        .iter()
+        .zip(corr.correction_db.iter())
+        .enumerate()
+    {
         let cut_lim = (bb_noisy + max_cut_envelope_db(f, k_cfg.max_cut_db)).min(k_cfg.max_cut_db);
         assert!(
             g <= max_boost_envelope_db(f, k_cfg.max_boost_db) + 1e-9 && g >= -cut_lim - 1e-9,
@@ -208,13 +231,12 @@ fn slope_limit_bound() {
                     (gw[1] - gw[0]).abs() / dlf > 24.0 + 1e-9
                 })
                 .count();
-            assert_eq!(gt_24, 0, "{scenario:?}_{side}: expected 0 free-form bins > 24 dB/oct, got {gt_24}");
-            let bb = broadband_cut_offset_db(
-                f_grid,
-                &tgt.target_db,
-                meas_env,
-                cfg.design.max_cut_db,
+            assert_eq!(
+                gt_24, 0,
+                "{scenario:?}_{side}: expected 0 free-form bins > 24 dB/oct, got {gt_24}"
             );
+            let bb =
+                broadband_cut_offset_db(f_grid, &tgt.target_db, meas_env, cfg.design.max_cut_db);
             for (&f, &g) in f_grid.iter().zip(freeform.iter()) {
                 let cut_lim =
                     (bb + max_cut_envelope_db(f, cfg.design.max_cut_db)).min(cfg.design.max_cut_db);
@@ -239,10 +261,19 @@ fn soft_limit_c1_continuity() {
         } else {
             assert!(y.abs() <= 6.0, "soft_limit must stay <= lim: {y}");
             if g.abs() <= 100.0 {
-                assert!(y.abs() < 6.0, "soft_limit must stay strictly < lim for |g|<=100: {y}");
+                assert!(
+                    y.abs() < 6.0,
+                    "soft_limit must stay strictly < lim for |g|<=100: {y}"
+                );
             }
-            assert!(y.abs() <= g.abs() + 1e-12, "soft_limit exceeded |g|: {y} vs {g}");
-            assert!((y + soft_limit(-g, 6.0, SOFT_LIMIT_POWER)).abs() < 1e-12, "soft_limit must be odd");
+            assert!(
+                y.abs() <= g.abs() + 1e-12,
+                "soft_limit exceeded |g|: {y} vs {g}"
+            );
+            assert!(
+                (y + soft_limit(-g, 6.0, SOFT_LIMIT_POWER)).abs() < 1e-12,
+                "soft_limit must be odd"
+            );
         }
     }
     assert!((soft_limit(1e-6, 6.0, SOFT_LIMIT_POWER) - 1e-6).abs() < 1e-15);
@@ -252,7 +283,10 @@ fn soft_limit_c1_continuity() {
     for &(a, b) in &[(0.0, 5.0), (5.0, 0.0), (1.5, 4.0), (6.0, 6.0), (1e-6, 1e6)] {
         let m = soft_min_nonneg(a, b, 8.0);
         assert!(m.is_finite() && m >= 0.0 && m <= a.min(b) + 1e-12);
-        assert!((m - soft_min_nonneg(b, a, 8.0)).abs() < 1e-12, "soft_min_nonneg must be symmetric");
+        assert!(
+            (m - soft_min_nonneg(b, a, 8.0)).abs() < 1e-12,
+            "soft_min_nonneg must be symmetric"
+        );
     }
 
     // 2. Multi-feature response crossing B(f), C(f), flagged NMP null, position null, LF corner, edges.
@@ -343,7 +377,10 @@ fn soft_limit_c1_continuity() {
         let p_lo = freqs.partition_point(|&f| f < 22.5);
         let p_hi = freqs.partition_point(|&f| f <= 17_800.0);
         let hf_lo = freqs.partition_point(|&f| f < 2_000.0);
-        for (side, c) in [("L", &design.left_correction), ("R", &design.right_correction)] {
+        for (side, c) in [
+            ("L", &design.left_correction),
+            ("R", &design.right_correction),
+        ] {
             let g_free = c.freeform_correction_db();
             let d2_all = max_second_diff(&g_free);
             assert!(
@@ -353,8 +390,10 @@ fn soft_limit_c1_continuity() {
             for k in (p_lo + 1)..(p_hi - 1) {
                 let dlf_lo = (freqs[k] / freqs[k - 1]).log2();
                 let dlf_hi = (freqs[k + 1] / freqs[k]).log2();
-                let s_lo = slope_limit_db_per_oct(freqs[k - 1]).min(slope_limit_db_per_oct(freqs[k]));
-                let s_hi = slope_limit_db_per_oct(freqs[k]).min(slope_limit_db_per_oct(freqs[k + 1]));
+                let s_lo =
+                    slope_limit_db_per_oct(freqs[k - 1]).min(slope_limit_db_per_oct(freqs[k]));
+                let s_hi =
+                    slope_limit_db_per_oct(freqs[k]).min(slope_limit_db_per_oct(freqs[k + 1]));
                 let d2 = (g_free[k + 1] - 2.0 * g_free[k] + g_free[k - 1]).abs();
                 let bound = s_lo * dlf_lo + s_hi * dlf_hi + 1e-6;
                 assert!(

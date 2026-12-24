@@ -31,7 +31,9 @@ pub fn apply_ops(parent: &XoState, ops: &[ChangeOp]) -> Result<XoState, String> 
 /// Apply one [`ChangeOp`] in-place on an [`XoState`].
 pub fn apply_op(state: &mut XoState, op: &ChangeOp) -> Result<(), String> {
     match op {
-        ChangeOp::SetValue { target, from, to } => apply_set_value(state, target, from.as_ref(), to),
+        ChangeOp::SetValue { target, from, to } => {
+            apply_set_value(state, target, from.as_ref(), to)
+        }
         ChangeOp::ReplacePart { target, part } => apply_replace_part(state, target, part),
         ChangeOp::SetPolarity { way, to } => {
             let w = state
@@ -318,8 +320,7 @@ fn diff_way_network(
         let after = if target_idx == 0 {
             "start".to_string()
         } else {
-            network_item_id(&child_way.network[target_idx - 1])
-                .unwrap_or_else(|| "end".to_string())
+            network_item_id(&child_way.network[target_idx - 1]).unwrap_or_else(|| "end".to_string())
         };
 
         let Some(cid) = network_item_id(child_item) else {
@@ -661,7 +662,12 @@ pub fn is_annotation_only_op(parent: Option<&XoState>, op: &ChangeOp) -> bool {
             let segs: Vec<&str> = target.split('.').collect();
             matches!(
                 segs.as_slice(),
-                [_, _, _, "measured" | "dcr" | "esr" | "tolerance" | "voltage"]
+                [
+                    _,
+                    _,
+                    _,
+                    "measured" | "dcr" | "esr" | "tolerance" | "voltage"
+                ]
             )
         }
         ChangeOp::ReplacePart { target, part } => {
@@ -825,7 +831,11 @@ fn apply_set_value(
     Ok(())
 }
 
-fn apply_replace_part(state: &mut XoState, target: &str, new_part: &PartSpec) -> Result<(), String> {
+fn apply_replace_part(
+    state: &mut XoState,
+    target: &str,
+    new_part: &PartSpec,
+) -> Result<(), String> {
     let segs: Vec<&str> = target.split('.').collect();
     let [way_id, block_id, part_name] = segs.as_slice() else {
         return Err(format!(
@@ -964,7 +974,9 @@ fn find_part_mut<'a>(
             .iter_mut()
             .find(|p| p.id == part_name)
             .map(|p| &mut p.spec)
-            .ok_or_else(|| format!("part '{part_name}' not found in netlist '{way_id}.{block_id}'")),
+            .ok_or_else(|| {
+                format!("part '{part_name}' not found in netlist '{way_id}.{block_id}'")
+            }),
         _ => Err(format!(
             "element '{way_id}.{block_id}' does not contain named part '{part_name}'"
         )),

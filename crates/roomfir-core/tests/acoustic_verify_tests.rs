@@ -190,8 +190,7 @@ fn etc_detects_synthetic_early_reflections_and_matches_hand_computed_shoebox_geo
         .find(|m| m.surface == "floor")
         .expect("floor match entry");
     assert!(
-        floor_match.measured_delay_ms.is_some()
-            && floor_match.delay_err_ms.unwrap().abs() < 0.15,
+        floor_match.measured_delay_ms.is_some() && floor_match.delay_err_ms.unwrap().abs() < 0.15,
         "expected floor match within 0.15 ms, got {floor_match:?}"
     );
 }
@@ -204,13 +203,27 @@ fn phase4_matching_room_passes_all_t1_to_t9_and_c8_c9_and_exports_atomically() {
     let room_r = peaking_biquad_ir(sr, 120.0, 6.0, 3.0, 8_192);
 
     let seed_meas = MeasurementSet {
-        left: vec![make_seed_measurement("L_main", Channel::Left, sr, room_l.clone())],
-        right: vec![make_seed_measurement("R_main", Channel::Right, sr, room_r.clone())],
+        left: vec![make_seed_measurement(
+            "L_main",
+            Channel::Left,
+            sr,
+            room_l.clone(),
+        )],
+        right: vec![make_seed_measurement(
+            "R_main",
+            Channel::Right,
+            sr,
+            room_r.clone(),
+        )],
         unassigned: vec![],
     };
     let design = design_stereo_filters(&seed_meas, &cfg).expect("design");
     let static_criteria = evaluate_criteria(&design, &cfg).expect("static criteria");
-    assert!(static_criteria.all_passed, "static criteria failed: {:?}", static_criteria.checks);
+    assert!(
+        static_criteria.all_passed,
+        "static criteria failed: {:?}",
+        static_criteria.checks
+    );
 
     let f384 = &design.filter_384000;
     let active_hash = stereo_ir_fingerprint(f384.sample_rate_hz, &f384.left, &f384.right);
@@ -259,7 +272,11 @@ fn phase4_matching_room_passes_all_t1_to_t9_and_c8_c9_and_exports_atomically() {
         evaluate_acoustic_verification(&session, &reference, &cfg).expect("acoustic verify");
 
     assert!(report.t1_passed, "T1 failed: {:?}", report.checks);
-    assert!(report.t2_passed && report.c8_passed, "T2/C8 failed: {:?}", report.checks);
+    assert!(
+        report.t2_passed && report.c8_passed,
+        "T2/C8 failed: {:?}",
+        report.checks
+    );
     assert!(report.t3_passed, "T3 failed: {:?}", report.checks);
     assert!(report.t4_passed, "T4/C5 failed: {:?}", report.checks);
     assert!(report.t6_passed, "T6/C6 failed: {:?}", report.checks);
@@ -291,7 +308,10 @@ fn phase4_matching_room_passes_all_t1_to_t9_and_c8_c9_and_exports_atomically() {
         "verified_right_active.txt",
         "verified_both_active.txt",
     ] {
-        assert!(exported.rew_dir.join(fname).is_file(), "missing overlay {fname}");
+        assert!(
+            exported.rew_dir.join(fname).is_file(),
+            "missing overlay {fname}"
+        );
     }
     let md = fs::read_to_string(&exported.report_md).expect("read md");
     assert!(md.contains("Verdict (`C9`):** **PASS**"));
@@ -307,8 +327,18 @@ fn phase4_negative_tests_genuinely_fail_t1_t2_t4_t6_t8_t9_and_c9() {
     let room_r = peaking_biquad_ir(sr, 120.0, 6.0, 3.0, 8_192);
 
     let seed_meas = MeasurementSet {
-        left: vec![make_seed_measurement("L_main", Channel::Left, sr, room_l.clone())],
-        right: vec![make_seed_measurement("R_main", Channel::Right, sr, room_r.clone())],
+        left: vec![make_seed_measurement(
+            "L_main",
+            Channel::Left,
+            sr,
+            room_l.clone(),
+        )],
+        right: vec![make_seed_measurement(
+            "R_main",
+            Channel::Right,
+            sr,
+            room_r.clone(),
+        )],
         unassigned: vec![],
     };
     let design = design_stereo_filters(&seed_meas, &cfg).expect("design");
@@ -365,8 +395,14 @@ fn phase4_negative_tests_genuinely_fail_t1_t2_t4_t6_t8_t9_and_c9() {
     .expect("flat fir session");
     let rep_flat = evaluate_acoustic_verification(&sess_flat, &reference, &cfg).expect("eval");
     assert!(rep_flat.t1_passed, "T1 should still pass on matching room");
-    assert!(!rep_flat.t2_passed && !rep_flat.c8_passed, "T2/C8 MUST fail with uncorrected FIR");
-    assert!(!rep_flat.t3_passed, "T3 MUST fail when realized delta != predicted FIR");
+    assert!(
+        !rep_flat.t2_passed && !rep_flat.c8_passed,
+        "T2/C8 MUST fail with uncorrected FIR"
+    );
+    assert!(
+        !rep_flat.t3_passed,
+        "T3 MUST fail when realized delta != predicted FIR"
+    );
     assert!(!rep_flat.c9_passed, "C9 MUST fail when C8 fails");
 
     // 3. Negative T4/C5: inject strong symmetric pre-ringing before the direct peak -> T4 & C9 MUST fail!
@@ -386,19 +422,28 @@ fn phase4_negative_tests_genuinely_fail_t1_t2_t4_t6_t8_t9_and_c9() {
     // Negative C9 hash guard: clearing active_profile_hash MUST fail C9 even when T1..T9 pass!
     let mut sess_no_hash = sess_prering.clone();
     sess_no_hash.active_profile_hash = None;
-    let rep_no_hash = evaluate_acoustic_verification(&sess_no_hash, &reference, &cfg).expect("eval");
-    assert!(!rep_no_hash.c9_passed, "C9 MUST fail when active_profile_hash is missing");
+    let rep_no_hash =
+        evaluate_acoustic_verification(&sess_no_hash, &reference, &cfg).expect("eval");
+    assert!(
+        !rep_no_hash.c9_passed,
+        "C9 MUST fail when active_profile_hash is missing"
+    );
 
     // Inject linear-phase pre-ringing 8 ms before direct arrival in left_active IR.
     if let Some(ref mut ir) = sess_prering.left_active.measurement.ir {
-        let pk = sess_prering.left_active.measurement.ir_peak_index.unwrap_or(200);
+        let pk = sess_prering
+            .left_active
+            .measurement
+            .ir_peak_index
+            .unwrap_or(200);
         let ring_start = pk.saturating_sub(400);
         for k in 0..200 {
             let amp = 0.25 * (2.0 * std::f64::consts::PI * (k as f64) / 20.0).sin();
             ir[ring_start + k] += amp;
         }
     }
-    let rep_prering = evaluate_acoustic_verification(&sess_prering, &reference, &cfg).expect("eval");
+    let rep_prering =
+        evaluate_acoustic_verification(&sess_prering, &reference, &cfg).expect("eval");
     assert!(
         !rep_prering.t4_passed,
         "T4/C5 MUST fail on pre-ringing (got {:.1} dB)",
@@ -427,8 +472,7 @@ fn phase4_negative_tests_genuinely_fail_t1_t2_t4_t6_t8_t9_and_c9() {
     assert!(
         !rep_lr_bad.t6_passed,
         "T6/C6 MUST fail on L/R level/delay mismatch (diff={:.2} dB, delay={:.1} us)",
-        rep_lr_bad.t6_lr_level_max_diff_db,
-        rep_lr_bad.t6_lr_delay_diff_us
+        rep_lr_bad.t6_lr_level_max_diff_db, rep_lr_bad.t6_lr_delay_diff_us
     );
     assert!(!rep_lr_bad.c9_passed);
 
@@ -463,7 +507,10 @@ fn phase4_negative_tests_genuinely_fail_t1_t2_t4_t6_t8_t9_and_c9() {
     )
     .expect("clip session with post-capture guard disabled");
     let rep_clip = evaluate_acoustic_verification(&sess_clip, &reference, &cfg).expect("eval");
-    assert!(!rep_clip.t8_passed, "T8 MUST fail on high THD / capture clipping");
+    assert!(
+        !rep_clip.t8_passed,
+        "T8 MUST fail on high THD / capture clipping"
+    );
     assert!(!rep_clip.t9_passed, "T9 MUST fail on capture overs");
     assert!(!rep_clip.c9_passed);
 
@@ -473,7 +520,10 @@ fn phase4_negative_tests_genuinely_fail_t1_t2_t4_t6_t8_t9_and_c9() {
         *v += 6.0;
     }
     let rep_t3_only = evaluate_acoustic_verification(&sess_prering, &bad_t3_ref, &cfg).expect("t3");
-    assert!(!rep_t3_only.t3_passed, "RPT4: tampered predicted FIR must fail T3");
+    assert!(
+        !rep_t3_only.t3_passed,
+        "RPT4: tampered predicted FIR must fail T3"
+    );
     assert!(!rep_t3_only.c9_passed, "RPT4: C9 MUST fail when T3 fails");
 
     // 7. OPT5 / RPT5: empty/degenerate evaluation band MUST fail T2/C8, T3, T6, and C9 (never vacuous PASS)!
@@ -481,7 +531,10 @@ fn phase4_negative_tests_genuinely_fail_t1_t2_t4_t6_t8_t9_and_c9() {
     deg_ref.eff_lo_hz = 18_000.0;
     deg_ref.eff_hi_hz = 17_000.0; // inverted empty band!
     let rep_deg = evaluate_acoustic_verification(&sess_prering, &deg_ref, &cfg).expect("deg");
-    assert!(!rep_deg.t2_passed && !rep_deg.c8_passed, "RPT5: empty band MUST fail T2/C8");
+    assert!(
+        !rep_deg.t2_passed && !rep_deg.c8_passed,
+        "RPT5: empty band MUST fail T2/C8"
+    );
     assert!(!rep_deg.t3_passed, "RPT5: empty band MUST fail T3");
     assert!(!rep_deg.c9_passed, "RPT5: empty band MUST fail C9");
 }
@@ -494,8 +547,18 @@ fn phase6_tier_a_and_tier_b_full_player_pipeline_agree_and_pass_c8_c9() {
     let room_r = peaking_biquad_ir(sr, 120.0, 6.0, 3.0, 8_192);
 
     let seed_meas = MeasurementSet {
-        left: vec![make_seed_measurement("L_main", Channel::Left, sr, room_l.clone())],
-        right: vec![make_seed_measurement("R_main", Channel::Right, sr, room_r.clone())],
+        left: vec![make_seed_measurement(
+            "L_main",
+            Channel::Left,
+            sr,
+            room_l.clone(),
+        )],
+        right: vec![make_seed_measurement(
+            "R_main",
+            Channel::Right,
+            sr,
+            room_r.clone(),
+        )],
         unassigned: vec![],
     };
     let design = design_stereo_filters(&seed_meas, &cfg).expect("design");
@@ -531,7 +594,11 @@ fn phase6_tier_a_and_tier_b_full_player_pipeline_agree_and_pass_c8_c9() {
     )
     .expect("Tier A session");
     let rep_a = evaluate_acoustic_verification(&sess_a, &reference, &cfg).expect("Tier A eval");
-    assert!(rep_a.c8_passed && rep_a.c9_passed, "Tier A failed: {:?}", rep_a.checks);
+    assert!(
+        rep_a.c8_passed && rep_a.c9_passed,
+        "Tier A failed: {:?}",
+        rep_a.checks
+    );
 
     // Run Tier B (authentic full audiophile_player AudioPipeline: headroom + polyphase upsampler + UPOLS + quantizer)
     let mut sim_b = SimulatedRoomTransceiver::new(sr, room_l, room_r);
@@ -587,8 +654,18 @@ fn review2_m1_m3_nan_and_excess_gd_fail_acoustic_gates() {
     let room_l = peaking_biquad_ir(sr, 120.0, 5.0, 3.0, 8_192);
     let room_r = peaking_biquad_ir(sr, 120.0, 5.0, 3.0, 8_192);
     let seed_meas = MeasurementSet {
-        left: vec![make_seed_measurement("L_main", Channel::Left, sr, room_l.clone())],
-        right: vec![make_seed_measurement("R_main", Channel::Right, sr, room_r.clone())],
+        left: vec![make_seed_measurement(
+            "L_main",
+            Channel::Left,
+            sr,
+            room_l.clone(),
+        )],
+        right: vec![make_seed_measurement(
+            "R_main",
+            Channel::Right,
+            sr,
+            room_r.clone(),
+        )],
         unassigned: vec![],
     };
     let design = design_stereo_filters(&seed_meas, &cfg).expect("design");
@@ -628,7 +705,10 @@ fn review2_m1_m3_nan_and_excess_gd_fail_acoustic_gates() {
     match evaluate_acoustic_verification(&sess, &nan_ref, &cfg) {
         Err(_) => {}
         Ok(rep_nan_tgt) => {
-            assert!(!rep_nan_tgt.t2_passed && !rep_nan_tgt.c8_passed, "M1: NaN target must fail T2/C8");
+            assert!(
+                !rep_nan_tgt.t2_passed && !rep_nan_tgt.c8_passed,
+                "M1: NaN target must fail T2/C8"
+            );
             assert!(!rep_nan_tgt.t6_passed, "M1: NaN target must fail T6");
             assert!(!rep_nan_tgt.c9_passed, "M1: NaN target must fail C9");
         }
@@ -638,12 +718,18 @@ fn review2_m1_m3_nan_and_excess_gd_fail_acoustic_gates() {
     let mut nan_peak_sess = sess.clone();
     nan_peak_sess.left_active.playback_peak_abs = f64::NAN;
     let rep_nan_t9 = evaluate_acoustic_verification(&nan_peak_sess, &reference, &cfg).expect("t9");
-    assert!(!rep_nan_t9.t9_passed && !rep_nan_t9.c9_passed, "M1: NaN playback peak must fail T9 & C9");
+    assert!(
+        !rep_nan_t9.t9_passed && !rep_nan_t9.c9_passed,
+        "M1: NaN playback peak must fail T9 & C9"
+    );
 
     let mut nan_thd_sess = sess.clone();
     nan_thd_sess.left_active.distortion.broadband_thd_percent = f64::NAN;
     let rep_nan_t8 = evaluate_acoustic_verification(&nan_thd_sess, &reference, &cfg).expect("t8");
-    assert!(!rep_nan_t8.t8_passed && !rep_nan_t8.c9_passed, "M1: NaN THD must fail T8 & C9");
+    assert!(
+        !rep_nan_t8.t8_passed && !rep_nan_t8.c9_passed,
+        "M1: NaN THD must fail T8 & C9"
+    );
 
     // M3: Inject purely causal excess phase (2nd-order all-pass biquad cascade at 1 kHz) into
     // `left_active` IR so magnitude & pre-ringing stay clean while excess group delay exceeds
@@ -682,7 +768,8 @@ fn review2_m1_m3_nan_and_excess_gd_fail_acoustic_gates() {
     }
     let mut tight_gd_cfg = cfg.clone();
     tight_gd_cfg.verify.t4_max_excess_gd_ms = 0.10;
-    let rep_gd = evaluate_acoustic_verification(&egd_sess, &reference, &tight_gd_cfg).expect("gd eval");
+    let rep_gd =
+        evaluate_acoustic_verification(&egd_sess, &reference, &tight_gd_cfg).expect("gd eval");
     assert!(
         rep_gd.t4_pre_ringing_db <= tight_gd_cfg.verify.t4_max_prering_db,
         "M3 setup: causal all-pass must keep pre-ringing passing (got {:.2} dB)",

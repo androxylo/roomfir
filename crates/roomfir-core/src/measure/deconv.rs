@@ -132,8 +132,8 @@ pub fn deconvolve_sweep(
     let search_hi = if n_rec > n_inv {
         let max_full_sweep_lag = n_rec - n_inv;
         // Accommodate WasapiHardwareTransceiver's 1.2 s DAC warm-up + 0.35 s capture pre-roll + OS jitter.
-        let max_plausible_lag = ((0.25 * n_inv as f64).round() as usize)
-            .max((2.0 * fs).round() as usize);
+        let max_plausible_lag =
+            ((0.25 * n_inv as f64).round() as usize).max((2.0 * fs).round() as usize);
         (expected_zero_lag + max_full_sweep_lag.min(max_plausible_lag) + 1).min(conv_len)
     } else {
         conv_len
@@ -171,7 +171,10 @@ pub fn deconvolve_sweep(
         .clamp(1, x_spec.len() - 1);
     let b_mid1 = (((sweep.config.end_hz * 0.4).max(400.0) / bin_hz).floor() as usize)
         .clamp(b_mid0, x_spec.len() - 1);
-    let mut mid_pows: Vec<f64> = x_spec[b_mid0..=b_mid1].iter().map(|c| c.norm_sqr()).collect();
+    let mut mid_pows: Vec<f64> = x_spec[b_mid0..=b_mid1]
+        .iter()
+        .map(|c| c.norm_sqr())
+        .collect();
     mid_pows.sort_by(f64::total_cmp);
     let ref_pow = mid_pows[mid_pows.len() / 2].max(1e-18);
     let beta_in = ref_pow * 1e-8;
@@ -195,17 +198,19 @@ pub fn deconvolve_sweep(
     let spec_len = x_spec.len();
     for k in 0..spec_len {
         let f = (k as f64) * bin_hz;
-        let w_band = if f <= 0.0 || f < sweep.config.start_hz * 0.65 || f > sweep.config.end_hz * 1.35 {
-            0.0
-        } else if f < sweep.config.start_hz {
-            let t = ((f / (sweep.config.start_hz * 0.65)).ln() / (1.0 / 0.65_f64).ln()).clamp(0.0, 1.0);
-            0.5 * (1.0 - (std::f64::consts::PI * t).cos())
-        } else if f > sweep.config.end_hz {
-            let t = ((sweep.config.end_hz * 1.35 / f).ln() / (1.35_f64).ln()).clamp(0.0, 1.0);
-            0.5 * (1.0 - (std::f64::consts::PI * t).cos())
-        } else {
-            1.0
-        };
+        let w_band =
+            if f <= 0.0 || f < sweep.config.start_hz * 0.65 || f > sweep.config.end_hz * 1.35 {
+                0.0
+            } else if f < sweep.config.start_hz {
+                let t = ((f / (sweep.config.start_hz * 0.65)).ln() / (1.0 / 0.65_f64).ln())
+                    .clamp(0.0, 1.0);
+                0.5 * (1.0 - (std::f64::consts::PI * t).cos())
+            } else if f > sweep.config.end_hz {
+                let t = ((sweep.config.end_hz * 1.35 / f).ln() / (1.35_f64).ln()).clamp(0.0, 1.0);
+                0.5 * (1.0 - (std::f64::consts::PI * t).cos())
+            } else {
+                1.0
+            };
         let beta = beta_in * w_band + beta_out * (1.0 - w_band);
         let x = x_spec[k];
         let denom = x.norm_sqr() + beta;
@@ -259,7 +264,8 @@ pub fn deconvolve_sweep(
         for (i, dst) in buf.iter_mut().enumerate().take(len) {
             // Hann window isolates the harmonic impulse cleanly without rectangular sidelobe leakage.
             let w = 0.5
-                * (1.0 - (2.0 * std::f64::consts::PI * (i as f64) / ((len - 1).max(1) as f64)).cos());
+                * (1.0
+                    - (2.0 * std::f64::consts::PI * (i as f64) / ((len - 1).max(1) as f64)).cos());
             *dst = full_ir[center - half_w + i] * w;
         }
         h_r2c
@@ -403,10 +409,34 @@ pub fn deconvolve_sweep(
         if fk_lo >= f_base_hi * 0.85 {
             continue;
         }
-        let hk_e = band_energy(center, half_w, fk_lo, f_base_hi, &mut h_buf, &mut h_spec, &mut h_scratch)?;
-        let h1_e = band_energy(peak_idx, half_w, fk_lo, f_base_hi, &mut h_buf, &mut h_spec, &mut h_scratch)?;
+        let hk_e = band_energy(
+            center,
+            half_w,
+            fk_lo,
+            f_base_hi,
+            &mut h_buf,
+            &mut h_spec,
+            &mut h_scratch,
+        )?;
+        let h1_e = band_energy(
+            peak_idx,
+            half_w,
+            fk_lo,
+            f_base_hi,
+            &mut h_buf,
+            &mut h_spec,
+            &mut h_scratch,
+        )?;
         let nk_e = if noise_half >= half_w {
-            band_energy(noise_center, half_w, fk_lo, f_base_hi, &mut h_buf, &mut h_spec, &mut h_scratch)?
+            band_energy(
+                noise_center,
+                half_w,
+                fk_lo,
+                f_base_hi,
+                &mut h_buf,
+                &mut h_spec,
+                &mut h_scratch,
+            )?
         } else {
             0.0
         };
@@ -426,15 +456,9 @@ pub fn deconvolve_sweep(
     // Frequency-resolved H1, H2, H3, and noise-floor curves from Farina pre-impulse windows.
     // Exact Farina ESS frequency mapping: order-k energy at FFT bin `k * f_fund` inside the
     // pre-impulse window centered at `peak_idx - L * ln(k)` corresponds to fundamental `f_fund`!
-    let harmonic_spectrum = extract_farina_harmonic_spectrum(
-        &full_ir,
-        peak_idx,
-        noise_center,
-        sweep,
-        fs,
-        &mut planner,
-    )
-    .ok();
+    let harmonic_spectrum =
+        extract_farina_harmonic_spectrum(&full_ir, peak_idx, noise_center, sweep, fs, &mut planner)
+            .ok();
 
     Ok(DeconvolvedSweep {
         sample_rate_hz: sweep.config.sample_rate_hz,
@@ -481,10 +505,14 @@ fn extract_farina_harmonic_spectrum(
         .min(peak_idx.saturating_sub(off3))
         .min(conv_len.saturating_sub(1 + peak_idx));
     if max_half < 64 {
-        return Err("harmonic separation window too narrow for frequency-resolved spectrum".to_string());
+        return Err(
+            "harmonic separation window too narrow for frequency-resolved spectrum".to_string(),
+        );
     }
 
-    let fft_len = ((2 * max_half + 1) * 2).next_power_of_two().clamp(4_096, 32_768);
+    let fft_len = ((2 * max_half + 1) * 2)
+        .next_power_of_two()
+        .clamp(4_096, 32_768);
     let r2c = planner.plan_fft_forward(fft_len);
     let mut scratch = r2c.make_scratch_vec();
     let mut buf = vec![0.0_f64; fft_len];

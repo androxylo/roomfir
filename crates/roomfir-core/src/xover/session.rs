@@ -41,8 +41,7 @@ pub fn load_sessions(store: &XoProjectStore) -> Result<SessionsIndex, String> {
     }
     let text = std::fs::read_to_string(&p)
         .map_err(|e| format!("failed to read drivers/sessions.yaml: {e}"))?;
-    serde_yaml::from_str(&text)
-        .map_err(|e| format!("failed to parse drivers/sessions.yaml: {e}"))
+    serde_yaml::from_str(&text).map_err(|e| format!("failed to parse drivers/sessions.yaml: {e}"))
 }
 
 /// Start a new measurement session (`xo_session_start`, §6.7, B-16).
@@ -56,8 +55,7 @@ pub fn start_session(
     let _lock = ProjectLock::acquire(store.root())?;
     // F2-9: Validate that the requested position is declared in project.yaml.
     let proj = store.load_project()?;
-    if !proj.measurement.positions.is_empty()
-        && !proj.measurement.positions.contains_key(&position)
+    if !proj.measurement.positions.is_empty() && !proj.measurement.positions.contains_key(&position)
     {
         let valid: Vec<&str> = proj
             .measurement
@@ -98,8 +96,7 @@ pub fn start_session(
         notes,
     };
     idx.sessions.push(rec.clone());
-    let yaml = serde_yaml::to_string(&idx)
-        .map_err(|e| format!("serialize sessions.yaml: {e}"))?;
+    let yaml = serde_yaml::to_string(&idx).map_err(|e| format!("serialize sessions.yaml: {e}"))?;
     atomic_write_str(&store.root().join("drivers/sessions.yaml"), &yaml)?;
     store.append_journal_unlocked(&JournalEvent::new(
         "session_started",
@@ -170,11 +167,7 @@ pub fn check_session_control_drift(
     for b in bands {
         let mut sq = Vec::new();
         for (ra, rb) in ca.rows.iter().zip(cb.rows.iter()) {
-            if ra.valid
-                && rb.valid
-                && ra.freq_hz >= b.range_hz[0]
-                && ra.freq_hz <= b.range_hz[1]
-            {
+            if ra.valid && rb.valid && ra.freq_hz >= b.range_hz[0] && ra.freq_hz <= b.range_hz[1] {
                 let d = ra.spl_db_s6 - rb.spl_db_s6;
                 if d.is_finite() {
                     sq.push(d * d);

@@ -160,7 +160,11 @@ fn driver_impedance_probe_harmonics_and_seed_reproducibility() {
     let idx_sub = grid
         .iter()
         .enumerate()
-        .min_by(|a, b| (a.1 - 4700.0 / 3.0).abs().total_cmp(&(b.1 - 4700.0 / 3.0).abs()))
+        .min_by(|a, b| {
+            (a.1 - 4700.0 / 3.0)
+                .abs()
+                .total_cmp(&(b.1 - 4700.0 / 3.0).abs())
+        })
         .unwrap()
         .0;
     let idx_clean = grid
@@ -181,9 +185,15 @@ fn driver_impedance_probe_harmonics_and_seed_reproducibility() {
     // Seed reproducibility and realistic L/R spread bounds
     let (l1, r1) = GoldenScenarios::realistic_pair(42);
     let (l2, r2) = GoldenScenarios::realistic_pair(42);
-    assert_eq!(l1.ways[0].driver.sensitivity_db, l2.ways[0].driver.sensitivity_db);
+    assert_eq!(
+        l1.ways[0].driver.sensitivity_db,
+        l2.ways[0].driver.sensitivity_db
+    );
     assert_eq!(r1.ways[1].driver.fs_hz, r2.ways[1].driver.fs_hz);
-    assert_ne!(l1.ways[0].driver.sensitivity_db, r1.ways[0].driver.sensitivity_db);
+    assert_ne!(
+        l1.ways[0].driver.sensitivity_db,
+        r1.ways[0].driver.sensitivity_db
+    );
     assert!(
         (l1.ways[0].driver.sensitivity_db - DriverModel::default_woofer().sensitivity_db).abs()
             <= 0.5001

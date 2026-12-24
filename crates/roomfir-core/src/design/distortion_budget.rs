@@ -104,7 +104,9 @@ pub fn worst_seat_distortion(
             ref_count += 1;
         }
         let delta = match (listening_level_db_spl, seat_ref) {
-            (Some(target_spl), Some(sr)) => (target_spl - sr).clamp(-MAX_LEVEL_DELTA_DB, MAX_LEVEL_DELTA_DB),
+            (Some(target_spl), Some(sr)) => {
+                (target_spl - sr).clamp(-MAX_LEVEL_DELTA_DB, MAX_LEVEL_DELTA_DB)
+            }
             _ => 0.0,
         };
         if delta != 0.0 {

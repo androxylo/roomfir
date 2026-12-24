@@ -276,7 +276,12 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
         };
         (
             inspection.left.phase.as_ref().map(build_init).transpose()?,
-            inspection.right.phase.as_ref().map(build_init).transpose()?,
+            inspection
+                .right
+                .phase
+                .as_ref()
+                .map(build_init)
+                .transpose()?,
         )
     } else {
         (None, None)
@@ -317,8 +322,7 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
             stop_flag,
         )?;
 
-        let reference =
-            AcousticReference::from_design(&current_design, cfg, Some(iter_hash))?;
+        let reference = AcousticReference::from_design(&current_design, cfg, Some(iter_hash))?;
         let verify_report = evaluate_acoustic_verification(&session, &reference, cfg)?;
         // OPT1 + OPT3: re-evaluate static criteria (including C2 spatial spread & C3/C4/C7) on
         // every candidate iteration so the optimizer cannot overfit or ship a failing design.
@@ -486,8 +490,8 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
         // Compute damped residual crossover phase refinement from the live active IRs!
         if cfg.design.crossover_phase_linearize && opt_cfg.phase_damping > 1e-6 {
             let fallback_xo = inspection.detected_crossover_hz.unwrap_or(2_500.0);
-            let res_strength = (opt_cfg.phase_damping * cfg.design.crossover_phase_strength)
-                .clamp(0.0, 0.75);
+            let res_strength =
+                (opt_cfg.phase_damping * cfg.design.crossover_phase_strength).clamp(0.0, 0.75);
             if let (Some(base_l), Some(act_l)) = (left_phase_corr.as_mut(), active_phase_l.as_ref())
             {
                 let delta_l = build_residual_phase_delta(
@@ -724,7 +728,11 @@ fn compute_lr_match_rms(
             cnt += 1;
         }
     }
-    if cnt > 0 { (sq / (cnt as f64)).sqrt() } else { 0.0 }
+    if cnt > 0 {
+        (sq / (cnt as f64)).sqrt()
+    } else {
+        0.0
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -742,7 +750,9 @@ fn update_correction_curve_from_residual(
 ) -> Result<CorrectionCurve, String> {
     let freqs = &prev.freqs_hz;
     let n = freqs.len();
-    let raw_err: Vec<f64> = (0..n).map(|i| target_db[i] - aligned_active_db[i]).collect();
+    let raw_err: Vec<f64> = (0..n)
+        .map(|i| target_db[i] - aligned_active_db[i])
+        .collect();
     let smooth_err = smooth_fractional_octave(freqs, &raw_err, 1.0 / 6.0)?;
 
     let meas_edge_hz = 0.45 * f64::from(meas_sr);
@@ -760,7 +770,8 @@ fn update_correction_curve_from_residual(
     let log2_f: Vec<f64> = freqs.iter().map(|&f| f.max(1e-6).log2()).collect();
     let slope_lim: Vec<f64> = freqs.iter().map(|&f| slope_limit_db_per_oct(f)).collect();
     let lf_ramp_hi = lf_rolloff_hz.max(1.0) * std::f64::consts::SQRT_2;
-    let bb_cut = broadband_cut_offset_db(freqs, target_db, measured_smooth_db, cfg.design.max_cut_db);
+    let bb_cut =
+        broadband_cut_offset_db(freqs, target_db, measured_smooth_db, cfg.design.max_cut_db);
     let remaining_cut_room = (cfg.design.max_cut_db.abs() - bb_cut).max(0.0);
 
     let mut band_ws = vec![0.0_f64; n];
@@ -800,7 +811,10 @@ fn update_correction_curve_from_residual(
                 if d.freqs_hz.is_empty() {
                     return false;
                 }
-                let idx = d.freqs_hz.partition_point(|&df| df < f).min(d.freqs_hz.len() - 1);
+                let idx = d
+                    .freqs_hz
+                    .partition_point(|&df| df < f)
+                    .min(d.freqs_hz.len() - 1);
                 let h2 = d.harmonic_dbc(2, idx).unwrap_or(-120.0);
                 let h3 = d.harmonic_dbc(3, idx).unwrap_or(-120.0);
                 h2 > -30.0 || h3 > -30.0
@@ -820,7 +834,12 @@ fn update_correction_curve_from_residual(
             }
         }
 
-        let prev_modal = prev.modal_notches_db.get(i).copied().unwrap_or(0.0).min(0.0);
+        let prev_modal = prev
+            .modal_notches_db
+            .get(i)
+            .copied()
+            .unwrap_or(0.0)
+            .min(0.0);
         let prev_freeform = prev.correction_db[i] - prev_modal;
         let candidate = prev_freeform + step;
         let eff_cap = (prev.effective_boost_cap_db[i]
@@ -846,7 +865,12 @@ fn update_correction_curve_from_residual(
     let mut max_boost_db = 0.0_f64;
     let mut max_cut_db = 0.0_f64;
     for i in 0..n {
-        let prev_modal = prev.modal_notches_db.get(i).copied().unwrap_or(0.0).min(0.0);
+        let prev_modal = prev
+            .modal_notches_db
+            .get(i)
+            .copied()
+            .unwrap_or(0.0)
+            .min(0.0);
         let g = (boost[i] - cut[i]) * band_ws[i] + prev_modal;
         correction_db[i] = g;
         correction_linear[i] = db_to_mag(g);
@@ -895,7 +919,10 @@ pub fn export_experiment_report(
 
     let mut md = String::new();
     let _ = writeln!(md, "# RoomFIR Recursive Self-Improving Experiment Report\n");
-    let _ = writeln!(md, "## 1. Detected Speaker Topology & Sub-100 Hz Resonances\n");
+    let _ = writeln!(
+        md,
+        "## 1. Detected Speaker Topology & Sub-100 Hz Resonances\n"
+    );
     for (name, topo, pair, sub50) in [
         (
             "Left",

@@ -9,9 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::modes::{
-    DEFAULT_MODAL_FMAX_HZ, ModeKind, modal_pressure_01, predict_modes,
-};
+use crate::analysis::modes::{DEFAULT_MODAL_FMAX_HZ, ModeKind, modal_pressure_01, predict_modes};
 use crate::analysis::reflections::GeometryReflectionMatch;
 use crate::analysis::resonance::{FusedRoomResonance, ResonanceCause};
 use crate::analysis::sbir::predict_sbir_for_channel;
@@ -19,8 +17,7 @@ use crate::config::RoomGeometryConfig;
 use crate::io::Channel;
 
 /// Explicit honesty disclaimer attached to every [`RoomAdvice`] block.
-pub const ADVICE_PREDICTED_DISCLAIMER: &str =
-    "All position-move and acoustic-treatment effects below are physics-based predictions \
+pub const ADVICE_PREDICTED_DISCLAIMER: &str = "All position-move and acoustic-treatment effects below are physics-based predictions \
      (unverified) from approximate room geometry. Confirm improvements with a follow-up sweep.";
 
 /// One ranked acoustic problem distilled from measured resonances, SBIR nulls, and early reflections.
@@ -209,7 +206,10 @@ pub fn compute_mirror_reflection_point(
             "Floor reflection point (thick rug): {:.2} m from left wall, {:.2} m from front wall",
             hit[0], hit[1]
         ),
-        _ => format!("{surface} at [{:.2}, {:.2}, {:.2}] m", hit[0], hit[1], hit[2]),
+        _ => format!(
+            "{surface} at [{:.2}, {:.2}, {:.2}] m",
+            hit[0], hit[1], hit[2]
+        ),
     };
 
     Some((hit, desc))
@@ -269,9 +269,9 @@ pub fn build_room_advice(
     for (ch, ch_label) in [(Channel::Left, "Left"), (Channel::Right, "Right")] {
         for s in predict_sbir_for_channel(geom, ch, 500.0).unwrap_or_default() {
             if s.severity_01 >= 0.45 && s.first_null_hz <= 450.0 {
-                let already = problems.iter().any(|p| {
-                    p.channel == ch_label && (p.freq_hz - s.first_null_hz).abs() < 12.0
-                });
+                let already = problems
+                    .iter()
+                    .any(|p| p.channel == ch_label && (p.freq_hz - s.first_null_hz).abs() < 12.0);
                 if !already {
                     problems.push(AcousticProblem {
                         channel: ch_label.to_string(),
@@ -341,8 +341,13 @@ pub fn build_room_advice(
     let move_suggestions = search_bounded_moves(geom, &problems, bounds)?;
 
     // 3. Treatment Advisor (D3)
-    let treatment_suggestions =
-        build_treatment_suggestions(geom, left_resonances, right_resonances, left_etc_matches, right_etc_matches);
+    let treatment_suggestions = build_treatment_suggestions(
+        geom,
+        left_resonances,
+        right_resonances,
+        left_etc_matches,
+        right_etc_matches,
+    );
 
     Ok(RoomAdvice {
         problems,
@@ -378,13 +383,21 @@ fn search_bounded_moves(
         }
     }
     if tracked_modes.is_empty() {
-        for m in base_modes.iter().filter(|m| m.kind == ModeKind::Axial).take(6) {
+        for m in base_modes
+            .iter()
+            .filter(|m| m.kind == ModeKind::Axial)
+            .take(6)
+        {
             tracked_modes.push((m.order, m.kind, m.freq_hz, 0.75, None));
         }
     }
 
     let mut suggestions = Vec::new();
-    for which in [MovablePoint::Listener, MovablePoint::SpeakerL, MovablePoint::SpeakerR] {
+    for which in [
+        MovablePoint::Listener,
+        MovablePoint::SpeakerL,
+        MovablePoint::SpeakerR,
+    ] {
         let max_r = match which {
             MovablePoint::Listener => bounds.max_listener_move_m,
             MovablePoint::SpeakerL | MovablePoint::SpeakerR => bounds.max_speaker_move_m,
@@ -482,7 +495,9 @@ fn search_bounded_moves(
                 let sbir_score = |list: &[crate::analysis::sbir::SbirPrediction]| -> f64 {
                     let active: Vec<&crate::analysis::sbir::SbirPrediction> = list
                         .iter()
-                        .filter(|s| s.first_null_hz >= SBIR_MIN_HZ && s.first_null_hz <= SBIR_MAX_HZ)
+                        .filter(|s| {
+                            s.first_null_hz >= SBIR_MIN_HZ && s.first_null_hz <= SBIR_MAX_HZ
+                        })
                         .collect();
                     let base: f64 = active.iter().map(|s| s.severity_01 * s.severity_01).sum();
                     let mut overlap = 0.0;
@@ -628,8 +643,9 @@ fn search_bounded_moves(
                 best_pt[1] - origin[1],
                 best_pt[2] - origin[2],
             ];
-            let disp = (delta_m[0] * delta_m[0] + delta_m[1] * delta_m[1] + delta_m[2] * delta_m[2])
-                .sqrt();
+            let disp =
+                (delta_m[0] * delta_m[0] + delta_m[1] * delta_m[1] + delta_m[2] * delta_m[2])
+                    .sqrt();
             best_deltas.sort_by(|a, b| b.predicted_delta_db.total_cmp(&a.predicted_delta_db));
             best_deltas.truncate(4);
             let conf = (0.45 + (gain * 0.70)).clamp(0.45, 0.85);
@@ -684,7 +700,11 @@ fn build_treatment_suggestions(
                 compute_mirror_reflection_point(geom.dims_m, spk, geom.listener_m, &gm.surface)
             {
                 let improvement_db = ((lvl + 24.0) * 0.55).clamp(2.0, 9.0);
-                let conf = if gm.measured_delay_ms.is_some() { 0.82 } else { 0.55 };
+                let conf = if gm.measured_delay_ms.is_some() {
+                    0.82
+                } else {
+                    0.55
+                };
                 let kind = if gm.surface == "back_wall" && d_ms > 10.0 {
                     TreatmentKind::Diffusor
                 } else {
@@ -758,7 +778,12 @@ fn build_treatment_suggestions(
                     let x = if ch_label == "Left" { 0.0 } else { lx };
                     let y = ly * 0.5;
                     (
-                        if ch_label == "Left" { "left_wall" } else { "right_wall" }.to_string(),
+                        if ch_label == "Left" {
+                            "left_wall"
+                        } else {
+                            "right_wall"
+                        }
+                        .to_string(),
                         [x, y, geom.listener_m[2]],
                         format!(
                             "{} wall midpoint ({:.2} m from front wall, ear height) pressure antinode",

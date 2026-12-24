@@ -121,8 +121,16 @@ pub fn stereo_ir_fingerprint(sample_rate_hz: u32, left: &[f64], right: &[f64]) -
     feed(&sample_rate_hz.to_le_bytes());
     feed(&(left.len() as u64).to_le_bytes());
     for (&l, &r) in left.iter().zip(right.iter()) {
-        let lb = if l == 0.0 { 0.0_f64.to_bits() } else { l.to_bits() };
-        let rb = if r == 0.0 { 0.0_f64.to_bits() } else { r.to_bits() };
+        let lb = if l == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            l.to_bits()
+        };
+        let rb = if r == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            r.to_bits()
+        };
         feed(&lb.to_le_bytes());
         feed(&rb.to_le_bytes());
     }
@@ -176,7 +184,14 @@ pub fn export_room_profile(
     design: &DesignResult,
     cfg: &RoomfirConfig,
     wav_format: WavOutputFormat,
-) -> Result<(RoomProfileManifest, PeakExpansionTable, ExportedProfilePaths), String> {
+) -> Result<
+    (
+        RoomProfileManifest,
+        PeakExpansionTable,
+        ExportedProfilePaths,
+    ),
+    String,
+> {
     let (manifest, peak, paths, _published) = export_room_profile_with_options(
         out_dir,
         input_source,
@@ -201,7 +216,15 @@ pub fn export_room_profile_with_options(
     cfg: &RoomfirConfig,
     wav_format: WavOutputFormat,
     opts: ExportOptions,
-) -> Result<(RoomProfileManifest, PeakExpansionTable, ExportedProfilePaths, bool), String> {
+) -> Result<
+    (
+        RoomProfileManifest,
+        PeakExpansionTable,
+        ExportedProfilePaths,
+        bool,
+    ),
+    String,
+> {
     // RC10: optionally refuse to clobber a directory containing unrelated non-roomfir files.
     if opts.guard_existing_dir && out_dir.exists() {
         let existing_yaml = out_dir.join("profile.yaml");
@@ -275,11 +298,8 @@ pub fn export_room_profile_with_options(
         _ => "Run closed-loop acoustic verification (REW file-playback sweep through audiophile_player) to confirm C8.".to_string(),
     };
 
-    let mut measurements: Vec<MeasurementMeta> = effective_design
-        .inspection
-        .left
-        .measurement_metas
-        .clone();
+    let mut measurements: Vec<MeasurementMeta> =
+        effective_design.inspection.left.measurement_metas.clone();
     measurements.extend(effective_design.inspection.right.measurement_metas.clone());
 
     let advice = cfg.geometry.as_ref().and_then(|geom| {
@@ -306,7 +326,12 @@ pub fn export_room_profile_with_options(
             None,
             Some(geom),
             Some(Channel::Right),
-            Some(&effective_design.inspection.right.geometry_reflection_matches),
+            Some(
+                &effective_design
+                    .inspection
+                    .right
+                    .geometry_reflection_matches,
+            ),
         );
         let pos_labels: Vec<String> = measurements
             .iter()
@@ -317,7 +342,10 @@ pub fn export_room_profile_with_options(
             &left_res,
             &right_res,
             &effective_design.inspection.left.geometry_reflection_matches,
-            &effective_design.inspection.right.geometry_reflection_matches,
+            &effective_design
+                .inspection
+                .right
+                .geometry_reflection_matches,
             &pos_labels,
             &MoveBoundsConfig::default(),
         )
@@ -363,14 +391,22 @@ pub fn export_room_profile_with_options(
     // 2. Stage entire bundle into a sibling temporary directory inside out_dir, then atomically rename (RC1/RC8).
     fs::create_dir_all(out_dir)
         .map_err(|e| format!("failed to create profile dir '{}': {e}", out_dir.display()))?;
-    fs::create_dir_all(&paths.rew_dir)
-        .map_err(|e| format!("failed to create rew export dir '{}': {e}", paths.rew_dir.display()))?;
+    fs::create_dir_all(&paths.rew_dir).map_err(|e| {
+        format!(
+            "failed to create rew export dir '{}': {e}",
+            paths.rew_dir.display()
+        )
+    })?;
 
     let nonce = STAGING_NONCE.fetch_add(1, Ordering::Relaxed);
     let stage_dir = out_dir.join(format!(".roomfir_staging_{}_{}", std::process::id(), nonce));
     let stage_rew = stage_dir.join("rew");
-    fs::create_dir_all(&stage_rew)
-        .map_err(|e| format!("failed to create staging dir '{}': {e}", stage_dir.display()))?;
+    fs::create_dir_all(&stage_rew).map_err(|e| {
+        format!(
+            "failed to create staging dir '{}': {e}",
+            stage_dir.display()
+        )
+    })?;
 
     let stage_result: Result<(), String> = (|| {
         // Write WAVs into staging dir and fsync before publish.
@@ -565,16 +601,25 @@ pub(crate) fn sanitize_markdown_inline(s: &str) -> String {
 }
 
 /// Render a human-readable Markdown design report (`report.md`, ULTIMATE §9).
-pub fn render_report_markdown(
-    m: &RoomProfileManifest,
-    peak_table: &PeakExpansionTable,
-) -> String {
+pub fn render_report_markdown(m: &RoomProfileManifest, peak_table: &PeakExpansionTable) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "# roomfir Room Profile Report (`{}`)", sanitize_markdown_inline(&m.schema));
+    let _ = writeln!(
+        s,
+        "# roomfir Room Profile Report (`{}`)",
+        sanitize_markdown_inline(&m.schema)
+    );
     let _ = writeln!(s);
-    let _ = writeln!(s, "- **Input:** `{}`", sanitize_markdown_inline(&m.input_source));
+    let _ = writeln!(
+        s,
+        "- **Input:** `{}`",
+        sanitize_markdown_inline(&m.input_source)
+    );
     let _ = writeln!(s, "- **Evidence step:** Step {}", m.evidence_step);
-    let _ = writeln!(s, "- **L/R level mismatch:** `{:+.2} dB` | **Headroom shift:** `{:+.2} dB`", m.lr_level_mismatch_db, m.headroom_shift_db);
+    let _ = writeln!(
+        s,
+        "- **L/R level mismatch:** `{:+.2} dB` | **Headroom shift:** `{:+.2} dB`",
+        m.lr_level_mismatch_db, m.headroom_shift_db
+    );
     if m.config.target.asymmetric_sub100_target {
         let _ = writeln!(
             s,
@@ -584,11 +629,22 @@ pub fn render_report_markdown(
             m.config.target.omni_bass_max_hz
         );
     }
-    let _ = writeln!(s, "- **Overall criteria pass:** {}", if m.criteria.all_passed { "PASS" } else { "REVIEW NEEDED" });
+    let _ = writeln!(
+        s,
+        "- **Overall criteria pass:** {}",
+        if m.criteria.all_passed {
+            "PASS"
+        } else {
+            "REVIEW NEEDED"
+        }
+    );
     let _ = writeln!(s);
 
     let _ = writeln!(s, "## Synthesized 8fS Filters");
-    let _ = writeln!(s, "| Rate | File | Taps | Realized `G_c` | `L1` | Ultrasonic Dev (C7) | Truncation |");
+    let _ = writeln!(
+        s,
+        "| Rate | File | Taps | Realized `G_c` | `L1` | Ultrasonic Dev (C7) | Truncation |"
+    );
     let _ = writeln!(s, "|---:|---|---:|---:|---:|---:|---:|");
     for f in [&m.filter_352800, &m.filter_384000] {
         let _ = writeln!(
@@ -643,7 +699,11 @@ pub fn render_report_markdown(
             sanitize_markdown_inline(&lvl),
             sanitize_markdown_inline(&ref_l),
             sanitize_markdown_inline(&ref_r),
-            if hr.level_scaling_applied { "on" } else { "off" }
+            if hr.level_scaling_applied {
+                "on"
+            } else {
+                "off"
+            }
         );
         let margin = hr
             .worst_predicted_margin_db
@@ -673,8 +733,10 @@ pub fn render_report_markdown(
             ch.position_count,
             ch.lf_rolloff_hz,
             ch.lf_corner_source.label(),
-            ch.primary_bass_resonance_hz.map(|f| (f * 10.0).round() / 10.0),
-            ch.primary_bass_prominence_db.map(|d| (d * 10.0).round() / 10.0),
+            ch.primary_bass_resonance_hz
+                .map(|f| (f * 10.0).round() / 10.0),
+            ch.primary_bass_prominence_db
+                .map(|d| (d * 10.0).round() / 10.0),
             ch.guarded_null_bins,
             ch.top_decay_peaks_hz,
             ch.top_harmonic_peaks_hz
@@ -695,7 +757,11 @@ pub fn render_report_markdown(
     if let Some(ref adv) = m.advice {
         let _ = writeln!(s, "{}", format_advice_markdown(adv));
     }
-    let _ = writeln!(s, "## Next Measurement Guidance\n{}", m.next_measurement_guidance);
+    let _ = writeln!(
+        s,
+        "## Next Measurement Guidance\n{}",
+        m.next_measurement_guidance
+    );
     s
 }
 
@@ -703,8 +769,15 @@ pub fn render_report_markdown(
 /// shared between `report.md` and `speakers_room_report.md`.
 pub fn format_advice_markdown(adv: &RoomAdvice) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "## Suggested Position Changes (Predicted — Unverified)\n");
-    let _ = writeln!(s, "> _Note:_ {}\n", sanitize_markdown_inline(&adv.disclaimer));
+    let _ = writeln!(
+        s,
+        "## Suggested Position Changes (Predicted — Unverified)\n"
+    );
+    let _ = writeln!(
+        s,
+        "> _Note:_ {}\n",
+        sanitize_markdown_inline(&adv.disclaimer)
+    );
     if adv.move_suggestions.is_empty() {
         let _ = writeln!(
             s,
@@ -723,7 +796,12 @@ pub fn format_advice_markdown(adv: &RoomAdvice) -> String {
                 mv.predicted_effect
                     .iter()
                     .take(2)
-                    .map(|e| format!("{} @{:.0}Hz ({:+.1} dB)", e.problem_label, e.freq_hz, e.predicted_delta_db))
+                    .map(|e| {
+                        format!(
+                            "{} @{:.0}Hz ({:+.1} dB)",
+                            e.problem_label, e.freq_hz, e.predicted_delta_db
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("; ")
             };
@@ -742,15 +820,25 @@ pub fn format_advice_markdown(adv: &RoomAdvice) -> String {
                 mv.delta_m[2] * 100.0,
                 mv.displacement_m * 100.0,
                 sanitize_markdown_inline(&eff),
-                if mv.verified { "Verified" } else { "Predicted (unverified)" }
+                if mv.verified {
+                    "Verified"
+                } else {
+                    "Predicted (unverified)"
+                }
             );
         }
         let _ = writeln!(s);
     }
 
-    let _ = writeln!(s, "## Suggested Acoustic Treatment (Predicted — Unverified)\n");
+    let _ = writeln!(
+        s,
+        "## Suggested Acoustic Treatment (Predicted — Unverified)\n"
+    );
     if adv.treatment_suggestions.is_empty() {
-        let _ = writeln!(s, "_No high-confidence passive treatment recommendations triggered._\n");
+        let _ = writeln!(
+            s,
+            "_No high-confidence passive treatment recommendations triggered._\n"
+        );
     } else {
         let _ = writeln!(
             s,
@@ -768,7 +856,11 @@ pub fn format_advice_markdown(adv: &RoomAdvice) -> String {
                 tr.location_m[1],
                 tr.location_m[2],
                 tr.expected_improvement_db,
-                if tr.verified { "Verified" } else { "Predicted (unverified)" }
+                if tr.verified {
+                    "Verified"
+                } else {
+                    "Predicted (unverified)"
+                }
             );
         }
         let _ = writeln!(s);
@@ -884,16 +976,15 @@ fn build_curve_csv(filter: &SynthesizedStereoFilter) -> Result<String, String> {
     let nyq = fs * 0.5;
     let grid = LogFreqGrid::new(10.0, nyq, 24.0)?;
 
-    let gd_ms = |h: realfft::num_complex::Complex<f64>,
-                 nh: realfft::num_complex::Complex<f64>|
-     -> f64 {
-        let denom = h.norm_sqr();
-        if denom > 1e-30 {
-            ((nh.re * h.re + nh.im * h.im) / denom) / fs * 1_000.0
-        } else {
-            0.0
-        }
-    };
+    let gd_ms =
+        |h: realfft::num_complex::Complex<f64>, nh: realfft::num_complex::Complex<f64>| -> f64 {
+            let denom = h.norm_sqr();
+            if denom > 1e-30 {
+                ((nh.re * h.re + nh.im * h.im) / denom) / fs * 1_000.0
+            } else {
+                0.0
+            }
+        };
 
     let mut out = String::from("freq_hz,left_mag_db,right_mag_db,left_gd_ms,right_gd_ms\n");
     let _ = writeln!(
@@ -927,7 +1018,8 @@ mod review_tests {
     /// house curves), at the writer's 4-decimal precision, and decode->encode byte-equal.
     #[test]
     fn review_write_rew_fr_txt_roundtrip_through_both_parsers() {
-        let dir = std::env::temp_dir().join(format!("roomfir_review_rewtxt_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("roomfir_review_rewtxt_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let mut seed = 0x1234_5678_9abc_def1u64;
         let mut next = || {
@@ -959,7 +1051,11 @@ mod review_tests {
             }
             let p2 = dir.join(format!("c{case}_re.txt"));
             write_rew_fr_txt(&p2, "Left \u{fc} target", &fr.freqs_hz, &fr.spl_db).unwrap();
-            assert_eq!(std::fs::read_to_string(&p2).unwrap(), text, "case {case}: byte-stable");
+            assert_eq!(
+                std::fs::read_to_string(&p2).unwrap(),
+                text,
+                "case {case}: byte-stable"
+            );
         }
     }
 }

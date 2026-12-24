@@ -21,7 +21,14 @@ use roomfir_core::report::rew_export::{
 };
 use roomfir_core::report::verify_filter_wav;
 
-fn synth_peaking_ir(fs: f64, f0_hz: f64, gain_db: f64, q: f64, len: usize, lead: usize) -> Vec<f64> {
+fn synth_peaking_ir(
+    fs: f64,
+    f0_hz: f64,
+    gain_db: f64,
+    q: f64,
+    len: usize,
+    lead: usize,
+) -> Vec<f64> {
     let a = 10.0_f64.powf(gain_db / 40.0);
     let w0 = 2.0 * PI * f0_hz / fs;
     let alpha = w0.sin() / (2.0 * q);
@@ -166,7 +173,11 @@ fn synthetic_multi_position_room_passes_c1_through_c7_and_exports_valid_profile(
     .unwrap();
     assert!(published32);
     let verify_f32 = verify_filter_wav(&paths32.wav_384000).unwrap();
-    assert_eq!(verify_f32.profile_parity_ok, Some(true), "RC7: f32 WAV hash/G_c must match profile.yaml");
+    assert_eq!(
+        verify_f32.profile_parity_ok,
+        Some(true),
+        "RC7: f32 WAV hash/G_c must match profile.yaml"
+    );
     let _ = fs::remove_dir_all(&out_f32);
 
     let _ = fs::remove_dir_all(&out_dir);
@@ -205,7 +216,11 @@ fn ultimate_8_4_peak_expansion_matches_independent_ap_verify_convolution() {
     );
     // RC4: 20 Hz burst at 384 kHz must fit >= 5 full cycles (>= 96,000 samples)!
     let sigs_20 = band_stress_signals(20.0, 384_000.0);
-    assert!(sigs_20[0].len() >= 96_000, "RC4: got 20 Hz burst len={}", sigs_20[0].len());
+    assert!(
+        sigs_20[0].len() >= 96_000,
+        "RC4: got 20 Hz burst len={}",
+        sigs_20[0].len()
+    );
     // RPT3: strict mathematical L1 upper bound must be >= empirical overall_worst_ratio.
     assert!(
         table.l1_upper_bound_ratio >= table.overall_worst_ratio - 1e-9
@@ -233,13 +248,19 @@ fn review3_rpt1_rpt2_rpt8_opt2_default_export_refuses_fail_md_escaped_and_waterf
     let ir_l = synth_peaking_ir(fs, 80.0, 5.0, 4.0, 16_384, 2_048);
     let ir_r = synth_peaking_ir(fs, 80.0, 5.0, 4.0, 16_384, 2_048);
     let mut set = MeasurementSet::default();
-    set.push(make_meas("<script>alert(1)</script>|L", Channel::Left, 48_000, ir_l, true));
+    set.push(make_meas(
+        "<script>alert(1)</script>|L",
+        Channel::Left,
+        48_000,
+        ir_l,
+        true,
+    ));
     set.push(make_meas("R`backtick`", Channel::Right, 48_000, ir_r, true));
     let mut cfg = RoomfirConfig::default();
     cfg.design.taps = 32_768;
     let design = design_stereo_filters(&set, &cfg).unwrap();
-    let out_dir = PathBuf::from(std::env::temp_dir())
-        .join(format!("roomfir_rpt2_md_{}", std::process::id()));
+    let out_dir =
+        PathBuf::from(std::env::temp_dir()).join(format!("roomfir_rpt2_md_{}", std::process::id()));
     let _ = fs::remove_dir_all(&out_dir);
     let (manifest, peak_table, _) = export_room_profile(
         &out_dir,
@@ -250,9 +271,18 @@ fn review3_rpt1_rpt2_rpt8_opt2_default_export_refuses_fail_md_escaped_and_waterf
     )
     .unwrap();
     let md = render_report_markdown(&manifest, &peak_table);
-    assert!(!md.contains("<script>"), "RPT2: raw <script> leaked into report.md");
-    assert!(!md.contains("<img "), "RPT2: raw <img> leaked into report.md");
-    assert!(md.contains("&lt;script&gt;"), "RPT2: expected HTML-escaped script tag");
+    assert!(
+        !md.contains("<script>"),
+        "RPT2: raw <script> leaked into report.md"
+    );
+    assert!(
+        !md.contains("<img "),
+        "RPT2: raw <img> leaked into report.md"
+    );
+    assert!(
+        md.contains("&lt;script&gt;"),
+        "RPT2: expected HTML-escaped script tag"
+    );
     let _ = fs::remove_dir_all(&out_dir);
 
     // RPT8: empty / malformed WaterfallMatrix must not panic!
@@ -274,19 +304,23 @@ fn review3_rpt1_rpt2_rpt8_opt2_default_export_refuses_fail_md_escaped_and_waterf
         "sub",
     );
     assert!(svg.starts_with("<svg ") && svg.contains("</svg>"));
-    assert!(svg.contains("&#39;test&#39;"), "RPT9: expected apostrophe escaped in SVG");
+    assert!(
+        svg.contains("&#39;test&#39;"),
+        "RPT9: expected apostrophe escaped in SVG"
+    );
 
     // IO23: pathological -200 dB calibration notch must be clamped (<= +24 dB, never 10^10 blowup).
-    let crazy_cal = roomfir_core::io::cal::MicCalibration::parse(
-        "20.0 -200.0\n20000.0 -200.0\n",
-        "crazy.txt",
-    )
-    .unwrap();
+    let crazy_cal =
+        roomfir_core::io::cal::MicCalibration::parse("20.0 -200.0\n20000.0 -200.0\n", "crazy.txt")
+            .unwrap();
     let mut imp = vec![0.0_f64; 1_024];
     imp[0] = 1.0;
     let cal_ir = crazy_cal.apply_to_ir(&imp, 48_000).unwrap();
     let pk = cal_ir.iter().copied().map(f64::abs).fold(0.0_f64, f64::max);
-    assert!(pk < 25.0, "IO23: inverse cal must clamp to +24 dB (~15.85x), got peak={pk}");
+    assert!(
+        pk < 25.0,
+        "IO23: inverse cal must clamp to +24 dB (~15.85x), got peak={pk}"
+    );
 }
 
 #[test]
@@ -324,14 +358,25 @@ fn review2_m1_l1_l5_criteria_nan_c6_summary_folded_delay_and_opt_validate() {
     match evaluate_criteria(&nan_design, &cfg) {
         Err(_) => {}
         Ok(nan_crit) => {
-            assert!(!nan_crit.checks.iter().find(|c| c.id == "C1").unwrap().passed, "M1: NaN must fail C1");
+            assert!(
+                !nan_crit
+                    .checks
+                    .iter()
+                    .find(|c| c.id == "C1")
+                    .unwrap()
+                    .passed,
+                "M1: NaN must fail C1"
+            );
             assert!(!nan_crit.all_passed, "M1: NaN must fail all_passed");
         }
     }
     let mut nan_gain_design = design.clone();
     nan_gain_design.filter_384000.realized_gains.max_boost_db = f64::NAN;
     let nan_c3 = evaluate_criteria(&nan_gain_design, &cfg).unwrap();
-    assert!(!nan_c3.checks.iter().find(|c| c.id == "C3").unwrap().passed, "M1: NaN G_c must fail C3");
+    assert!(
+        !nan_c3.checks.iter().find(|c| c.id == "C3").unwrap().passed,
+        "M1: NaN G_c must fail C3"
+    );
     assert!(!nan_c3.all_passed, "M1: NaN G_c must fail all_passed");
 
     // L1: folded_delay_samples must equal round(delay*fs) + round(bulk*fs) even when both have .4 fractions!
@@ -364,7 +409,10 @@ fn review2_m1_l1_l5_criteria_nan_c6_summary_folded_delay_and_opt_validate() {
         min_score_improvement: -0.05,
         ..OptimizeConfig::default()
     };
-    assert!(bad_opt.validate().is_err(), "L5: negative min_score_improvement must be rejected");
+    assert!(
+        bad_opt.validate().is_err(),
+        "L5: negative min_score_improvement must be rejected"
+    );
 
     // RC10: ExportOptions::default() must guard existing directories from clobbering unrelated report.md.
     assert!(ExportOptions::default().guard_existing_dir);
@@ -374,7 +422,10 @@ fn review2_m1_l1_l5_criteria_nan_c6_summary_folded_delay_and_opt_validate() {
     fs::create_dir_all(&foreign).unwrap();
     fs::write(foreign.join("report.md"), "# Unrelated notes\n").unwrap();
     let res_rc10 = export_room_profile(&foreign, "test", &design, &cfg, WavOutputFormat::Float64);
-    assert!(res_rc10.is_err(), "RC10: default export_room_profile must refuse unrelated report.md");
+    assert!(
+        res_rc10.is_err(),
+        "RC10: default export_room_profile must refuse unrelated report.md"
+    );
     let _ = fs::remove_dir_all(&foreign);
 }
 

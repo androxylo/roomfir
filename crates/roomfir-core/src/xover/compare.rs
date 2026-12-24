@@ -108,15 +108,7 @@ pub fn compare_measurements(
     let mut reasons = comparability_issues.clone();
     if !reasons.is_empty() && !force {
         let comp = build_not_comparable(
-            store,
-            &meta_a,
-            &meta_b,
-            &dig_a,
-            &dig_b,
-            state_diff,
-            rationale,
-            reasons,
-            actor,
+            store, &meta_a, &meta_b, &dig_a, &dig_b, state_diff, rationale, reasons, actor,
         )?;
         return Ok(comp);
     }
@@ -265,15 +257,7 @@ pub fn compare_measurements(
                 missing.push(format!("null_test not evaluated for {}", meta_b.id));
             }
             return build_not_comparable(
-                store,
-                &meta_a,
-                &meta_b,
-                &dig_a,
-                &dig_b,
-                state_diff,
-                rationale,
-                missing,
-                actor,
+                store, &meta_a, &meta_b, &dig_a, &dig_b, state_diff, rationale, missing, actor,
             );
         }
     } else {
@@ -321,13 +305,17 @@ pub fn compare_measurements(
                 .iter()
                 .filter(|x| x.between[0] == cw)
                 .map(|x| x.target_hz)
-                .fold(None, |acc: Option<f64>, f| Some(acc.map_or(f, |a| a.max(f))));
+                .fold(None, |acc: Option<f64>, f| {
+                    Some(acc.map_or(f, |a| a.max(f)))
+                });
             let min_lower_xo = project
                 .crossovers
                 .iter()
                 .filter(|x| x.between[1] == cw)
                 .map(|x| x.target_hz)
-                .fold(None, |acc: Option<f64>, f| Some(acc.map_or(f, |a| a.min(f))));
+                .fold(None, |acc: Option<f64>, f| {
+                    Some(acc.map_or(f, |a| a.min(f)))
+                });
             if let Some(hi_xo) = max_upper_xo
                 && band.range_hz[0] >= hi_xo * 2.5
             {
@@ -352,9 +340,13 @@ pub fn compare_measurements(
                 ..band.clone()
             };
             let thresh = threshold_for_band(&eff_band);
-            let Some(stats_a) =
-                band_target_stats(&curves_a, &eff_band, &project, dig_a.facts.ref_level_db, 0.0)
-            else {
+            let Some(stats_a) = band_target_stats(
+                &curves_a,
+                &eff_band,
+                &project,
+                dig_a.facts.ref_level_db,
+                0.0,
+            ) else {
                 continue;
             };
             let Some(stats_b_raw) = band_target_stats(
@@ -367,8 +359,14 @@ pub fn compare_measurements(
                 continue;
             };
             let stats_b_shape = if is_single_driver {
-                band_target_stats(&curves_b, &eff_band, &project, dig_b.facts.ref_level_db, 0.0)
-                    .unwrap_or_else(|| stats_b_raw.clone())
+                band_target_stats(
+                    &curves_b,
+                    &eff_band,
+                    &project,
+                    dig_b.facts.ref_level_db,
+                    0.0,
+                )
+                .unwrap_or_else(|| stats_b_raw.clone())
             } else {
                 stats_b_raw.clone()
             };
@@ -508,7 +506,10 @@ pub fn compare_measurements(
 
     // Polarity-change sanity check (§7.5)
     if let Some(ref sd) = state_diff
-        && sd.ops.iter().any(|op| matches!(op, ChangeOp::SetPolarity { .. }))
+        && sd
+            .ops
+            .iter()
+            .any(|op| matches!(op, ChangeOp::SetPolarity { .. }))
         && meta_a.kind == MeasurementKind::Summed
     {
         let xo_changed = band_deltas
@@ -648,16 +649,22 @@ pub fn compare_measurements(
         problems,
     };
 
-    let yaml = serde_yaml::to_string(&comp)
-        .map_err(|e| format!("serialize comparison {cid}: {e}"))?;
-    atomic_write_str(&store.root().join("comparisons").join(format!("{cid}.yaml")), &yaml)?;
+    let yaml =
+        serde_yaml::to_string(&comp).map_err(|e| format!("serialize comparison {cid}: {e}"))?;
+    atomic_write_str(
+        &store.root().join("comparisons").join(format!("{cid}.yaml")),
+        &yaml,
+    )?;
 
     store.append_journal_unlocked(&JournalEvent::new(
         "comparison_created",
         actor,
         Some(meta_a.side),
         Some(cid.clone()),
-        format!("{cid}: {} vs {} -> {:?}", meta_a.id, meta_b.id, comp.verdict),
+        format!(
+            "{cid}: {} vs {} -> {:?}",
+            meta_a.id, meta_b.id, comp.verdict
+        ),
     ))?;
 
     let cmp_rel = format!("comparisons/{cid}.yaml");
@@ -722,7 +729,9 @@ pub fn evaluate_iteration_verdict(
                 && x.position == position
                 && matches!(
                     x.kind,
-                    MeasurementKind::Summed | MeasurementKind::NullReverse | MeasurementKind::PairSum
+                    MeasurementKind::Summed
+                        | MeasurementKind::NullReverse
+                        | MeasurementKind::PairSum
                 )
                 && x.fir.is_none() // D-12: exclude post-FIR measurements from passive verdicts
         }) {
@@ -908,7 +917,10 @@ fn check_comparability(
         reasons.push(format!("different kinds ({:?} vs {:?})", a.kind, b.kind));
     }
     if a.position != b.position {
-        reasons.push(format!("different positions ('{}' vs '{}')", a.position, b.position));
+        reasons.push(format!(
+            "different positions ('{}' vs '{}')",
+            a.position, b.position
+        ));
     }
     // D-5: compare active_ways as canonical sets, not ordered lists.
     let ways_a: BTreeSet<&str> = a.active_ways.iter().map(String::as_str).collect();
@@ -921,8 +933,10 @@ fn check_comparability(
     }
     // D2-4 / D3-1: reject crossover mismatch ONLY for crossover-specific kinds (NullReverse, PairSum).
     // For Summed/single-driver kinds, `crossover` is optional metadata and must not block comparison.
-    if matches!(a.kind, MeasurementKind::NullReverse | MeasurementKind::PairSum)
-        && a.crossover != b.crossover
+    if matches!(
+        a.kind,
+        MeasurementKind::NullReverse | MeasurementKind::PairSum
+    ) && a.crossover != b.crossover
         && (a.crossover.is_some() || b.crossover.is_some())
     {
         reasons.push(format!(
@@ -940,7 +954,8 @@ fn check_comparability(
     // G3-4 / D3-9: Reject cross-rig / cross-gate / cross-timing / cross-config comparisons unless forced.
     match (&a.gating, &b.gating) {
         (Some(ga), Some(gb)) => {
-            let ratio = (ga.window_ms - gb.window_ms).abs() / ga.window_ms.max(gb.window_ms).max(0.1);
+            let ratio =
+                (ga.window_ms - gb.window_ms).abs() / ga.window_ms.max(gb.window_ms).max(0.1);
             if ratio > 0.15 {
                 reasons.push(format!(
                     "different gating windows ({:.2} ms vs {:.2} ms)",
@@ -1025,10 +1040,15 @@ fn check_comparability(
         }
     }
     let diff_has_polarity = state_diff
-        .map(|sd| sd.ops.iter().any(|op| matches!(op, ChangeOp::SetPolarity { .. })))
+        .map(|sd| {
+            sd.ops
+                .iter()
+                .any(|op| matches!(op, ChangeOp::SetPolarity { .. }))
+        })
         .unwrap_or(false);
     if a.effective_polarity != b.effective_polarity && !diff_has_polarity {
-        reasons.push("effective polarity pattern differs without a set_polarity state op".to_string());
+        reasons
+            .push("effective polarity pattern differs without a set_polarity state op".to_string());
     }
     reasons
 }
@@ -1084,9 +1104,12 @@ fn build_not_comparable(
         anomalies: Vec::new(),
         problems: ProblemsDelta::default(),
     };
-    let yaml = serde_yaml::to_string(&comp)
-        .map_err(|e| format!("serialize comparison {cid}: {e}"))?;
-    atomic_write_str(&store.root().join("comparisons").join(format!("{cid}.yaml")), &yaml)?;
+    let yaml =
+        serde_yaml::to_string(&comp).map_err(|e| format!("serialize comparison {cid}: {e}"))?;
+    atomic_write_str(
+        &store.root().join("comparisons").join(format!("{cid}.yaml")),
+        &yaml,
+    )?;
     let cmp_rel = format!("comparisons/{cid}.yaml");
     let commit = auto_commit_project_paths(
         store.root(),
@@ -1190,10 +1213,7 @@ fn choose_normalization_band(
 fn compute_normalization(a: &CurvesTable, b: &CurvesTable, band: &BandSpec) -> (f64, f64) {
     let mut diffs = Vec::new();
     for (ra, rb) in a.rows.iter().zip(b.rows.iter()) {
-        if ra.valid
-            && rb.valid
-            && ra.freq_hz >= band.range_hz[0]
-            && ra.freq_hz <= band.range_hz[1]
+        if ra.valid && rb.valid && ra.freq_hz >= band.range_hz[0] && ra.freq_hz <= band.range_hz[1]
         {
             let d = ra.spl_db_s6 - rb.spl_db_s6;
             if d.is_finite() {
@@ -1319,7 +1339,10 @@ fn evaluate_expectation(
         };
         return Some(HypothesisCheckItem {
             expectation: format!("null_depth_db {:?}", exp.direction),
-            observed: format!("{delta:+.1} dB ({:.1} -> {:.1} dB)", na.null_depth_db, nb.null_depth_db),
+            observed: format!(
+                "{delta:+.1} dB ({:.1} -> {:.1} dB)",
+                na.null_depth_db, nb.null_depth_db
+            ),
             result: res,
         });
     }
@@ -1331,7 +1354,10 @@ fn evaluate_expectation(
     );
     if !known_response_metric {
         return Some(HypothesisCheckItem {
-            expectation: format!("{} {} {:?}", exp.measurement_kind, exp.metric, exp.direction),
+            expectation: format!(
+                "{} {} {:?}",
+                exp.measurement_kind, exp.metric, exp.direction
+            ),
             observed: format!("unsupported expectation metric '{}'", exp.metric),
             result: HypothesisResult::NotMet,
         });

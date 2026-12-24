@@ -31,10 +31,16 @@ fn config_toml_roundtrip_and_validation() {
     // Reject invalid bounds and unknown TOML keys (M5).
     assert!(RoomfirConfig::from_toml_str("[design]\nmax_boost_db = -1.0\n").is_err());
     assert!(RoomfirConfig::from_toml_str("[design]\ntaps = 12345\n").is_err());
-    assert!(RoomfirConfig::from_toml_str("[penalties]\nmax_total_annoyance_penalty_db = 25.0\n").is_err());
+    assert!(
+        RoomfirConfig::from_toml_str("[penalties]\nmax_total_annoyance_penalty_db = 25.0\n")
+            .is_err()
+    );
     assert!(RoomfirConfig::from_toml_str("[design]\nmax_boost = 12.0\n").is_err()); // typo rejected!
     assert!(RoomfirConfig::from_toml_str("[penalties]\nmax_bass_resonance_penalty_db = 5.0\nmax_total_annoyance_penalty_db = 3.0\n").is_err());
-    assert!(RoomfirConfig::from_toml_str("[fdw]\nmin_window_ms = 50.0\nmax_window_ms = 10.0\n").is_err());
+    assert!(
+        RoomfirConfig::from_toml_str("[fdw]\nmin_window_ms = 50.0\nmax_window_ms = 10.0\n")
+            .is_err()
+    );
 }
 
 #[test]
@@ -262,7 +268,8 @@ fn make_ir_meas(label: &str, ch: Channel, sr: u32, ir: Vec<f64>) -> Measurement 
 }
 
 #[test]
-fn asymmetric_sub100_targets_let_capable_speaker_play_40hz_and_compensate_omni_sum_while_matching_above_100hz() {
+fn asymmetric_sub100_targets_let_capable_speaker_play_40hz_and_compensate_omni_sum_while_matching_above_100hz()
+ {
     let sr = 48_000_u32;
     let len = 16_384_usize;
     let peak = 256_usize;
@@ -306,8 +313,14 @@ fn asymmetric_sub100_targets_let_capable_speaker_play_40hz_and_compensate_omni_s
             diff < 0.05,
             "targets must match above 100 Hz at {f} Hz (diff={diff:.3} dB)"
         );
-        assert_eq!(design.inspection.left_target.omni_bass_compensation_db[i], 0.0);
-        assert_eq!(design.inspection.right_target.omni_bass_compensation_db[i], 0.0);
+        assert_eq!(
+            design.inspection.left_target.omni_bass_compensation_db[i],
+            0.0
+        );
+        assert_eq!(
+            design.inspection.right_target.omni_bass_compensation_db[i],
+            0.0
+        );
     }
 
     // 3. At 40 Hz (< 100 Hz omnidirectional bass): Left stays >= 100 Hz target (+ omni compensation),
@@ -330,7 +343,10 @@ fn asymmetric_sub100_targets_let_capable_speaker_play_40hz_and_compensate_omni_s
         "Left should receive omnidirectional bass-sum compensation at 40 Hz, got {:.2} dB",
         design.inspection.left_target.omni_bass_compensation_db[i40]
     );
-    assert_eq!(design.inspection.right_target.omni_bass_compensation_db[i40], 0.0);
+    assert_eq!(
+        design.inspection.right_target.omni_bass_compensation_db[i40],
+        0.0
+    );
     assert!(
         design.right_correction.correction_db[i40] <= 0.05,
         "Right must NOT boost below its rolloff at 40 Hz, got {:+.2} dB",
@@ -387,7 +403,10 @@ fn asymmetric_sub100_targets_let_capable_speaker_play_40hz_and_compensate_omni_s
     assert!(svg.contains("100 Hz Omni Bass Split"));
     assert!(svg.contains("Left Target"));
     assert!(svg.contains("Right Target (&lt;100Hz)"));
-    assert!(!svg.contains("Right Target (<100Hz)"), "SVG XML must escape '<' in legend text");
+    assert!(
+        !svg.contains("Right Target (<100Hz)"),
+        "SVG XML must escape '<' in legend text"
+    );
     let md = std::fs::read_to_string(tmp.join("speakers_room_report.md")).expect("read md");
     assert!(md.contains("Asymmetric Sub-100 Hz Omnidirectional Bass Targets"));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -495,14 +514,22 @@ fn local_rs225_2_mdat_builds_bounded_adaptive_targets() {
         let ir = m.ir.as_ref().unwrap();
         let sr = m.sample_rate_hz.unwrap();
         let arr = find_direct_arrival(ir, m.ir_peak_index).unwrap();
-        let fdw = compute_fdw_spectrum(ir, sr, arr.peak_index, &grid, &FdwConfig::default())
-            .unwrap();
-        let decay = analyze_decay(ir, sr, arr.peak_index, &grid, &DecayConfig::default())
-            .unwrap();
-        let bass = analyze_bass(&fdw.freqs_hz, &fdw.mag_db, Some(&decay), &ResonanceConfig::default())
-            .unwrap();
-        let harm = analyze_harmonics(m.distortion.as_ref().unwrap(), &grid, &HarmonicConfig::default())
-            .unwrap();
+        let fdw =
+            compute_fdw_spectrum(ir, sr, arr.peak_index, &grid, &FdwConfig::default()).unwrap();
+        let decay = analyze_decay(ir, sr, arr.peak_index, &grid, &DecayConfig::default()).unwrap();
+        let bass = analyze_bass(
+            &fdw.freqs_hz,
+            &fdw.mag_db,
+            Some(&decay),
+            &ResonanceConfig::default(),
+        )
+        .unwrap();
+        let harm = analyze_harmonics(
+            m.distortion.as_ref().unwrap(),
+            &grid,
+            &HarmonicConfig::default(),
+        )
+        .unwrap();
         let target = build_adaptive_target(
             &grid.freqs_hz,
             &bass,
@@ -514,7 +541,11 @@ fn local_rs225_2_mdat_builds_bounded_adaptive_targets() {
         )
         .unwrap();
 
-        let min_pen = target.total_penalty_db.iter().copied().fold(0.0_f64, f64::min);
+        let min_pen = target
+            .total_penalty_db
+            .iter()
+            .copied()
+            .fold(0.0_f64, f64::min);
         assert!(min_pen < -1.0 && min_pen >= -cfg.penalties.max_total_annoyance_penalty_db - 1e-9);
         assert_eq!(target.max_boost_cap_db[grid.nearest_index(25.0)], 0.0);
         if let Some(res) = bass.primary_resonance {

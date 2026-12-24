@@ -79,12 +79,14 @@ fn edge_or_random(rng: &mut XorShift, lo: f64, hi: f64) -> f64 {
 }
 
 fn tmp_dir(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "roomfir_review_rt_{tag}_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    )
-    .replace(['(', ')', ' '], "_"));
+    let p = std::env::temp_dir().join(
+        format!(
+            "roomfir_review_rt_{tag}_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )
+        .replace(['(', ')', ' '], "_"),
+    );
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
@@ -147,10 +149,24 @@ fn review_curves_csv_roundtrip_generated_edge_values() {
             assert!(same_f64(quant(a.spl_db, 2), b.spl_db), "{ctx} spl");
             assert!(same_f64(quant(a.spl_db_s6, 2), b.spl_db_s6), "{ctx} spl_s6");
             assert!(same_f64(quant(a.phase_deg, 1), b.phase_deg), "{ctx} phase");
-            assert!(same_f64(quant(a.minphase_deg, 1), b.minphase_deg), "{ctx} minphase");
-            assert!(same_f64(quant(a.phase_unwrapped_deg, 1), b.phase_unwrapped_deg), "{ctx} unwrapped");
-            assert!(same_f64(quant(a.excess_gd_ms, 3), b.excess_gd_ms), "{ctx} gd");
-            for (x, y) in [(a.h2_dbc, b.h2_dbc), (a.h3_dbc, b.h3_dbc), (a.thd_pct, b.thd_pct), (a.noise_db, b.noise_db)] {
+            assert!(
+                same_f64(quant(a.minphase_deg, 1), b.minphase_deg),
+                "{ctx} minphase"
+            );
+            assert!(
+                same_f64(quant(a.phase_unwrapped_deg, 1), b.phase_unwrapped_deg),
+                "{ctx} unwrapped"
+            );
+            assert!(
+                same_f64(quant(a.excess_gd_ms, 3), b.excess_gd_ms),
+                "{ctx} gd"
+            );
+            for (x, y) in [
+                (a.h2_dbc, b.h2_dbc),
+                (a.h3_dbc, b.h3_dbc),
+                (a.thd_pct, b.thd_pct),
+                (a.noise_db, b.noise_db),
+            ] {
                 match (x, y) {
                     (None, None) => {}
                     (Some(x), Some(y)) => assert!(same_f64(quant(x, 2), y), "{ctx} opt"),
@@ -161,8 +177,16 @@ fn review_curves_csv_roundtrip_generated_edge_values() {
         }
         // decode -> encode must be byte-stable (quantization is idempotent).
         // (phase_ref is trimmed on parse, so compare against the trimmed encoding.)
-        let expect_csv = CurvesTable { phase_ref: phase_ref.trim().to_string(), rows: table.rows.clone() }.to_csv();
-        assert_eq!(back.to_csv(), expect_csv, "case {case}: decode->encode not byte-equal");
+        let expect_csv = CurvesTable {
+            phase_ref: phase_ref.trim().to_string(),
+            rows: table.rows.clone(),
+        }
+        .to_csv();
+        assert_eq!(
+            back.to_csv(),
+            expect_csv,
+            "case {case}: decode->encode not byte-equal"
+        );
     }
 }
 
@@ -184,10 +208,16 @@ fn review_curves_csv_nonfinite_required_columns_roundtrip() {
             noise_db: None,
             valid: false,
         };
-        let t = CurvesTable { phase_ref: "own_peak".into(), rows: vec![row] };
+        let t = CurvesTable {
+            phase_ref: "own_peak".into(),
+            rows: vec![row],
+        };
         let back = CurvesTable::from_csv(&t.to_csv()).expect("non-finite values must parse back");
         let r = back.rows[0];
-        assert!(same_f64(r.spl_db, v) && same_f64(r.excess_gd_ms, v), "{v}: {r:?}");
+        assert!(
+            same_f64(r.spl_db, v) && same_f64(r.excess_gd_ms, v),
+            "{v}: {r:?}"
+        );
         // Documented lossy behaviour: non-finite optional columns are stored as blank (None).
         assert_eq!(r.h2_dbc, None);
     }
@@ -199,14 +229,34 @@ fn review_curves_csv_nonfinite_required_columns_roundtrip() {
 fn review_mono_f32_wav_encode_load_roundtrip_generated() {
     let dir = tmp_dir("mono_wav");
     let mut rng = XorShift::new(42);
-    for (case, &rate) in [44_100u32, 48_000, 96_000, 192_000, 352_800, 384_000, 1, u32::MAX / 8]
-        .iter()
-        .enumerate()
+    for (case, &rate) in [
+        44_100u32,
+        48_000,
+        96_000,
+        192_000,
+        352_800,
+        384_000,
+        1,
+        u32::MAX / 8,
+    ]
+    .iter()
+    .enumerate()
     {
         let n = 1 + rng.below(4096);
         let mut samples: Vec<f64> = (0..n).map(|_| rng.range(-1.0, 1.0)).collect();
         // Boundary sample values.
-        let edges = [0.0, -0.0, 1.0, -1.0, 1e-40, -1e-45, 32767.0 / 32768.0, -1.0 + 1e-9, 1.5, -2.0];
+        let edges = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            1e-40,
+            -1e-45,
+            32767.0 / 32768.0,
+            -1.0 + 1e-9,
+            1.5,
+            -2.0,
+        ];
         for (i, e) in edges.iter().enumerate() {
             if i < samples.len() {
                 samples[i] = *e;
@@ -220,12 +270,20 @@ fn review_mono_f32_wav_encode_load_roundtrip_generated() {
         assert_eq!(w.samples.len(), samples.len());
         for (i, (a, b)) in samples.iter().zip(w.samples.iter()).enumerate() {
             let expect = *a as f32 as f64;
-            assert_eq!(expect.to_bits(), b.to_bits(), "rate {rate} sample {i}: {a} -> {b}");
+            assert_eq!(
+                expect.to_bits(),
+                b.to_bits(),
+                "rate {rate} sample {i}: {a} -> {b}"
+            );
         }
         let m = load_ir_wav(&p, None, false).unwrap();
         assert_eq!(m.ir.as_deref().map(|v| v.len()), Some(samples.len()));
         // byte stability: re-encode decoded samples gives identical file.
-        assert_eq!(encode_mono_f32_wav_bytes(rate, &w.samples).unwrap(), bytes, "re-encode byte equality");
+        assert_eq!(
+            encode_mono_f32_wav_bytes(rate, &w.samples).unwrap(),
+            bytes,
+            "re-encode byte equality"
+        );
     }
 }
 
@@ -249,7 +307,9 @@ fn review_mono_f32_wav_encoder_output_is_always_loadable() {
                 let p = dir.join(format!("{name}.wav"));
                 std::fs::write(&p, bytes).unwrap();
                 load_mono_wav(&p).unwrap_or_else(|e| {
-                    panic!("{name}: encode_mono_f32_wav_bytes returned Ok but loader rejected it: {e}")
+                    panic!(
+                        "{name}: encode_mono_f32_wav_bytes returned Ok but loader rejected it: {e}"
+                    )
                 });
                 panic!("{name}: expected encode_mono_f32_wav_bytes to reject invalid input");
             }
@@ -265,16 +325,23 @@ fn review_stereo_fir_wav_export_roundtrip_float32_float64() {
     let mut rng = XorShift::new(7);
     for case in 0..12 {
         let n = 1 + rng.below(8192);
-        let mut l: Vec<f64> = (0..n).map(|_| rng.range(-1.0, 1.0) * 10f64.powf(rng.range(-12.0, 1.0))).collect();
+        let mut l: Vec<f64> = (0..n)
+            .map(|_| rng.range(-1.0, 1.0) * 10f64.powf(rng.range(-12.0, 1.0)))
+            .collect();
         let mut r: Vec<f64> = (0..n).map(|_| rng.range(-1.0, 1.0)).collect();
-        let edges = [0.0, -0.0, 1.0, -1.0, 5e-324, -1e-310, 1e-45, 3.0e38, -3.0e38, 1e-300];
+        let edges = [
+            0.0, -0.0, 1.0, -1.0, 5e-324, -1e-310, 1e-45, 3.0e38, -3.0e38, 1e-300,
+        ];
         for (i, e) in edges.iter().enumerate() {
             if i < n {
                 l[i] = *e;
                 r[n - 1 - i] = -*e;
             }
         }
-        for (fmt, rate) in [(WavOutputFormat::Float64, 384_000u32), (WavOutputFormat::Float32, 352_800u32)] {
+        for (fmt, rate) in [
+            (WavOutputFormat::Float64, 384_000u32),
+            (WavOutputFormat::Float32, 352_800u32),
+        ] {
             let p = dir.join(format!("c{case}_{fmt:?}.wav"));
             write_stereo_wav(&p, rate, &l, &r, fmt).unwrap();
             let w = load_stereo_wav(&p).unwrap_or_else(|e| panic!("case {case} {fmt:?}: {e}"));
@@ -285,8 +352,16 @@ fn review_stereo_fir_wav_export_roundtrip_float32_float64() {
                     WavOutputFormat::Float64 => (l[i], r[i]),
                     WavOutputFormat::Float32 => (l[i] as f32 as f64, r[i] as f32 as f64),
                 };
-                assert_eq!(el.to_bits(), w.left[i].to_bits(), "case {case} {fmt:?} L[{i}]");
-                assert_eq!(er.to_bits(), w.right[i].to_bits(), "case {case} {fmt:?} R[{i}]");
+                assert_eq!(
+                    el.to_bits(),
+                    w.left[i].to_bits(),
+                    "case {case} {fmt:?} L[{i}]"
+                );
+                assert_eq!(
+                    er.to_bits(),
+                    w.right[i].to_bits(),
+                    "case {case} {fmt:?} R[{i}]"
+                );
             }
             // decode -> encode byte equality
             let p2 = dir.join(format!("c{case}_{fmt:?}_re.wav"));
@@ -344,7 +419,11 @@ fn review_config_toml_roundtrip_generated() {
     for case in 0..60 {
         let mut cfg = RoomfirConfig::default();
         let pick = |rng: &mut XorShift| -> Option<String> {
-            if rng.below(3) == 0 { None } else { Some(strs[rng.below(strs.len())].clone()) }
+            if rng.below(3) == 0 {
+                None
+            } else {
+                Some(strs[rng.below(strs.len())].clone())
+            }
         };
         cfg.calibration.direct_path = pick(&mut rng);
         cfg.calibration.vertical_path = pick(&mut rng);
@@ -352,7 +431,13 @@ fn review_config_toml_roundtrip_generated() {
         cfg.verify.cal_direct_path = pick(&mut rng);
         cfg.verify.cal_vertical_path = pick(&mut rng);
         cfg.xo.projects_root = pick(&mut rng);
-        cfg.fdw.cycles = [200.0, 1e-300, f64::MIN_POSITIVE, 5e-324, rng.range(0.1, 200.0)][rng.below(5)];
+        cfg.fdw.cycles = [
+            200.0,
+            1e-300,
+            f64::MIN_POSITIVE,
+            5e-324,
+            rng.range(0.1, 200.0),
+        ][rng.below(5)];
         cfg.fdw.min_window_ms = rng.range(0.01, 10.0);
         cfg.fdw.max_window_ms = cfg.fdw.min_window_ms + rng.range(1e-9, 1000.0);
         cfg.target.bass_bump_db = [-0.0, 0.0, rng.range(0.0, 6.0)][rng.below(3)];
@@ -365,15 +450,30 @@ fn review_config_toml_roundtrip_generated() {
                 surface_absorption: [0.0, 0.999_999_999, 0.15][rng.below(3)],
             });
         }
-        cfg.validate().unwrap_or_else(|e| panic!("case {case}: generator produced invalid config: {e}"));
-        let text = cfg.to_toml_string().unwrap_or_else(|e| panic!("case {case}: serialize: {e}"));
+        cfg.validate()
+            .unwrap_or_else(|e| panic!("case {case}: generator produced invalid config: {e}"));
+        let text = cfg
+            .to_toml_string()
+            .unwrap_or_else(|e| panic!("case {case}: serialize: {e}"));
         let back = RoomfirConfig::from_toml_str(&text)
             .unwrap_or_else(|e| panic!("case {case}: parse: {e}\n{text}"));
         assert_eq!(back, cfg, "case {case}: value roundtrip\n{text}");
         // bit-exact floats (PartialEq treats -0.0 == 0.0)
-        assert_eq!(back.target.bass_bump_db.to_bits(), cfg.target.bass_bump_db.to_bits(), "case {case}: -0.0");
-        assert_eq!(back.fdw.cycles.to_bits(), cfg.fdw.cycles.to_bits(), "case {case}: subnormal");
-        assert_eq!(back.to_toml_string().unwrap(), text, "case {case}: decode->encode byte equality");
+        assert_eq!(
+            back.target.bass_bump_db.to_bits(),
+            cfg.target.bass_bump_db.to_bits(),
+            "case {case}: -0.0"
+        );
+        assert_eq!(
+            back.fdw.cycles.to_bits(),
+            cfg.fdw.cycles.to_bits(),
+            "case {case}: subnormal"
+        );
+        assert_eq!(
+            back.to_toml_string().unwrap(),
+            text,
+            "case {case}: decode->encode byte equality"
+        );
     }
 }
 
@@ -390,7 +490,10 @@ fn review_config_load_from_disk_roundtrip_resolves_relative_paths_once() {
         loaded.calibration.direct_path.as_deref().map(PathBuf::from),
         Some(dir.join("cal/ümik 0°.txt"))
     );
-    assert_eq!(loaded.xo.projects_root, cfg.xo.projects_root, "absolute paths untouched");
+    assert_eq!(
+        loaded.xo.projects_root, cfg.xo.projects_root,
+        "absolute paths untouched"
+    );
     // save the loaded (now absolute) config and load again: must be a fixed point.
     std::fs::write(&p, loaded.to_toml_string().unwrap()).unwrap();
     let again = RoomfirConfig::load(&p).unwrap();
@@ -417,18 +520,28 @@ fn review_rew_target_txt_render_parse_roundtrip_generated() {
         let f0 = rng.range(1.0, 20.0);
         let ratio = 2f64.powf(1.0 / [12.0, 24.0, 48.0, 96.0][rng.below(4)]);
         let freqs: Vec<f64> = (0..n).map(|i| f0 * ratio.powi(i as i32)).collect();
-        let db: Vec<f64> = (0..n).map(|_| edge_or_random(&mut rng, -40.0, 20.0).clamp(-1e6, 1e6)).collect();
+        let db: Vec<f64> = (0..n)
+            .map(|_| edge_or_random(&mut rng, -40.0, 20.0).clamp(-1e6, 1e6))
+            .collect();
         let txt = render_rew_txt("Left adaptive target ü", &freqs, &db);
         let (pf, pd) = parse_rew_target_txt(&txt).unwrap_or_else(|e| panic!("case {case}: {e}"));
         assert_eq!(pf.len(), n, "case {case}: target parser row count");
-        let fr = parse_fr_txt(&txt, "review").unwrap_or_else(|e| panic!("case {case}: parse_fr_txt: {e}"));
+        let fr = parse_fr_txt(&txt, "review")
+            .unwrap_or_else(|e| panic!("case {case}: parse_fr_txt: {e}"));
         assert_eq!(fr.freqs_hz.len(), n, "case {case}: fr parser row count");
         for i in 0..n {
             assert!(same_f64(pf[i], quant(freqs[i], 4)), "case {case} f[{i}]");
             assert!(same_f64(pd[i], quant(db[i], 4)), "case {case} db[{i}]");
-            assert!(same_f64(fr.spl_db[i], quant(db[i], 4)), "case {case} fr db[{i}]");
+            assert!(
+                same_f64(fr.spl_db[i], quant(db[i], 4)),
+                "case {case} fr db[{i}]"
+            );
         }
-        assert_eq!(render_rew_txt("Left adaptive target ü", &pf, &pd), txt, "case {case}: byte-stable");
+        assert_eq!(
+            render_rew_txt("Left adaptive target ü", &pf, &pd),
+            txt,
+            "case {case}: byte-stable"
+        );
     }
 }
 
@@ -477,10 +590,15 @@ fn review_units_canonical_string_parse_roundtrip_generated() {
         } else {
             "precision"
         };
-        let e = summary.entry(format!("{kind}/{cat}")).or_insert((0, f.clone()));
+        let e = summary
+            .entry(format!("{kind}/{cat}"))
+            .or_insert((0, f.clone()));
         e.0 += 1;
     }
-    assert!(failures.is_empty(), "unit canonical roundtrip failures (count, first example): {summary:#?}");
+    assert!(
+        failures.is_empty(),
+        "unit canonical roundtrip failures (count, first example): {summary:#?}"
+    );
 }
 
 // ---------------------------------------------------------------- Java modified UTF-8 (mdat strings)
@@ -516,24 +634,34 @@ fn review_modified_utf8_encode_decode_roundtrip_generated() {
         "\u{feff}\u{fffd}",
     ];
     for s in fixed {
-        assert_eq!(decode_modified_utf8(&encode_modified_utf8(s)), s, "fixed {s:?}");
+        assert_eq!(
+            decode_modified_utf8(&encode_modified_utf8(s)),
+            s,
+            "fixed {s:?}"
+        );
     }
     for case in 0..500 {
         let len = rng.below(64);
         let s: String = (0..len)
-            .map(|_| loop {
-                let cp = match rng.below(4) {
-                    0 => rng.below(0x80) as u32,
-                    1 => rng.below(0x800) as u32,
-                    2 => rng.below(0x10000) as u32,
-                    _ => 0x10000 + rng.below(0x100000) as u32,
-                };
-                if let Some(c) = char::from_u32(cp) {
-                    break c;
+            .map(|_| {
+                loop {
+                    let cp = match rng.below(4) {
+                        0 => rng.below(0x80) as u32,
+                        1 => rng.below(0x800) as u32,
+                        2 => rng.below(0x10000) as u32,
+                        _ => 0x10000 + rng.below(0x100000) as u32,
+                    };
+                    if let Some(c) = char::from_u32(cp) {
+                        break c;
+                    }
                 }
             })
             .collect();
-        assert_eq!(decode_modified_utf8(&encode_modified_utf8(&s)), s, "case {case}: {s:?}");
+        assert_eq!(
+            decode_modified_utf8(&encode_modified_utf8(&s)),
+            s,
+            "case {case}: {s:?}"
+        );
     }
 }
 
@@ -547,7 +675,8 @@ fn sample_panel_experiment(metric: f64, text: &str) -> PanelExperiment {
         listener_m: [2.5, 3.5, 1.1],
         surface_absorption: 0.15,
     };
-    let plan = build_measurement_plan(Some(&geom), MeasurementPlanGoal::ReflectionCheck, &[], &[]).unwrap();
+    let plan = build_measurement_plan(Some(&geom), MeasurementPlanGoal::ReflectionCheck, &[], &[])
+        .unwrap();
     let cand = PanelCandidate {
         candidate_id: format!("r1_c1_{text}"),
         kind: TreatmentKind::BroadbandAbsorber,
@@ -596,7 +725,11 @@ fn review_panel_experiment_json_roundtrip_nasty_strings_and_edges() {
         assert_eq!(back, exp, "case {i}");
         let bytes1 = std::fs::read(&p).unwrap();
         save_panel_experiment(&p, &back).unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), bytes1, "case {i}: decode->encode byte equality");
+        assert_eq!(
+            std::fs::read(&p).unwrap(),
+            bytes1,
+            "case {i}: decode->encode byte equality"
+        );
     }
 }
 
@@ -614,7 +747,10 @@ fn review_panel_experiment_state_with_nonfinite_metric_survives_save_load() {
             failures.push(format!("{v}: {e}"));
         }
     }
-    assert!(failures.is_empty(), "saved panel experiment cannot be re-loaded: {failures:?}");
+    assert!(
+        failures.is_empty(),
+        "saved panel experiment cannot be re-loaded: {failures:?}"
+    );
 }
 
 #[test]
@@ -632,7 +768,8 @@ fn review_panel_metrics_can_be_nonfinite_from_real_irs() {
         listener_m: [2.5, 3.5, 1.1],
         surface_absorption: 0.15,
     };
-    match evaluate_panel_candidate_from_irs(&ir, &ir, &ir, &ir, sr, &geom, &exp.candidates[0], 0.0) {
+    match evaluate_panel_candidate_from_irs(&ir, &ir, &ir, &ir, sr, &geom, &exp.candidates[0], 0.0)
+    {
         Ok(m) => eprintln!("REVIEW probe metrics for silent-tail IRs: {m:?}"),
         Err(e) => eprintln!("REVIEW probe error for silent-tail IRs: {e}"),
     }
@@ -641,7 +778,8 @@ fn review_panel_metrics_can_be_nonfinite_from_real_irs() {
 // ---------------------------------------------------------------- speakers_room_report.json
 
 fn sample_report_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/room_report/speakers_room_report.json")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../samples/room_report/speakers_room_report.json")
 }
 
 #[test]
@@ -651,9 +789,16 @@ fn review_room_report_json_sample_decode_encode_roundtrip() {
     let re = serde_json::to_string_pretty(&data).unwrap();
     let v1: serde_json::Value = serde_json::from_str(&text).unwrap();
     let v2: serde_json::Value = serde_json::from_str(&re).unwrap();
-    assert_eq!(v1, v2, "decode->encode changed the published sample report JSON");
+    assert_eq!(
+        v1, v2,
+        "decode->encode changed the published sample report JSON"
+    );
     let data2: RoomReportData = serde_json::from_str(&re).unwrap();
-    assert_eq!(serde_json::to_string_pretty(&data2).unwrap(), re, "encode byte-stable");
+    assert_eq!(
+        serde_json::to_string_pretty(&data2).unwrap(),
+        re,
+        "encode byte-stable"
+    );
 }
 
 #[test]

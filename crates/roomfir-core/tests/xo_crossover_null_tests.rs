@@ -11,6 +11,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use roomfir_core::xover::XO_PROJECT_SCHEMA;
 use roomfir_core::xover::crossover::evaluate_crossover;
 use roomfir_core::xover::digest::{compute_and_store_digest, load_curves};
 use roomfir_core::xover::ingest::{ImportMappingItem, import_measurements};
@@ -24,21 +25,21 @@ use roomfir_core::xover::store::XoProjectStore;
 use roomfir_core::xover::timing_fit::{
     fit_relative_delay, geometric_prior_delay_s, record_timing_fit,
 };
-use roomfir_core::xover::XO_PROJECT_SCHEMA;
 
 use support::xo_synth::{
-    DriverModel, FilterAlignment, FilterSpec, GoldenScenarios, Polarity as SynthPol,
-    SessionOffset, SyntheticSpeaker, SyntheticWay, synthesize_ir, theoretical_null_depth_db,
-    write_mono_f32_wav,
+    DriverModel, FilterAlignment, FilterSpec, GoldenScenarios, Polarity as SynthPol, SessionOffset,
+    SyntheticSpeaker, SyntheticWay, synthesize_ir, theoretical_null_depth_db, write_mono_f32_wav,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "roomfir_x6_{tag}_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    )
-    .replace(['(', ')', ' '], "_"));
+    let p = std::env::temp_dir().join(
+        format!(
+            "roomfir_x6_{tag}_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )
+        .replace(['(', ')', ' '], "_"),
+    );
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
@@ -265,7 +266,11 @@ fn golden_null_tests_match_analytic_depth_freq_and_equiv_phase_error() {
         Some("tweeter"),
     );
     let nta = evaluate_null_test(&store, &na_id, Some(&sa_id), AuthorKind::Mcp).unwrap();
-    assert!(nta.null_depth_db <= -26.0, "aligned depth={:.1} dB", nta.null_depth_db);
+    assert!(
+        nta.null_depth_db <= -26.0,
+        "aligned depth={:.1} dB",
+        nta.null_depth_db
+    );
     assert_eq!(nta.meets_target, Some(true));
 
     // Scenario (e): -2 dB level mismatch at 0° phase error -> -18.82 dB
@@ -401,7 +406,11 @@ fn quadrature_bw3_handled_without_false_shallow_null_and_3way_pairwise_works() {
     );
     let nt = evaluate_null_test(&store_bw3, &nid, Some(&sid), AuthorKind::Mcp).unwrap();
     assert!(nt.quadrature_expected);
-    assert_eq!(nt.meets_target, Some(true), "BW3 N≈S must pass without false shallow_null: {nt:?}");
+    assert_eq!(
+        nt.meets_target,
+        Some(true),
+        "BW3 N≈S must pass without false shallow_null: {nt:?}"
+    );
 
     // 2. 3-way pairwise selection (X1 woofer/mid aligned, X2 mid/tweeter misaligned by 30°)
     let mut p3 = project_2way("LR4", 20.0, 5.0);
@@ -534,7 +543,8 @@ fn timing_fit_recovers_synthetic_tau_within_0_01_ms_resolves_prior_and_detects_d
     );
 
     // 1. Before importing S/N, evaluate_crossover degrades gracefully (timing_basis = None)
-    let eval_no_ref = evaluate_crossover(&store, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
+    let eval_no_ref =
+        evaluate_crossover(&store, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
     assert_eq!(eval_no_ref.summary.timing_basis, TimingBasis::None);
     assert!(eval_no_ref.summary.phase_diff_at_xo_deg.is_none());
     assert!(
@@ -565,9 +575,13 @@ fn timing_fit_recovers_synthetic_tau_within_0_01_ms_resolves_prior_and_detects_d
         Some("tweeter"),
     );
 
-    let eval_fit = evaluate_crossover(&store, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
+    let eval_fit =
+        evaluate_crossover(&store, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
     assert_eq!(eval_fit.summary.timing_basis, TimingBasis::Estimated);
-    let fit = eval_fit.timing_fit.as_ref().expect("expected timing_fit result");
+    let fit = eval_fit
+        .timing_fit
+        .as_ref()
+        .expect("expected timing_fit result");
     assert!(
         (fit.tau_ms - true_tau_ms).abs() <= 0.01,
         "fitted tau_ms={:.4} vs true {:.4} ms (residual={:.2} dB)",
@@ -622,7 +636,17 @@ fn timing_fit_recovers_synthetic_tau_within_0_01_ms_resolves_prior_and_detects_d
     let cn2 = load_curves(&store, &id_n2).unwrap();
     let proj = store.load_project().unwrap();
     let prior = geometric_prior_delay_s(&proj, "woofer", "tweeter", "P1");
-    let mut fit2 = fit_relative_delay(&cw, &ct, &cs2, Some(&cn2), Polarity::Normal, 2200.0, 0.001, prior).unwrap();
+    let mut fit2 = fit_relative_delay(
+        &cw,
+        &ct,
+        &cs2,
+        Some(&cn2),
+        Polarity::Normal,
+        2200.0,
+        0.001,
+        prior,
+    )
+    .unwrap();
     record_timing_fit(&store, Side::Left, "X1", "P1", "S0001", &mut fit2).unwrap();
     assert!(
         fit2.position_drift_detected,
@@ -794,7 +818,8 @@ fn r6_dsp_fidelity_deep_null_inverted_polarity_3way_slope_ambiguous_and_realisti
         None,
         None,
     );
-    let eval3 = evaluate_crossover(&store3, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
+    let eval3 =
+        evaluate_crossover(&store3, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
     assert!(
         eval3.summary.slope_b_db_oct.unwrap_or(0.0) >= 18.0,
         "3-way 400 Hz X1 mid HP slope_b must be >= 18 dB/oct (not 800 Hz passband), got {:?}",
@@ -815,9 +840,10 @@ fn r6_dsp_fidelity_deep_null_inverted_polarity_3way_slope_ambiguous_and_realisti
         d.baffle_position_mm = None;
         d.acoustic_depth_mm = None;
     }
-    let store_amb = XoProjectStore::init(&root_amb, "r6-amb", proj_amb, None, None, AuthorKind::Mcp)
-        .unwrap()
-        .value;
+    let store_amb =
+        XoProjectStore::init(&root_amb, "r6-amb", proj_amb, None, None, AuthorKind::Mcp)
+            .unwrap()
+            .value;
     let mut spk_amb = GoldenScenarios::lr4_aligned();
     spk_amb.ways[1].delay_s = 0.00012;
     let ir_wa = synthesize_ir(48_000, 16_384, 512, true, |f| {
@@ -829,12 +855,44 @@ fn r6_dsp_fidelity_deep_null_inverted_polarity_3way_slope_ambiguous_and_realisti
     let ir_sa = synthesize_ir(48_000, 16_384, 512, true, |f| {
         spk_amb.eval_sum(&["woofer", "tweeter"], None, f)
     });
-    let _ = import_wav_for(&store_amb, &root_amb, "wa.wav", &ir_wa, MeasurementKind::DriverSolo, vec!["woofer"], None, None);
-    let _ = import_wav_for(&store_amb, &root_amb, "ta.wav", &ir_ta, MeasurementKind::DriverSolo, vec!["tweeter"], None, None);
-    let _ = import_wav_for(&store_amb, &root_amb, "sa.wav", &ir_sa, MeasurementKind::Summed, vec!["woofer", "tweeter"], None, None);
-    let eval_amb = evaluate_crossover(&store_amb, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
+    let _ = import_wav_for(
+        &store_amb,
+        &root_amb,
+        "wa.wav",
+        &ir_wa,
+        MeasurementKind::DriverSolo,
+        vec!["woofer"],
+        None,
+        None,
+    );
+    let _ = import_wav_for(
+        &store_amb,
+        &root_amb,
+        "ta.wav",
+        &ir_ta,
+        MeasurementKind::DriverSolo,
+        vec!["tweeter"],
+        None,
+        None,
+    );
+    let _ = import_wav_for(
+        &store_amb,
+        &root_amb,
+        "sa.wav",
+        &ir_sa,
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+    );
+    let eval_amb =
+        evaluate_crossover(&store_amb, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
     assert!(
-        eval_amb.timing_fit.as_ref().map(|f| f.ambiguous).unwrap_or(false),
+        eval_amb
+            .timing_fit
+            .as_ref()
+            .map(|f| f.ambiguous)
+            .unwrap_or(false),
         "expected ambiguous timing_fit without prior or null_reverse: {:?}",
         eval_amb.timing_fit
     );
@@ -860,9 +918,16 @@ fn r6_dsp_fidelity_deep_null_inverted_polarity_3way_slope_ambiguous_and_realisti
         qes: Some(0.93),
         sensitivity_db: Some(90.5),
     });
-    let store_real = XoProjectStore::init(&root_real, "r6-real", proj_real, None, None, AuthorKind::Mcp)
-        .unwrap()
-        .value;
+    let store_real = XoProjectStore::init(
+        &root_real,
+        "r6-real",
+        proj_real,
+        None,
+        None,
+        AuthorKind::Mcp,
+    )
+    .unwrap()
+    .value;
     let spk_real = SyntheticSpeaker {
         name: "realistic_lr4".into(),
         session_offset: SessionOffset::ZERO,
@@ -907,13 +972,60 @@ fn r6_dsp_fidelity_deep_null_inverted_polarity_3way_slope_ambiguous_and_realisti
     let ir_nr = synthesize_ir(48_000, 16_384, 512, true, |f| {
         spk_real.eval_sum(&["woofer", "tweeter"], Some("tweeter"), f)
     });
-    let _ = import_wav_for(&store_real, &root_real, "wr.wav", &ir_wr, MeasurementKind::DriverSolo, vec!["woofer"], None, None);
-    let _ = import_wav_for(&store_real, &root_real, "tr.wav", &ir_tr, MeasurementKind::DriverSolo, vec!["tweeter"], None, None);
-    let _ = import_wav_for(&store_real, &root_real, "sr.wav", &ir_sr, MeasurementKind::Summed, vec!["woofer", "tweeter"], None, None);
-    let _ = import_wav_for(&store_real, &root_real, "nr.wav", &ir_nr, MeasurementKind::NullReverse, vec!["woofer", "tweeter"], Some("X1"), Some("tweeter"));
+    let _ = import_wav_for(
+        &store_real,
+        &root_real,
+        "wr.wav",
+        &ir_wr,
+        MeasurementKind::DriverSolo,
+        vec!["woofer"],
+        None,
+        None,
+    );
+    let _ = import_wav_for(
+        &store_real,
+        &root_real,
+        "tr.wav",
+        &ir_tr,
+        MeasurementKind::DriverSolo,
+        vec!["tweeter"],
+        None,
+        None,
+    );
+    let _ = import_wav_for(
+        &store_real,
+        &root_real,
+        "sr.wav",
+        &ir_sr,
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+    );
+    let _ = import_wav_for(
+        &store_real,
+        &root_real,
+        "nr.wav",
+        &ir_nr,
+        MeasurementKind::NullReverse,
+        vec!["woofer", "tweeter"],
+        Some("X1"),
+        Some("tweeter"),
+    );
 
-    let eval_real = evaluate_crossover(&store_real, Side::Left, "S0001", "X1", "P1", AuthorKind::Mcp).unwrap();
-    let fit_real = eval_real.timing_fit.as_ref().expect("expected timing fit on realistic driver");
+    let eval_real = evaluate_crossover(
+        &store_real,
+        Side::Left,
+        "S0001",
+        "X1",
+        "P1",
+        AuthorKind::Mcp,
+    )
+    .unwrap();
+    let fit_real = eval_real
+        .timing_fit
+        .as_ref()
+        .expect("expected timing fit on realistic driver");
     assert!(
         (fit_real.tau_ms - true_tau_ms).abs() <= 0.012,
         "realistic driver tau_ms={:.4} vs true {:.4} ms (residual={:.2} dB, C-3/C2-2)",
@@ -978,16 +1090,48 @@ fn r2_step4_sub_2khz_slope_none_and_hilbert_tau_invariance_across_xo_freqs() {
             },
         ],
     };
-    let ir_w = synthesize_ir(48_000, 16_384, 512, true, |f| spk.eval_sum(&["woofer"], None, f));
-    let ir_t = synthesize_ir(48_000, 16_384, 512, true, |f| spk.eval_sum(&["tweeter"], None, f));
+    let ir_w = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk.eval_sum(&["woofer"], None, f)
+    });
+    let ir_t = synthesize_ir(48_000, 16_384, 512, true, |f| {
+        spk.eval_sum(&["tweeter"], None, f)
+    });
     let ir_s = synthesize_ir(48_000, 16_384, 512, true, |f| {
         spk.eval_sum(&["woofer", "tweeter"], None, f)
     });
-    let _ = import_wav_for(&store, &root, "w16.wav", &ir_w, MeasurementKind::DriverSolo, vec!["woofer"], None, None);
-    let _ = import_wav_for(&store, &root, "t16.wav", &ir_t, MeasurementKind::DriverSolo, vec!["tweeter"], None, None);
-    let ms = import_wav_for(&store, &root, "s16.wav", &ir_s, MeasurementKind::Summed, vec!["woofer", "tweeter"], None, None);
+    let _ = import_wav_for(
+        &store,
+        &root,
+        "w16.wav",
+        &ir_w,
+        MeasurementKind::DriverSolo,
+        vec!["woofer"],
+        None,
+        None,
+    );
+    let _ = import_wav_for(
+        &store,
+        &root,
+        "t16.wav",
+        &ir_t,
+        MeasurementKind::DriverSolo,
+        vec!["tweeter"],
+        None,
+        None,
+    );
+    let ms = import_wav_for(
+        &store,
+        &root,
+        "s16.wav",
+        &ir_s,
+        MeasurementKind::Summed,
+        vec!["woofer", "tweeter"],
+        None,
+        None,
+    );
 
-    let eval = evaluate_crossover(&store, Side::Left, "S0001", "X1", "P1", AuthorKind::Cli).unwrap();
+    let eval =
+        evaluate_crossover(&store, Side::Left, "S0001", "X1", "P1", AuthorKind::Cli).unwrap();
     assert!(
         eval.summary.slope_b_db_oct.is_none(),
         "C2-1: 1600 Hz tweeter with 800 Hz D11 floor has < 0.35 oct stopband span -> slope_b must be None, got {:?}",
@@ -1049,14 +1193,45 @@ fn r2_step4_sub_2khz_slope_none_and_hilbert_tau_invariance_across_xo_freqs() {
                 },
             ],
         };
-        let iw = synthesize_ir(48_000, 16_384, 512, true, |f| sp.eval_sum(&["woofer"], None, f));
-        let it = synthesize_ir(48_000, 16_384, 512, true, |f| sp.eval_sum(&["tweeter"], None, f));
+        let iw = synthesize_ir(48_000, 16_384, 512, true, |f| {
+            sp.eval_sum(&["woofer"], None, f)
+        });
+        let it = synthesize_ir(48_000, 16_384, 512, true, |f| {
+            sp.eval_sum(&["tweeter"], None, f)
+        });
         let isum = synthesize_ir(48_000, 16_384, 512, true, |f| {
             sp.eval_sum(&["woofer", "tweeter"], None, f)
         });
-        let _ = import_wav_for(&st, &r, "w.wav", &iw, MeasurementKind::DriverSolo, vec!["woofer"], None, None);
-        let _ = import_wav_for(&st, &r, "t.wav", &it, MeasurementKind::DriverSolo, vec!["tweeter"], None, None);
-        let _ = import_wav_for(&st, &r, "s.wav", &isum, MeasurementKind::Summed, vec!["woofer", "tweeter"], None, None);
+        let _ = import_wav_for(
+            &st,
+            &r,
+            "w.wav",
+            &iw,
+            MeasurementKind::DriverSolo,
+            vec!["woofer"],
+            None,
+            None,
+        );
+        let _ = import_wav_for(
+            &st,
+            &r,
+            "t.wav",
+            &it,
+            MeasurementKind::DriverSolo,
+            vec!["tweeter"],
+            None,
+            None,
+        );
+        let _ = import_wav_for(
+            &st,
+            &r,
+            "s.wav",
+            &isum,
+            MeasurementKind::Summed,
+            vec!["woofer", "tweeter"],
+            None,
+            None,
+        );
         let ev = evaluate_crossover(&st, Side::Left, "S0001", "X1", "P1", AuthorKind::Cli).unwrap();
         let tau = ev.timing_fit.as_ref().unwrap().tau_ms;
         assert!(
@@ -1066,7 +1241,10 @@ fn r2_step4_sub_2khz_slope_none_and_hilbert_tau_invariance_across_xo_freqs() {
         fitted_taus.push(tau);
         let _ = std::fs::remove_dir_all(&r);
     }
-    let tau_spread = fitted_taus.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+    let tau_spread = fitted_taus
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max)
         - fitted_taus.iter().copied().fold(f64::INFINITY, f64::min);
     assert!(
         tau_spread <= 0.015,
@@ -1171,13 +1349,8 @@ fn r3_step4_woofer_hf_phase_tweeter_no_datasheet_tau_invariance_qts_and_drift_ac
             .iter()
             .map(|c| 20.0 * c.norm().max(1e-12).log10())
             .collect();
-        let mp = reconstruct_band_min_phase_rad_from_arrays_with_qts(
-            freqs,
-            &spl,
-            &valid_tw,
-            None,
-            None,
-        );
+        let mp =
+            reconstruct_band_min_phase_rad_from_arrays_with_qts(freqs, &spl, &valid_tw, None, None);
         let idx_ref = freqs.iter().position(|&f| f >= 10_000.0).unwrap();
         let idx_fc = freqs.iter().position(|&f| f >= fc).unwrap();
         let true_dphi = (h_true[idx_fc] / h_true[idx_ref]).arg().to_degrees();
@@ -1247,14 +1420,45 @@ fn r3_step4_woofer_hf_phase_tweeter_no_datasheet_tau_invariance_qts_and_drift_ac
                 },
             ],
         };
-        let iw = synthesize_ir(48_000, 16_384, 512, true, |f| sp.eval_sum(&["woofer"], None, f));
-        let it = synthesize_ir(48_000, 16_384, 512, true, |f| sp.eval_sum(&["tweeter"], None, f));
+        let iw = synthesize_ir(48_000, 16_384, 512, true, |f| {
+            sp.eval_sum(&["woofer"], None, f)
+        });
+        let it = synthesize_ir(48_000, 16_384, 512, true, |f| {
+            sp.eval_sum(&["tweeter"], None, f)
+        });
         let isum = synthesize_ir(48_000, 16_384, 512, true, |f| {
             sp.eval_sum(&["woofer", "tweeter"], None, f)
         });
-        let _ = import_wav_for(&st, &r, "w.wav", &iw, MeasurementKind::DriverSolo, vec!["woofer"], None, None);
-        let _ = import_wav_for(&st, &r, "t.wav", &it, MeasurementKind::DriverSolo, vec!["tweeter"], None, None);
-        let _ = import_wav_for(&st, &r, "s.wav", &isum, MeasurementKind::Summed, vec!["woofer", "tweeter"], None, None);
+        let _ = import_wav_for(
+            &st,
+            &r,
+            "w.wav",
+            &iw,
+            MeasurementKind::DriverSolo,
+            vec!["woofer"],
+            None,
+            None,
+        );
+        let _ = import_wav_for(
+            &st,
+            &r,
+            "t.wav",
+            &it,
+            MeasurementKind::DriverSolo,
+            vec!["tweeter"],
+            None,
+            None,
+        );
+        let _ = import_wav_for(
+            &st,
+            &r,
+            "s.wav",
+            &isum,
+            MeasurementKind::Summed,
+            vec!["woofer", "tweeter"],
+            None,
+            None,
+        );
         let ev = evaluate_crossover(&st, Side::Left, "S0001", "X1", "P1", AuthorKind::Cli).unwrap();
         let tau = ev.timing_fit.as_ref().unwrap().tau_ms;
         real_taus.push(tau);
@@ -1292,21 +1496,49 @@ fn r3_step4_woofer_hf_phase_tweeter_no_datasheet_tau_invariance_qts_and_drift_ac
         previous_tau_ms: None,
     };
     let mut f1 = mk_fit(0.050);
-    record_timing_fit_with_opts(&st_drift, Side::Left, "X1", "P1", "S0010", &mut f1, false).unwrap();
+    record_timing_fit_with_opts(&st_drift, Side::Left, "X1", "P1", "S0010", &mut f1, false)
+        .unwrap();
     let mut f_old = mk_fit(0.060);
-    record_timing_fit_with_opts(&st_drift, Side::Left, "X1", "P1", "S0003", &mut f_old, false).unwrap();
+    record_timing_fit_with_opts(
+        &st_drift,
+        Side::Left,
+        "X1",
+        "P1",
+        "S0003",
+        &mut f_old,
+        false,
+    )
+    .unwrap();
     let t_after_old = load_stored_timing_fits(&st_drift).unwrap();
     assert_eq!(t_after_old.entries["left:X1:P1"].state_id, "S0010");
     assert!((t_after_old.entries["left:X1:P1"].tau_ms - 0.050).abs() < 1e-6);
 
     let mut f_drift = mk_fit(0.120);
-    record_timing_fit_with_opts(&st_drift, Side::Left, "X1", "P1", "S0011", &mut f_drift, false).unwrap();
+    record_timing_fit_with_opts(
+        &st_drift,
+        Side::Left,
+        "X1",
+        "P1",
+        "S0011",
+        &mut f_drift,
+        false,
+    )
+    .unwrap();
     assert!(f_drift.position_drift_detected);
     let t_after_drift = load_stored_timing_fits(&st_drift).unwrap();
     assert!((t_after_drift.entries["left:X1:P1"].tau_ms - 0.050).abs() < 1e-6);
 
     let mut f_accept = mk_fit(0.120);
-    record_timing_fit_with_opts(&st_drift, Side::Left, "X1", "P1", "S0011", &mut f_accept, true).unwrap();
+    record_timing_fit_with_opts(
+        &st_drift,
+        Side::Left,
+        "X1",
+        "P1",
+        "S0011",
+        &mut f_accept,
+        true,
+    )
+    .unwrap();
     let t_after_acc = load_stored_timing_fits(&st_drift).unwrap();
     assert_eq!(t_after_acc.entries["left:X1:P1"].state_id, "S0011");
     assert!((t_after_acc.entries["left:X1:P1"].tau_ms - 0.120).abs() < 1e-6);
@@ -1398,7 +1630,11 @@ fn r3_step5_null_search_band_tolerance_gate_auto_eval_and_ledger_wiring() {
         .expect("C3-6/G3-8: lone null_reverse digest must auto-populate null_test");
     assert_eq!(nt_lone.reference_kind.as_deref(), Some("band_edges"));
     let csv_txt = std::fs::read_to_string(
-        store.root().join("measurements").join(&m_null1).join("curves.csv"),
+        store
+            .root()
+            .join("measurements")
+            .join(&m_null1)
+            .join("curves.csv"),
     )
     .unwrap();
     assert!(
@@ -1421,7 +1657,8 @@ fn r3_step5_null_search_band_tolerance_gate_auto_eval_and_ledger_wiring() {
         .unwrap()
         .digest;
     let bands = derive_band_plan(&proj);
-    let _ = reconcile_problems_for_digest(&store, &dig_sum, &proj, &bands, AuthorKind::Cli).unwrap();
+    let _ =
+        reconcile_problems_for_digest(&store, &dig_sum, &proj, &bands, AuthorKind::Cli).unwrap();
 
     // Evaluate paired null_test on M0001 AFTER M0002 is already reconciled!
     let nt = evaluate_null_test(&store, &m_null1, None, AuthorKind::Cli).unwrap();
@@ -1431,9 +1668,17 @@ fn r3_step5_null_search_band_tolerance_gate_auto_eval_and_ledger_wiring() {
         "C3-4: null must be located near 1450 Hz (NOT clipped at 1500 Hz target/2 edge), got {} Hz",
         nt.null_freq_hz
     );
-    assert!(nt.null_depth_db <= -25.0, "expected deep null, got {}", nt.null_depth_db);
+    assert!(
+        nt.null_depth_db <= -25.0,
+        "expected deep null, got {}",
+        nt.null_depth_db
+    );
     assert_eq!(nt.depth_ok, Some(true), "C3-5: depth_ok should be true");
-    assert_eq!(nt.freq_ok, Some(false), "C3-5: freq_ok should be false (-1.05 oct > 0.25 oct)");
+    assert_eq!(
+        nt.freq_ok,
+        Some(false),
+        "C3-5: freq_ok should be false (-1.05 oct > 0.25 oct)"
+    );
     assert_eq!(
         nt.meets_target,
         Some(false),
@@ -1443,7 +1688,10 @@ fn r3_step5_null_search_band_tolerance_gate_auto_eval_and_ledger_wiring() {
     // D3-2: M0001's XoOffset problem MUST have entered problems.yaml even though M0002 had higher ID!
     let ledger = load_problems_ledger(&store).unwrap();
     assert!(
-        ledger.problems.iter().any(|p| p.kind == ProblemKind::XoOffset),
+        ledger
+            .problems
+            .iter()
+            .any(|p| p.kind == ProblemKind::XoOffset),
         "D3-2: evaluate_null_test must reconcile XoOffset into problems.yaml (not blocked by newer M0002): {:?}",
         ledger.problems
     );
@@ -1477,7 +1725,10 @@ fn r3_step5_null_search_band_tolerance_gate_auto_eval_and_ledger_wiring() {
     let _ = evaluate_null_test(&store, &m_null2, None, AuthorKind::Cli).unwrap();
     let ledger2 = load_problems_ledger(&store).unwrap();
     assert!(
-        ledger2.problems.iter().any(|p| p.kind == ProblemKind::ShallowNull),
+        ledger2
+            .problems
+            .iter()
+            .any(|p| p.kind == ProblemKind::ShallowNull),
         "D3-2: shallow null must open ShallowNull problem in ledger: {:?}",
         ledger2.problems
     );

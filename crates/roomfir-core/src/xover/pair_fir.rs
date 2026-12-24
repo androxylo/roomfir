@@ -195,7 +195,10 @@ pub fn design_pair_matching_fir(
     req: &PairFirRequest,
     actor: AuthorKind,
 ) -> Result<StoreMutation<PairFirManifest>, String> {
-    if !req.max_correction_db.is_finite() || req.max_correction_db <= 0.0 || req.max_correction_db > 12.0 {
+    if !req.max_correction_db.is_finite()
+        || req.max_correction_db <= 0.0
+        || req.max_correction_db > 12.0
+    {
         return Err(format!(
             "invalid max_correction_db {:.2} (must be in (0, 12.0])",
             req.max_correction_db
@@ -246,7 +249,8 @@ pub fn design_pair_matching_fir(
             if m.kind == MeasurementKind::Summed && m.fir.is_none() {
                 if m.side == Side::Left && m.state.as_deref() == Some(left_state.as_str()) {
                     l_pos.insert(m.position.clone());
-                } else if m.side == Side::Right && m.state.as_deref() == Some(right_state.as_str()) {
+                } else if m.side == Side::Right && m.state.as_deref() == Some(right_state.as_str())
+                {
                     r_pos.insert(m.position.clone());
                 }
             }
@@ -317,7 +321,11 @@ pub fn design_pair_matching_fir(
                     && m.position == *pos
                     && m.fir.is_none()
             })
-            .max_by(|a, b| meas_num_key(&a.id).cmp(&meas_num_key(&b.id)).then_with(|| a.id.cmp(&b.id)))
+            .max_by(|a, b| {
+                meas_num_key(&a.id)
+                    .cmp(&meas_num_key(&b.id))
+                    .then_with(|| a.id.cmp(&b.id))
+            })
             .ok_or_else(|| format!("no summed measurement for left {left_state} at '{pos}'"))?;
         let mr = all_meas
             .iter()
@@ -328,7 +336,11 @@ pub fn design_pair_matching_fir(
                     && m.position == *pos
                     && m.fir.is_none()
             })
-            .max_by(|a, b| meas_num_key(&a.id).cmp(&meas_num_key(&b.id)).then_with(|| a.id.cmp(&b.id)))
+            .max_by(|a, b| {
+                meas_num_key(&a.id)
+                    .cmp(&meas_num_key(&b.id))
+                    .then_with(|| a.id.cmp(&b.id))
+            })
             .ok_or_else(|| format!("no summed measurement for right {right_state} at '{pos}'"))?;
 
         let (dl, cl) = ensure_digest_and_curves(store, &ml.id, actor)?;
@@ -354,7 +366,10 @@ pub fn design_pair_matching_fir(
     if n == 0 {
         return Err("pair FIR design requires non-empty measurement curves".to_string());
     }
-    let freqs: Vec<f64> = left_curves_list[0].rows[..n].iter().map(|r| r.freq_hz).collect();
+    let freqs: Vec<f64> = left_curves_list[0].rows[..n]
+        .iter()
+        .map(|r| r.freq_hz)
+        .collect();
     let mut l_avg = vec![0.0_f64; n];
     let mut r_avg = vec![0.0_f64; n];
     let mut valid_mask = vec![true; n];
@@ -363,7 +378,8 @@ pub fn design_pair_matching_fir(
         for k in 0..left_curves_list.len() {
             l_avg[i] += left_curves_list[k].rows[i].spl_db / n_pos_f;
             r_avg[i] += right_curves_list[k].rows[i].spl_db / n_pos_f;
-            valid_mask[i] &= left_curves_list[k].rows[i].valid && right_curves_list[k].rows[i].valid;
+            valid_mask[i] &=
+                left_curves_list[k].rows[i].valid && right_curves_list[k].rows[i].valid;
         }
     }
 
@@ -380,7 +396,9 @@ pub fn design_pair_matching_fir(
     } else {
         ref_diffs.iter().sum::<f64>() / ref_diffs.len() as f64
     };
-    let raw_diff: Vec<f64> = (0..n).map(|i| (l_avg[i] - r_avg[i]) - level_offset).collect();
+    let raw_diff: Vec<f64> = (0..n)
+        .map(|i| (l_avg[i] - r_avg[i]) - level_offset)
+        .collect();
 
     // Smooth L-R difference (default 1/6 oct)
     let smoothed_diff =
@@ -523,8 +541,15 @@ pub fn design_pair_matching_fir(
         .map_err(|e| format!("measure_stereo_ir_gains failed: {e}"))?;
 
     // Compute predicted before vs after L/R match error inside [eff_lo, eff_hi]
-    let (before_rms, after_rms) =
-        compute_before_after_rms(&freqs, &raw_diff, &corr_l_db, &corr_r_db, &valid_mask, eff_lo, eff_hi);
+    let (before_rms, after_rms) = compute_before_after_rms(
+        &freqs,
+        &raw_diff,
+        &corr_l_db,
+        &corr_r_db,
+        &valid_mask,
+        eff_lo,
+        eff_hi,
+    );
 
     let bands_spec = derive_band_plan(&project);
     let mut band_preds = Vec::new();
@@ -534,7 +559,15 @@ pub fn design_pair_matching_fir(
         if hi <= lo {
             continue;
         }
-        let (br, ar) = compute_before_after_rms(&freqs, &raw_diff, &corr_l_db, &corr_r_db, &valid_mask, lo, hi);
+        let (br, ar) = compute_before_after_rms(
+            &freqs,
+            &raw_diff,
+            &corr_l_db,
+            &corr_r_db,
+            &valid_mask,
+            lo,
+            hi,
+        );
         let mut max_c = 0.0_f64;
         for i in 0..n {
             if valid_mask[i] && freqs[i] >= lo && freqs[i] <= hi {
@@ -562,30 +595,35 @@ pub fn design_pair_matching_fir(
     let st384_path = fir_dir.join("stereo_384000.f64.wav");
     let st352_path = fir_dir.join("stereo_352800.f64.wav");
 
-    let left_wav_bytes = encode_mono_f32_wav_bytes(48_000, &ir_l_48)
-        .map_err(|e| format!("encode left.wav: {e}"))?;
+    let left_wav_bytes =
+        encode_mono_f32_wav_bytes(48_000, &ir_l_48).map_err(|e| format!("encode left.wav: {e}"))?;
     let right_wav_bytes = encode_mono_f32_wav_bytes(48_000, &ir_r_48)
         .map_err(|e| format!("encode right.wav: {e}"))?;
-    fs::write(&left_wav_path, left_wav_bytes)
-        .map_err(|e| format!("write left.wav: {e}"))?;
-    fs::write(&right_wav_path, right_wav_bytes)
-        .map_err(|e| format!("write right.wav: {e}"))?;
-    write_stereo_wav(&st384_path, 384_000, &ir_l_384, &ir_r_384, WavOutputFormat::Float64)
-        .map_err(|e| format!("write stereo_384000.f64.wav: {e}"))?;
-    write_stereo_wav(&st352_path, 352_800, &ir_l_352, &ir_r_352, WavOutputFormat::Float64)
-        .map_err(|e| format!("write stereo_352800.f64.wav: {e}"))?;
+    fs::write(&left_wav_path, left_wav_bytes).map_err(|e| format!("write left.wav: {e}"))?;
+    fs::write(&right_wav_path, right_wav_bytes).map_err(|e| format!("write right.wav: {e}"))?;
+    write_stereo_wav(
+        &st384_path,
+        384_000,
+        &ir_l_384,
+        &ir_r_384,
+        WavOutputFormat::Float64,
+    )
+    .map_err(|e| format!("write stereo_384000.f64.wav: {e}"))?;
+    write_stereo_wav(
+        &st352_path,
+        352_800,
+        &ir_l_352,
+        &ir_r_352,
+        WavOutputFormat::Float64,
+    )
+    .map_err(|e| format!("write stereo_352800.f64.wav: {e}"))?;
 
     let sha384 = sha256_bytes(&fs::read(&st384_path).map_err(|e| format!("read 384k wav: {e}"))?);
     let sha352 = sha256_bytes(&fs::read(&st352_path).map_err(|e| format!("read 352k wav: {e}"))?);
 
     let summary = format!(
         "Designed L/R matching FIR {fir_id} ({left_state} vs {right_state}, [{eff_lo:.0}-{eff_hi:.0}] Hz, cap +/-{:.1} dB): predicted in-band L/R RMS {:.2} dB -> {:.2} dB (max boost {:+.2} dB, max cut {:+.2} dB, {} null-guarded bin(s)).",
-        req.max_correction_db,
-        before_rms,
-        after_rms,
-        max_boost,
-        max_cut,
-        null_guarded_bins
+        req.max_correction_db, before_rms, after_rms, max_boost, max_cut, null_guarded_bins
     );
 
     let manifest = PairFirManifest {
@@ -636,7 +674,10 @@ pub fn design_pair_matching_fir(
     let commit = auto_commit_project(
         store.root(),
         store.slug(),
-        &format!("pair FIR {fir_id} ({:.2} -> {:.2} dB RMS)", before_rms, after_rms),
+        &format!(
+            "pair FIR {fir_id} ({:.2} -> {:.2} dB RMS)",
+            before_rms, after_rms
+        ),
         actor,
     );
     drop(lock);
@@ -685,8 +726,14 @@ pub fn verify_pair_fir(
                 && m.position == position
                 && m.fir.as_deref() == Some(fir_id)
         })
-        .max_by(|a, b| meas_num_key(&a.id).cmp(&meas_num_key(&b.id)).then_with(|| a.id.cmp(&b.id)))
-        .ok_or_else(|| format!("no left summed measurement tagged fir='{fir_id}' at '{position}'"))?;
+        .max_by(|a, b| {
+            meas_num_key(&a.id)
+                .cmp(&meas_num_key(&b.id))
+                .then_with(|| a.id.cmp(&b.id))
+        })
+        .ok_or_else(|| {
+            format!("no left summed measurement tagged fir='{fir_id}' at '{position}'")
+        })?;
     let mr = all
         .iter()
         .filter(|m| {
@@ -695,8 +742,14 @@ pub fn verify_pair_fir(
                 && m.position == position
                 && m.fir.as_deref() == Some(fir_id)
         })
-        .max_by(|a, b| meas_num_key(&a.id).cmp(&meas_num_key(&b.id)).then_with(|| a.id.cmp(&b.id)))
-        .ok_or_else(|| format!("no right summed measurement tagged fir='{fir_id}' at '{position}'"))?;
+        .max_by(|a, b| {
+            meas_num_key(&a.id)
+                .cmp(&meas_num_key(&b.id))
+                .then_with(|| a.id.cmp(&b.id))
+        })
+        .ok_or_else(|| {
+            format!("no right summed measurement tagged fir='{fir_id}' at '{position}'")
+        })?;
 
     let (_, cl) = ensure_digest_and_curves(store, &ml.id, actor)?;
     let (_, cr) = ensure_digest_and_curves(store, &mr.id, actor)?;
@@ -704,13 +757,22 @@ pub fn verify_pair_fir(
     // D-2: Use the EXACT same reference-band normalization convention as design_pair_matching_fir
     // (NOT mean-removed in-band std-dev!), and compute before_rms at the same position when available.
     let ref_band = project.goals.target.ref_band_hz;
-    let after_rms = compute_ref_normalized_inband_rms(&cl, &cr, ref_band, manifest.effective_band_hz);
+    let after_rms =
+        compute_ref_normalized_inband_rms(&cl, &cr, ref_band, manifest.effective_band_hz);
 
     // Recompute before_rms at the same `position` if pre-FIR measurements exist for this position.
     let before_rms = if let (Some(pos_idx), Some(l_id), Some(r_id)) = (
         manifest.positions_used.iter().position(|p| p == &position),
-        manifest.positions_used.iter().position(|p| p == &position).and_then(|i| manifest.left_measurements.get(i)),
-        manifest.positions_used.iter().position(|p| p == &position).and_then(|i| manifest.right_measurements.get(i)),
+        manifest
+            .positions_used
+            .iter()
+            .position(|p| p == &position)
+            .and_then(|i| manifest.left_measurements.get(i)),
+        manifest
+            .positions_used
+            .iter()
+            .position(|p| p == &position)
+            .and_then(|i| manifest.right_measurements.get(i)),
     ) {
         let _ = pos_idx;
         if let (Ok((_, bl)), Ok((_, br))) = (
@@ -837,7 +899,9 @@ fn synthesize_linear_phase_fir(
                 .saturating_sub(1)
                 .min(corr.freqs_hz.len() - 2);
             let t = ((f / corr.freqs_hz[idx]).ln()
-                / (corr.freqs_hz[idx + 1] / corr.freqs_hz[idx]).ln().max(1e-12))
+                / (corr.freqs_hz[idx + 1] / corr.freqs_hz[idx])
+                    .ln()
+                    .max(1e-12))
             .clamp(0.0, 1.0);
             corr.correction_db[idx] + t * (corr.correction_db[idx + 1] - corr.correction_db[idx])
         };

@@ -16,7 +16,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use roomfir_core::measure::session::{AcousticTransceiver, CapturedAudio, SimulatedRoomTransceiver};
+use realfft::RealFftPlanner;
+use roomfir_core::measure::session::{
+    AcousticTransceiver, CapturedAudio, SimulatedRoomTransceiver,
+};
 use roomfir_core::xover::XO_PROJECT_SCHEMA;
 use roomfir_core::xover::capture::{
     XoCaptureRequest, build_capture_wiring_prompt, capture_xo_measurement,
@@ -26,14 +29,13 @@ use roomfir_core::xover::crossover::evaluate_crossover;
 use roomfir_core::xover::null_test::evaluate_null_test;
 use roomfir_core::xover::provenance::now_utc_iso8601;
 use roomfir_core::xover::schema::{
-    AuthorKind, BandPlanSpec, ChangeOp, CrossoverPoint, DriverDatasheet, DriverMounting, DriverSpec,
-    MeasurementDefaults, MeasurementKind, MicPosition, NetworkItem, Polarity, ProbeSpec,
-    ProjectGoals, Side, SpeakerSpec, TargetGoal, TargetGoalKind, TimingBasis, VerdictPriority,
-    WayRole, XoCaptureMeta, XoProject, XoState,
+    AuthorKind, BandPlanSpec, ChangeOp, CrossoverPoint, DriverDatasheet, DriverMounting,
+    DriverSpec, MeasurementDefaults, MeasurementKind, MicPosition, NetworkItem, Polarity,
+    ProbeSpec, ProjectGoals, Side, SpeakerSpec, TargetGoal, TargetGoalKind, TimingBasis,
+    VerdictPriority, WayRole, XoCaptureMeta, XoProject, XoState,
 };
 use roomfir_core::xover::store::XoProjectStore;
 use roomfir_core::xover::units::UnitField;
-use realfft::RealFftPlanner;
 use support::xo_synth::{GoldenScenarios, synthesize_ir};
 
 fn make_temp_project(tag: &str) -> (PathBuf, XoProjectStore) {
@@ -168,28 +170,42 @@ fn x9_enforces_d11_800hz_tweeter_floor_confirm_playback_clip_guard_and_d5_archiv
     let mut req_no_confirm = base_req(MeasurementKind::DriverSolo, &["tweeter"], Some("S0001"));
     req_no_confirm.confirm_playback = false;
     let mut sim = SimulatedRoomTransceiver::new(sr, delta.clone(), delta.clone());
-    let err = capture_xo_measurement(&store, &req_no_confirm, &mut sim, sr, None, &stop, AuthorKind::Mcp)
-        .unwrap_err();
+    let err = capture_xo_measurement(
+        &store,
+        &req_no_confirm,
+        &mut sim,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Mcp,
+    )
+    .unwrap_err();
     assert!(err.contains("confirm_playback"), "unexpected error: {err}");
 
     // 2. Tweeter-only capture requesting start_hz=20 Hz MUST clamp to hardcoded 800 Hz (D11)
     let mut req_tw = base_req(MeasurementKind::DriverNaked, &["tweeter"], None);
     req_tw.start_hz = 20.0;
     req_tw.mounting = Some(DriverMounting::InCabinet);
-    let res_tw = capture_xo_measurement(&store, &req_tw, &mut sim, sr, None, &stop, AuthorKind::Mcp)
-        .expect("tweeter naked capture should succeed with 800 Hz floor");
+    let res_tw =
+        capture_xo_measurement(&store, &req_tw, &mut sim, sr, None, &stop, AuthorKind::Mcp)
+            .expect("tweeter naked capture should succeed with 800 Hz floor");
     assert_eq!(res_tw.value.capture.sweep_start_hz, 800.0);
     assert!(res_tw.value.capture.tweeter_floor_clamped);
     assert!(res_tw.warnings.iter().any(|w| w.contains("800")));
 
     // 3. D5 full raw recording WAV + capture.yaml + meta.yaml + digest.yaml exist on disk
-    let meas_dir = store.root().join("measurements").join(&res_tw.value.measurement.id);
+    let meas_dir = store
+        .root()
+        .join("measurements")
+        .join(&res_tw.value.measurement.id);
     assert!(meas_dir.join("meta.yaml").is_file());
     assert!(meas_dir.join("capture.yaml").is_file());
     assert!(meas_dir.join("digest.yaml").is_file());
     let cap_text = fs::read_to_string(meas_dir.join("capture.yaml")).unwrap();
     let cap_parsed: XoCaptureMeta = serde_yaml::from_str(&cap_text).unwrap();
-    let rec_rel = cap_parsed.full_recording_file.expect("full_recording_file must be archived (D5)");
+    let rec_rel = cap_parsed
+        .full_recording_file
+        .expect("full_recording_file must be archived (D5)");
     assert!(store.root().join(&rec_rel).is_file());
 
     // 4. Probe capture flow succeeds with ProbeSpec
@@ -199,9 +215,20 @@ fn x9_enforces_d11_800hz_tweeter_floor_confirm_playback_clip_guard_and_d5_archiv
         r: UnitField::text("10R"),
         measured: Some(UnitField::text("9.96R")),
     });
-    let res_probe = capture_xo_measurement(&store, &req_probe, &mut sim, sr, None, &stop, AuthorKind::Mcp)
-        .expect("naked_probe capture should succeed");
-    assert_eq!(res_probe.value.measurement.kind, MeasurementKind::NakedProbe);
+    let res_probe = capture_xo_measurement(
+        &store,
+        &req_probe,
+        &mut sim,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Mcp,
+    )
+    .expect("naked_probe capture should succeed");
+    assert_eq!(
+        res_probe.value.measurement.kind,
+        MeasurementKind::NakedProbe
+    );
 
     // Helper: create a child state with a real 2nd-order tweeter high-pass (~2.2 kHz)
     let protected_state_id = add_tweeter_hp_state(&store, "S0001", false);
@@ -214,9 +241,20 @@ fn x9_enforces_d11_800hz_tweeter_floor_confirm_playback_clip_guard_and_d5_archiv
         &["woofer", "tweeter"],
         Some(&protected_state_id),
     );
-    let clip_err = capture_xo_measurement(&store, &req_sum, &mut sim_clip, sr, None, &stop, AuthorKind::Mcp)
-        .unwrap_err();
-    assert!(clip_err.contains("clipped"), "expected clip rejection, got: {clip_err}");
+    let clip_err = capture_xo_measurement(
+        &store,
+        &req_sum,
+        &mut sim_clip,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Mcp,
+    )
+    .unwrap_err();
+    assert!(
+        clip_err.contains("clipped"),
+        "expected clip rejection, got: {clip_err}"
+    );
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -293,21 +331,45 @@ fn x9_acoustic_timing_ref_keeps_separate_captures_phase_locked_under_latency_jit
         sim.loop_latency_samples = latency;
         let res = capture_xo_measurement(&store, &req, &mut sim, sr, None, &stop, AuthorKind::Mcp)
             .expect("simulated acoustic-ref capture should succeed");
-        assert_eq!(res.value.measurement.timing.reference, TimingBasis::Acoustic);
-        assert_eq!(res.value.capture.acoustic_ref_channel.as_deref(), Some("right"));
+        assert_eq!(
+            res.value.measurement.timing.reference,
+            TimingBasis::Acoustic
+        );
+        assert_eq!(
+            res.value.capture.acoustic_ref_channel.as_deref(),
+            Some("right")
+        );
         res.value.measurement.id
     };
 
     let st_id = add_tweeter_hp_state(&store, "S0001", false);
 
-    let _m_w = cap_pass(ir_w, 350, base_req(MeasurementKind::DriverSolo, &["woofer"], Some(&st_id)));
+    let _m_w = cap_pass(
+        ir_w,
+        350,
+        base_req(MeasurementKind::DriverSolo, &["woofer"], Some(&st_id)),
+    );
     let mut tw_req = base_req(MeasurementKind::DriverSolo, &["tweeter"], Some(&st_id));
     tw_req.start_hz = 800.0;
     let _m_t = cap_pass(ir_t, 913, tw_req);
-    let _m_s = cap_pass(ir_sum, 621, base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some(&st_id)));
-    let mut null_req = base_req(MeasurementKind::NullReverse, &["woofer", "tweeter"], Some(&st_id));
+    let _m_s = cap_pass(
+        ir_sum,
+        621,
+        base_req(
+            MeasurementKind::Summed,
+            &["woofer", "tweeter"],
+            Some(&st_id),
+        ),
+    );
+    let mut null_req = base_req(
+        MeasurementKind::NullReverse,
+        &["woofer", "tweeter"],
+        Some(&st_id),
+    );
     null_req.crossover = Some("X1".to_string());
-    null_req.polarity_override.insert("tweeter".to_string(), Polarity::Inverted);
+    null_req
+        .polarity_override
+        .insert("tweeter".to_string(), Polarity::Inverted);
     let m_n = cap_pass(ir_null, 1147, null_req);
 
     // Evaluate crossover directly using the Acoustic timing reference (no delay fit needed!)
@@ -420,55 +482,132 @@ fn r1_tweeter_safety_guards_block_all_bypass_vectors() {
 
     // E-1: multi-way driver_naked and naked_probe MUST be rejected without emitting audio
     let req_multi_naked = base_req(MeasurementKind::DriverNaked, &["woofer", "tweeter"], None);
-    let err = capture_xo_measurement(&store, &req_multi_naked, &mut spy, sr, None, &stop, AuthorKind::Mcp)
-        .unwrap_err();
-    assert!(err.contains("requires exactly 1 active way"), "E-1 failed: {err}");
-    assert_eq!(spy.play_count, 0, "no audio may be emitted on rejected multi-way naked");
+    let err = capture_xo_measurement(
+        &store,
+        &req_multi_naked,
+        &mut spy,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Mcp,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("requires exactly 1 active way"),
+        "E-1 failed: {err}"
+    );
+    assert_eq!(
+        spy.play_count, 0,
+        "no audio may be emitted on rejected multi-way naked"
+    );
 
     let mut req_multi_probe = base_req(MeasurementKind::NakedProbe, &["woofer", "tweeter"], None);
     req_multi_probe.probe = Some(ProbeSpec {
         r: UnitField::text("10R"),
         measured: None,
     });
-    let err = capture_xo_measurement(&store, &req_multi_probe, &mut spy, sr, None, &stop, AuthorKind::Mcp)
-        .unwrap_err();
-    assert!(err.contains("requires exactly 1 active way"), "E-1 probe failed: {err}");
+    let err = capture_xo_measurement(
+        &store,
+        &req_multi_probe,
+        &mut spy,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Mcp,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("requires exactly 1 active way"),
+        "E-1 probe failed: {err}"
+    );
     assert_eq!(spy.play_count, 0);
 
     // E-2: Summed & NullReverse on empty-network S0001 MUST be refused for start_hz < 800
-    let req_sum_empty = base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some("S0001"));
-    let err = capture_xo_measurement(&store, &req_sum_empty, &mut spy, sr, None, &stop, AuthorKind::Mcp)
-        .unwrap_err();
-    assert!(err.contains("D11 SAFETY REFUSAL") && err.contains("empty network"), "E-2 empty failed: {err}");
+    let req_sum_empty = base_req(
+        MeasurementKind::Summed,
+        &["woofer", "tweeter"],
+        Some("S0001"),
+    );
+    let err = capture_xo_measurement(
+        &store,
+        &req_sum_empty,
+        &mut spy,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Mcp,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("D11 SAFETY REFUSAL") && err.contains("empty network"),
+        "E-2 empty failed: {err}"
+    );
     assert_eq!(spy.play_count, 0);
 
     // E-2: Shorted/bypassed tweeter HP MUST also be refused for start_hz < 800
     let st_shorted = add_tweeter_hp_state(&store, "S0001", true);
-    let req_sum_shorted = base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some(&st_shorted));
-    let err = capture_xo_measurement(&store, &req_sum_shorted, &mut spy, sr, None, &stop, AuthorKind::Mcp)
-        .unwrap_err();
-    assert!(err.contains("D11 SAFETY REFUSAL") && err.contains("insufficient high-pass"), "E-2 shorted failed: {err}");
+    let req_sum_shorted = base_req(
+        MeasurementKind::Summed,
+        &["woofer", "tweeter"],
+        Some(&st_shorted),
+    );
+    let err = capture_xo_measurement(
+        &store,
+        &req_sum_shorted,
+        &mut spy,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Mcp,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("D11 SAFETY REFUSAL") && err.contains("insufficient high-pass"),
+        "E-2 shorted failed: {err}"
+    );
     assert_eq!(spy.play_count, 0);
 
     // E-2: Unprotected state IS allowed if caller explicitly sweeps >= 800 Hz (with safety warning)
-    let mut req_sum_800 = base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some("S0001"));
+    let mut req_sum_800 = base_req(
+        MeasurementKind::Summed,
+        &["woofer", "tweeter"],
+        Some("S0001"),
+    );
     req_sum_800.start_hz = 800.0;
-    let res_800 = capture_xo_measurement(&store, &req_sum_800, &mut spy, sr, None, &stop, AuthorKind::Mcp)
-        .expect("start_hz >= 800 on unprotected state should be allowed with warning");
+    let res_800 = capture_xo_measurement(
+        &store,
+        &req_sum_800,
+        &mut spy,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Mcp,
+    )
+    .expect("start_hz >= 800 on unprotected state should be allowed with warning");
     assert!(res_800.warnings.iter().any(|w| w.contains("D11 WARNING")));
     assert!(lf_vs_passband_db(&spy.emitted_left, sr) < -50.0);
 
     // B-2: Distortion & OffAxis on tweeter-only MUST clamp to 800 Hz (and emitted buffer has no LF)
     let st_hp = add_tweeter_hp_state(&store, "S0001", false);
-    for kind in [MeasurementKind::Distortion, MeasurementKind::OffAxis, MeasurementKind::Nearfield] {
+    for kind in [
+        MeasurementKind::Distortion,
+        MeasurementKind::OffAxis,
+        MeasurementKind::Nearfield,
+    ] {
         let mut req = base_req(kind, &["tweeter"], Some(&st_hp));
         req.start_hz = 20.0;
         let res = capture_xo_measurement(&store, &req, &mut spy, sr, None, &stop, AuthorKind::Mcp)
             .unwrap_or_else(|e| panic!("B-2 kind {kind:?} should succeed with 800 Hz clamp: {e}"));
-        assert_eq!(res.value.capture.sweep_start_hz, 800.0, "B-2 kind {kind:?} not clamped");
+        assert_eq!(
+            res.value.capture.sweep_start_hz, 800.0,
+            "B-2 kind {kind:?} not clamped"
+        );
         assert!(res.value.capture.tweeter_floor_clamped);
         let lf_db = lf_vs_passband_db(&spy.emitted_left, sr);
-        assert!(lf_db < -50.0, "B-2 kind {kind:?} emitted LF energy {lf_db:.1} dB!");
+        assert!(
+            lf_db < -50.0,
+            "B-2 kind {kind:?} emitted LF energy {lf_db:.1} dB!"
+        );
     }
 
     // E-7 / F-4: Raising max_level_dbfs above -6.0 dBFS MUST be rejected
@@ -476,17 +615,39 @@ fn r1_tweeter_safety_guards_block_all_bypass_vectors() {
     req_loud.level_dbfs = 0.0;
     req_loud.max_level_dbfs = 0.0;
     let prev_plays = spy.play_count;
-    let err = capture_xo_measurement(&store, &req_loud, &mut spy, sr, None, &stop, AuthorKind::Mcp)
-        .unwrap_err();
-    assert!(err.contains("hardcoded safety ceiling"), "E-7 failed: {err}");
+    let err = capture_xo_measurement(
+        &store,
+        &req_loud,
+        &mut spy,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Mcp,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("hardcoded safety ceiling"),
+        "E-7 failed: {err}"
+    );
     assert_eq!(spy.play_count, prev_plays);
 
     // E-36: end_hz <= 800 Hz on tweeter MUST give a clear D11 error
     let mut req_bad_end = base_req(MeasurementKind::DriverNaked, &["tweeter"], None);
     req_bad_end.end_hz = 500.0;
-    let err = capture_xo_measurement(&store, &req_bad_end, &mut spy, sr, None, &stop, AuthorKind::Mcp)
-        .unwrap_err();
-    assert!(err.contains("D11 HARD FLOOR") && err.contains("800"), "E-36 failed: {err}");
+    let err = capture_xo_measurement(
+        &store,
+        &req_bad_end,
+        &mut spy,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Mcp,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("D11 HARD FLOOR") && err.contains("800"),
+        "E-36 failed: {err}"
+    );
 
     // F-9: capture_xo_measurement_live MUST validate BEFORE opening WASAPI or checking confirm_playback
     let mut req_bad_pos = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
@@ -494,7 +655,10 @@ fn r1_tweeter_safety_guards_block_all_bypass_vectors() {
     req_bad_pos.confirm_playback = false;
     let err = capture_xo_measurement_live(&store, &req_bad_pos, None, None, None, AuthorKind::Mcp)
         .unwrap_err();
-    assert!(err.contains("unknown measurement position"), "F-9 live validation failed: {err}");
+    assert!(
+        err.contains("unknown measurement position"),
+        "F-9 live validation failed: {err}"
+    );
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -677,15 +841,19 @@ fn r7_chirp_fractional_delay_phase_rotation_absent_ref_and_discontinuity_guards(
     req_w.acoustic_timing_ref = true;
     let mut sim_w = SimulatedRoomTransceiver::new(sr, ir_w, ir_ref_frac.clone());
     sim_w.loop_latency_samples = 407;
-    let res_w = capture_xo_measurement(&store, &req_w, &mut sim_w, sr, None, &stop, AuthorKind::Mcp)
-        .expect("fractional-delay woofer capture must succeed");
+    let res_w =
+        capture_xo_measurement(&store, &req_w, &mut sim_w, sr, None, &stop, AuthorKind::Mcp)
+            .expect("fractional-delay woofer capture must succeed");
     // E-6: post-sweep second chirp estimates ~0 ppm clock drift on zero-drift sim
     let ppm = res_w
         .value
         .capture
         .estimated_clock_drift_ppm
         .expect("estimated_clock_drift_ppm must be populated (E-6)");
-    assert!(ppm.abs() < 2.0, "expected ~0 ppm drift on ideal sim, got {ppm:.2} ppm");
+    assert!(
+        ppm.abs() < 2.0,
+        "expected ~0 ppm drift on ideal sim, got {ppm:.2} ppm"
+    );
 
     let mut req_t = base_req(MeasurementKind::DriverSolo, &["tweeter"], Some(&st_id));
     req_t.start_hz = 800.0;
@@ -695,14 +863,19 @@ fn r7_chirp_fractional_delay_phase_rotation_absent_ref_and_discontinuity_guards(
     capture_xo_measurement(&store, &req_t, &mut sim_t, sr, None, &stop, AuthorKind::Mcp)
         .expect("90-deg phase-rotated fractional-delay tweeter capture must succeed");
 
-    let mut req_s = base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some(&st_id));
+    let mut req_s = base_req(
+        MeasurementKind::Summed,
+        &["woofer", "tweeter"],
+        Some(&st_id),
+    );
     req_s.acoustic_timing_ref = true;
     let mut sim_s = SimulatedRoomTransceiver::new(sr, ir_sum, ir_ref_frac);
     sim_s.loop_latency_samples = 523;
     capture_xo_measurement(&store, &req_s, &mut sim_s, sr, None, &stop, AuthorKind::Mcp)
         .expect("sum capture must succeed");
 
-    let xo_eval = evaluate_crossover(&store, Side::Left, &st_id, "X1", "P1", AuthorKind::Mcp).unwrap();
+    let xo_eval =
+        evaluate_crossover(&store, Side::Left, &st_id, "X1", "P1", AuthorKind::Mcp).unwrap();
     let sum_err = xo_eval.summary.summation_error_rms_db.unwrap();
     assert!(
         sum_err < 0.3,
@@ -717,8 +890,16 @@ fn r7_chirp_fractional_delay_phase_rotation_absent_ref_and_discontinuity_guards(
     let mut req_absent = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
     req_absent.mounting = Some(DriverMounting::InCabinet);
     req_absent.acoustic_timing_ref = true;
-    let absent_err = capture_xo_measurement(&store, &req_absent, &mut sim_silent, sr, None, &stop, AuthorKind::Mcp)
-        .unwrap_err();
+    let absent_err = capture_xo_measurement(
+        &store,
+        &req_absent,
+        &mut sim_silent,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Mcp,
+    )
+    .unwrap_err();
     assert!(
         absent_err.contains("reference chirp not detected"),
         "expected clear missing-chirp error (E-5), got: {absent_err}"
@@ -744,18 +925,31 @@ fn r7_chirp_fractional_delay_phase_rotation_absent_ref_and_discontinuity_guards(
             record_duration_s: f64,
             stop_flag: &AtomicBool,
         ) -> Result<roomfir_core::measure::session::CapturedAudio, String> {
-            let mut c = self
-                .0
-                .play_and_capture(left, right, render_rate_hz, record_duration_s, stop_flag)?;
+            let mut c = self.0.play_and_capture(
+                left,
+                right,
+                render_rate_hz,
+                record_duration_s,
+                stop_flag,
+            )?;
             c.discontinuities = 2;
             Ok(c)
         }
     }
-    let mut disc_tx = DiscontinuityTransceiver(SimulatedRoomTransceiver::new(sr, delta.clone(), delta));
+    let mut disc_tx =
+        DiscontinuityTransceiver(SimulatedRoomTransceiver::new(sr, delta.clone(), delta));
     let mut req_disc = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
     req_disc.mounting = Some(DriverMounting::InCabinet);
-    let disc_err = capture_xo_measurement(&store, &req_disc, &mut disc_tx, sr, None, &stop, AuthorKind::Mcp)
-        .unwrap_err();
+    let disc_err = capture_xo_measurement(
+        &store,
+        &req_disc,
+        &mut disc_tx,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Mcp,
+    )
+    .unwrap_err();
     assert!(
         disc_err.contains("discontinuity"),
         "expected discontinuity rejection (E-8), got: {disc_err}"
@@ -770,7 +964,10 @@ fn two_pass_xo_detail_sweep_splices_cleanly_and_archives_both_recordings() {
     let sr = 48_000u32;
     let sc = GoldenScenarios::lr4_aligned();
     let mut ir_w = synthesize_ir(sr, 8_192, 512, false, |f| sc.eval_solo("woofer", f));
-    let peak = ir_w.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs())).max(1e-9);
+    let peak = ir_w
+        .iter()
+        .fold(0.0_f64, |acc, &v| acc.max(v.abs()))
+        .max(1e-9);
     for v in &mut ir_w {
         *v *= 0.25 / peak;
     }
@@ -804,7 +1001,10 @@ fn two_pass_xo_detail_sweep_splices_cleanly_and_archives_both_recordings() {
         .xo_detail_recording_file
         .as_ref()
         .expect("pass2 raw");
-    assert_ne!(rec1, rec2, "Pass 1 and Pass 2 raw recordings must both be archived");
+    assert_ne!(
+        rec1, rec2,
+        "Pass 1 and Pass 2 raw recordings must both be archived"
+    );
     assert!(store.root().join(rec1).is_file());
     assert!(store.root().join(rec2).is_file());
 
@@ -857,14 +1057,27 @@ fn r2_e2_1_to_e2_8_and_f2_5_f2_6_capture_safety_and_timing_fixes() {
     let mut req_ref = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
     req_ref.acoustic_timing_ref = true;
     req_ref.duration_s = 0.8;
-    let ref_res = capture_xo_measurement(&store, &req_ref, &mut tx_lead, sr, None, &stop, AuthorKind::Cli)
-        .expect("E2-2: acoustic_timing_ref must succeed with 1.55 s hardware lead silence")
-        .value;
+    let ref_res = capture_xo_measurement(
+        &store,
+        &req_ref,
+        &mut tx_lead,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Cli,
+    )
+    .expect("E2-2: acoustic_timing_ref must succeed with 1.55 s hardware lead silence")
+    .value;
     assert_eq!(ref_res.measurement.timing.reference, TimingBasis::Acoustic);
 
     // 2. E2-3: Neutral way names listed tweeter-first MUST fail safe (800 Hz D11 floor)
     let mut proj = store.load_project().unwrap();
-    for (hi, lo) in [("treble", "bass"), ("hi", "lo"), ("hf1", "lf1"), ("alpha", "beta")] {
+    for (hi, lo) in [
+        ("treble", "bass"),
+        ("hi", "lo"),
+        ("hf1", "lf1"),
+        ("alpha", "beta"),
+    ] {
         let mut p2 = proj.clone();
         p2.speaker.ways = vec![hi.to_string(), lo.to_string()];
         p2.drivers.clear();
@@ -935,7 +1148,11 @@ ways:
 "#,
     )
     .unwrap();
-    let req_hp1 = base_req(MeasurementKind::Summed, &["woofer", "tweeter"], Some("S0099"));
+    let req_hp1 = base_req(
+        MeasurementKind::Summed,
+        &["woofer", "tweeter"],
+        Some("S0099"),
+    );
     let err_hp1 = validate_capture_request(&proj_fs, Some(&st_hp1), &req_hp1).unwrap_err();
     assert!(
         err_hp1.contains("D11 SAFETY REFUSAL") && err_hp1.contains("near fs"),
@@ -983,26 +1200,47 @@ ways:
     req_p2.xo_detail_sweep = true;
     req_p2.duration_s = 0.8;
     req_p2.xo_detail_duration_s = 1.5;
-    let res_p2 = capture_xo_measurement(&store, &req_p2, &mut fail2_tx, sr, None, &stop, AuthorKind::Cli)
-        .expect("E2-5: pass-2 dropout should fall back cleanly to pass-1 IR");
+    let res_p2 = capture_xo_measurement(
+        &store,
+        &req_p2,
+        &mut fail2_tx,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Cli,
+    )
+    .expect("E2-5: pass-2 dropout should fall back cleanly to pass-1 IR");
     assert!(
-        res_p2.warnings.iter().any(|w| w.contains("kept clean Pass 1")),
+        res_p2
+            .warnings
+            .iter()
+            .any(|w| w.contains("kept clean Pass 1")),
         "E2-5: expected fallback warning, got {:?}",
         res_p2.warnings
     );
 
     // 5. E2-6: 3-way 400 Hz crossover detail band must start well below 300 Hz
     proj.crossovers[0].target_hz = 400.0;
-    let (lo400, _) = compute_xo_detail_band_for_ways(&proj, &["woofer".to_string()], 20.0, 20_000.0, 1.0, 2.0)
-        .expect("detail band for 400 Hz xo");
-    assert!(lo400 <= 120.0, "E2-6: expected xo_lo <= 120 Hz for 400 Hz xo, got {lo400}");
+    let (lo400, _) =
+        compute_xo_detail_band_for_ways(&proj, &["woofer".to_string()], 20.0, 20_000.0, 1.0, 2.0)
+            .expect("detail band for 400 Hz xo");
+    assert!(
+        lo400 <= 120.0,
+        "E2-6: expected xo_lo <= 120 Hz for 400 Hz xo, got {lo400}"
+    );
 
     // 6. F2-5: NullReverse prompt on an already-inverted state shows soldered + effective polarity
     let mut st_inv = st_hp1.clone();
     st_inv.ways.get_mut("tweeter").unwrap().polarity = Polarity::Inverted;
-    let mut req_null = base_req(MeasurementKind::NullReverse, &["woofer", "tweeter"], Some("S0099"));
+    let mut req_null = base_req(
+        MeasurementKind::NullReverse,
+        &["woofer", "tweeter"],
+        Some("S0099"),
+    );
     req_null.crossover = Some("X1".to_string());
-    req_null.polarity_override.insert("tweeter".to_string(), Polarity::Inverted);
+    req_null
+        .polarity_override
+        .insert("tweeter".to_string(), Polarity::Inverted);
     let (prompt, _) = build_capture_wiring_prompt(&proj, Some(&st_inv), &req_null);
     assert!(
         prompt.contains("soldered Inverted -> wire Normal"),
@@ -1033,11 +1271,25 @@ fn r3_step1_d11_driver_keyed_roles_and_capture_guards() {
 
     // 1. E3-1: Non-keyword tweeter listed first next to a classified woofer MUST fail safe as tweeter
     //    AND fail project validation with ambiguous_way_role!
-    for unknown_tw in ["compression", "t1", "beryllium", "hochtoener", "27tdfc", "cd1"] {
+    for unknown_tw in [
+        "compression",
+        "t1",
+        "beryllium",
+        "hochtoener",
+        "27tdfc",
+        "cd1",
+    ] {
         let mut p = proj.clone();
         p.speaker.ways = vec![unknown_tw.into(), "woofer".into()];
         let tw_drv = p.drivers.remove("tweeter").unwrap();
-        p.drivers.insert(unknown_tw.into(), DriverSpec { role: None, datasheet: None, ..tw_drv });
+        p.drivers.insert(
+            unknown_tw.into(),
+            DriverSpec {
+                role: None,
+                datasheet: None,
+                ..tw_drv
+            },
+        );
         p.crossovers[0].between = [unknown_tw.into(), "woofer".into()];
         assert!(
             is_tweeter_way(&p, unknown_tw),
@@ -1067,7 +1319,11 @@ fn r3_step1_d11_driver_keyed_roles_and_capture_guards() {
         assert!(chk.tweeter_floor_clamped && chk.effective_start_hz >= TWEETER_MIN_SWEEP_HZ);
         let vr = validate_project(&p);
         assert!(
-            !vr.valid && vr.errors.iter().any(|e| e.code == "role_name_contradiction"),
+            !vr.valid
+                && vr
+                    .errors
+                    .iter()
+                    .any(|e| e.code == "role_name_contradiction"),
             "E3-2: expected role_name_contradiction for role={bad_role:?}, got {:?}",
             vr.errors
         );
@@ -1080,10 +1336,27 @@ fn r3_step1_d11_driver_keyed_roles_and_capture_guards() {
         p.speaker.ways = vec!["low_unit".into(), "high_unit".into()];
         let w = p.drivers.remove("woofer").unwrap();
         let t = p.drivers.remove("tweeter").unwrap();
-        p.drivers.insert("low_unit".into(), DriverSpec { role: Some(WayRole::Woofer), datasheet: None, ..w });
-        p.drivers.insert("high_unit".into(), DriverSpec { role: Some(WayRole::Woofer), datasheet: None, ..t });
+        p.drivers.insert(
+            "low_unit".into(),
+            DriverSpec {
+                role: Some(WayRole::Woofer),
+                datasheet: None,
+                ..w
+            },
+        );
+        p.drivers.insert(
+            "high_unit".into(),
+            DriverSpec {
+                role: Some(WayRole::Woofer),
+                datasheet: None,
+                ..t
+            },
+        );
         p.crossovers[0].between = ["low_unit".into(), "high_unit".into()];
-        assert!(is_tweeter_way(&p, "high_unit"), "E3-2: high-side way must fail-safe when project has no tweeter");
+        assert!(
+            is_tweeter_way(&p, "high_unit"),
+            "E3-2: high-side way must fail-safe when project has no tweeter"
+        );
         let vr = validate_project(&p);
         assert!(
             !vr.valid && vr.errors.iter().any(|e| e.code == "missing_tweeter_way"),
@@ -1109,7 +1382,11 @@ fn r3_step1_d11_driver_keyed_roles_and_capture_guards() {
         );
         let sv = validate_state(&swapped, Some(&proj));
         assert!(
-            !sv.valid && sv.errors.iter().any(|e| e.code == "driver_way_role_mismatch"),
+            !sv.valid
+                && sv
+                    .errors
+                    .iter()
+                    .any(|e| e.code == "driver_way_role_mismatch"),
             "E3-3: expected driver_way_role_mismatch error, got {:?}",
             sv.errors
         );
@@ -1149,9 +1426,15 @@ fn r3_step1_d11_driver_keyed_roles_and_capture_guards() {
             },
         ];
         let vr3 = validate_project(&p3);
-        assert!(vr3.valid, "A3-4: 3-way with dome midrange must not hard-fail: {:?}", vr3.errors);
         assert!(
-            vr3.warnings.iter().any(|w| w.code == "ambiguous_way_role_order"),
+            vr3.valid,
+            "A3-4: 3-way with dome midrange must not hard-fail: {:?}",
+            vr3.errors
+        );
+        assert!(
+            vr3.warnings
+                .iter()
+                .any(|w| w.code == "ambiguous_way_role_order"),
             "A3-4: expected ambiguous_way_role_order warning, got {:?}",
             vr3.warnings
         );
@@ -1159,14 +1442,22 @@ fn r3_step1_d11_driver_keyed_roles_and_capture_guards() {
 
     // 5. E3-7: resolve_driver_impedance uses tweeter T/S defaults even when role is None (name-inferred)
     {
-        let root = std::env::temp_dir().join(format!("roomfir_r3_step1_e37_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("roomfir_r3_step1_e37_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         proj.drivers.get_mut("tweeter").unwrap().role = None;
         proj.drivers.get_mut("tweeter").unwrap().datasheet = None;
-        let store = XoProjectStore::init(&root, "e37-test", proj.clone(), Some(st1.clone()), None, AuthorKind::Cli)
-            .unwrap()
-            .value;
+        let store = XoProjectStore::init(
+            &root,
+            "e37-test",
+            proj.clone(),
+            Some(st1.clone()),
+            None,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
         let (tw_model, _) = resolve_driver_impedance(&store, &proj, Side::Left, "tweeter");
         assert!(
             tw_model.fs_hz >= 800.0,
@@ -1201,7 +1492,10 @@ fn r3_step8_pass2_offset_reject_status_and_nonlocked_drift_phase() {
     let stop = AtomicBool::new(false);
     let sc = GoldenScenarios::lr4_aligned();
     let mut ir_w = synthesize_ir(sr, 8_192, 512, false, |f| sc.eval_solo("woofer", f));
-    let peak = ir_w.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs())).max(1e-9);
+    let peak = ir_w
+        .iter()
+        .fold(0.0_f64, |acc, &v| acc.max(v.abs()))
+        .max(1e-9);
     for v in &mut ir_w {
         *v *= 0.25 / peak;
     }
@@ -1266,9 +1560,17 @@ fn r3_step8_pass2_offset_reject_status_and_nonlocked_drift_phase() {
     let mut req_1p = base_req(MeasurementKind::DriverNaked, &["woofer"], None);
     req_1p.xo_detail_sweep = false;
     req_1p.duration_s = 0.8;
-    let res_1p = capture_xo_measurement(&store, &req_1p, &mut tx_ref, sr, None, &stop, AuthorKind::Cli)
-        .unwrap()
-        .value;
+    let res_1p = capture_xo_measurement(
+        &store,
+        &req_1p,
+        &mut tx_ref,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
 
     let mut tx_shift = PerturbedTwoPassTx {
         inner: SimulatedRoomTransceiver::new(sr, ir_w.clone(), ir_w.clone()),
@@ -1280,8 +1582,16 @@ fn r3_step8_pass2_offset_reject_status_and_nonlocked_drift_phase() {
     req_2p.xo_detail_sweep = true;
     req_2p.duration_s = 0.8;
     req_2p.xo_detail_duration_s = 1.5;
-    let res_shift = capture_xo_measurement(&store, &req_2p, &mut tx_shift, sr, None, &stop, AuthorKind::Cli)
-        .unwrap();
+    let res_shift = capture_xo_measurement(
+        &store,
+        &req_2p,
+        &mut tx_shift,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Cli,
+    )
+    .unwrap();
     let st_str = res_shift
         .value
         .capture
@@ -1310,9 +1620,17 @@ fn r3_step8_pass2_offset_reject_status_and_nonlocked_drift_phase() {
 
     // 2. E3-5: Clean two-pass capture sets `xo_detail_status = Some("spliced")` and records align shift.
     let mut tx_ok = SimulatedRoomTransceiver::new(sr, ir_w.clone(), ir_w.clone());
-    let res_ok = capture_xo_measurement(&store, &req_2p, &mut tx_ok, sr, None, &stop, AuthorKind::Cli)
-        .unwrap()
-        .value;
+    let res_ok = capture_xo_measurement(
+        &store,
+        &req_2p,
+        &mut tx_ok,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
     assert_eq!(res_ok.capture.xo_detail_status.as_deref(), Some("spliced"));
     assert!(res_ok.capture.xo_detail_align_shift_samples.is_some());
 
@@ -1324,10 +1642,17 @@ fn r3_step8_pass2_offset_reject_status_and_nonlocked_drift_phase() {
         pass2_gain: 1.0,
         drift_ppm: 60.0,
     };
-    let res_1p_drift =
-        capture_xo_measurement(&store, &req_1p, &mut tx_1p_drift, sr, None, &stop, AuthorKind::Cli)
-            .unwrap()
-            .value;
+    let res_1p_drift = capture_xo_measurement(
+        &store,
+        &req_1p,
+        &mut tx_1p_drift,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
 
     let mut tx_2p_drift = PerturbedTwoPassTx {
         inner: SimulatedRoomTransceiver::new(sr, ir_w.clone(), ir_w),
@@ -1335,28 +1660,45 @@ fn r3_step8_pass2_offset_reject_status_and_nonlocked_drift_phase() {
         pass2_gain: 1.0,
         drift_ppm: 60.0,
     };
-    let res_2p_drift =
-        capture_xo_measurement(&store, &req_2p, &mut tx_2p_drift, sr, None, &stop, AuthorKind::Cli)
-            .unwrap()
-            .value;
+    let res_2p_drift = capture_xo_measurement(
+        &store,
+        &req_2p,
+        &mut tx_2p_drift,
+        sr,
+        None,
+        &stop,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
     assert_eq!(
         res_2p_drift.capture.xo_detail_status.as_deref(),
         Some("spliced"),
         "E3-6: 60 ppm drifted two-pass with identical magnitude should splice cleanly"
     );
 
-    let c1 = roomfir_core::xover::digest::load_curves(&store, &res_1p_drift.measurement.id).unwrap();
-    let c2 = roomfir_core::xover::digest::load_curves(&store, &res_2p_drift.measurement.id).unwrap();
+    let c1 =
+        roomfir_core::xover::digest::load_curves(&store, &res_1p_drift.measurement.id).unwrap();
+    let c2 =
+        roomfir_core::xover::digest::load_curves(&store, &res_2p_drift.measurement.id).unwrap();
     for &f_chk in &[1000.0_f64, 2200.0, 4000.0, 6500.0, 8500.0] {
         let r1 = c1
             .rows
             .iter()
-            .min_by(|a, b| (a.freq_hz - f_chk).abs().total_cmp(&(b.freq_hz - f_chk).abs()))
+            .min_by(|a, b| {
+                (a.freq_hz - f_chk)
+                    .abs()
+                    .total_cmp(&(b.freq_hz - f_chk).abs())
+            })
             .unwrap();
         let r2 = c2
             .rows
             .iter()
-            .min_by(|a, b| (a.freq_hz - f_chk).abs().total_cmp(&(b.freq_hz - f_chk).abs()))
+            .min_by(|a, b| {
+                (a.freq_hz - f_chk)
+                    .abs()
+                    .total_cmp(&(b.freq_hz - f_chk).abs())
+            })
             .unwrap();
         let (p1, p2) = (r1.phase_deg, r2.phase_deg);
         if p1.is_finite() && p2.is_finite() {
