@@ -12,7 +12,7 @@ homepage.workspace = true
 # --- crates.io metadata (managed) ---
 description = "Room-correction FIR filter generation (352.8/384 kHz) and passive loudspeaker crossover design engine behind the roomfir CLI"
 readme = "README.md"
-keywords = ["audio", "dsp", "fir", "room-correction", "loudspeaker"]
+keywords = ["diy", "dsp", "fir", "room-correction", "loudspeaker"]
 categories = ["multimedia::audio", "science"]
 rust-version.workspace = true
 include = ["/src/**", "/build.rs", "/docs/**", "/fixtures/**", "/README.md", "/LICENSE"]
