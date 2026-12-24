@@ -20,6 +20,19 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::analysis::{LogFreqGrid, mag_to_db};
 
+/// Default fractional Gaussian bandwidth (`sigma_f / f0`) for narrowband per-mode T20 estimation.
+pub const DEFAULT_NARROWBAND_REL_BW: f64 = 0.02;
+/// `ln(1000) ~= 6.907755`, relating `T60` to modal Q via `Q = pi * f0 * T60 / ln(1000)`.
+pub(crate) const LN_1000: f64 = 3.0 * std::f64::consts::LN_10;
+
+/// Refined modal frequency, median Schroeder `T60`, and decay-derived `Q` across seat IRs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModeDecayEstimate {
+    pub freq_hz: f64,
+    pub t60_s: Option<f64>,
+    pub q_mode: Option<f64>,
+}
+
 /// Parameters controlling cycle-normalized spectral decay analysis.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DecayConfig {
@@ -456,4 +469,279 @@ fn extract_decay_peaks(
         }
     }
     merged
+}
+
+/// Estimate modal `T60` (seconds) via Schroeder backward integration (`-5..-25 dB`, T20 fit) on a
+/// Gaussian narrowband slice centered at `f0_hz` with relative bandwidth `rel_bw = sigma_f / f0`.
+pub fn estimate_narrowband_t20_s(
+    ir: &[f64],
+    sample_rate_hz: u32,
+    f0_hz: f64,
+    rel_bw: f64,
+) -> Option<f64> {
+    if ir.len() < 128
+        || sample_rate_hz == 0
+        || !f0_hz.is_finite()
+        || f0_hz <= 0.0
+        || !rel_bw.is_finite()
+        || rel_bw <= 0.0
+    {
+        return None;
+    }
+    let fs = f64::from(sample_rate_hz);
+    if f0_hz >= 0.49 * fs {
+        return None;
+    }
+
+    let n = ir.len();
+    let peak_idx = ir
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    if n.saturating_sub(peak_idx) < 64 {
+        return None;
+    }
+
+    let sigma_hz = rel_bw * f0_hz;
+    // Pad by ±4*sigma_t so the zero-phase Gaussian's left wing never wraps into the IR tail.
+    let pad = (4.0 * fs / (2.0 * PI * sigma_hz)).ceil() as usize;
+    let min_k = n.next_power_of_two();
+    let k = n
+        .saturating_add(pad.saturating_mul(2))
+        .next_power_of_two()
+        .min(1 << 19)
+        .max(min_k);
+    let mut planner = RealFftPlanner::<f64>::new();
+    let r2c = planner.plan_fft_forward(k);
+    let c2r = planner.plan_fft_inverse(k);
+    let mut buf = vec![0.0_f64; k];
+    buf[..n].copy_from_slice(ir);
+    let mut spec = r2c.make_output_vec();
+    let mut scratch_fwd = r2c.make_scratch_vec();
+    r2c.process_with_scratch(&mut buf, &mut spec, &mut scratch_fwd).ok()?;
+
+    let bin_hz = fs / (k as f64);
+    for (j, bin) in spec.iter_mut().enumerate() {
+        let fb = (j as f64) * bin_hz;
+        let z = (fb - f0_hz) / sigma_hz;
+        let g = (-0.5 * z * z).exp();
+        bin.re *= g;
+        bin.im *= g;
+    }
+    spec[0].im = 0.0;
+    let nyq = spec.len() - 1;
+    spec[nyq].im = 0.0;
+
+    let mut scratch_inv = c2r.make_scratch_vec();
+    c2r.process_with_scratch(&mut spec, &mut buf, &mut scratch_inv).ok()?;
+    let inv_k = 1.0 / (k as f64);
+    let post = &mut buf[peak_idx..n];
+    for v in post.iter_mut() {
+        *v *= inv_k;
+    }
+
+    let mut energy = vec![0.0_f64; post.len()];
+    let mut acc = 0.0_f64;
+    for i in (0..post.len()).rev() {
+        acc += post[i] * post[i];
+        energy[i] = acc;
+    }
+    let e0 = energy[0];
+    if e0 <= 0.0 || !e0.is_finite() {
+        return None;
+    }
+
+    let mut sum_t = 0.0_f64;
+    let mut sum_y = 0.0_f64;
+    let mut count = 0usize;
+    let mut samples: Vec<(f64, f64)> = Vec::new();
+    for (i, &ei) in energy.iter().enumerate() {
+        let edb = 10.0 * (ei / e0 + 1e-30).log10();
+        if (-25.0..=-5.0).contains(&edb) {
+            let t = (i as f64) / fs;
+            sum_t += t;
+            sum_y += edb;
+            count += 1;
+            samples.push((t, edb));
+        }
+    }
+    if count < 10 {
+        return None;
+    }
+    let inv_n = 1.0 / (count as f64);
+    let mean_t = sum_t * inv_n;
+    let mean_y = sum_y * inv_n;
+    let mut num = 0.0_f64;
+    let mut den = 0.0_f64;
+    for (t, y) in samples {
+        let dt = t - mean_t;
+        num += dt * (y - mean_y);
+        den += dt * dt;
+    }
+    if den <= 1e-18 {
+        return None;
+    }
+    let slope = num / den;
+    if !slope.is_finite() || slope >= -1e-6 {
+        return None;
+    }
+    Some(-60.0 / slope)
+}
+
+/// Return the median finite positive narrowband Schroeder `T20` (`T60` s) across multiple seat IRs.
+pub fn median_narrowband_t20_s(irs: &[(&[f64], u32)], f0_hz: f64, rel_bw: f64) -> Option<f64> {
+    let mut vals: Vec<f64> = irs
+        .iter()
+        .filter_map(|&(ir, sr)| estimate_narrowband_t20_s(ir, sr, f0_hz, rel_bw))
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .collect();
+    if vals.is_empty() {
+        return None;
+    }
+    vals.sort_by(f64::total_cmp);
+    let mid = vals.len() / 2;
+    if vals.len() % 2 == 1 {
+        Some(vals[mid])
+    } else {
+        Some(0.5 * (vals[mid - 1] + vals[mid]))
+    }
+}
+
+/// Refine a mode's center frequency `f0` within `±1/10` octave from oversampled seat IR spectra,
+/// then estimate its median Schroeder `T60` and decay-derived `Q_mode = pi * f0 * T60 / ln(1000)`.
+pub fn refine_mode_f0_and_q(
+    irs: &[(&[f64], u32)],
+    f0_init_hz: f64,
+    q_max: f64,
+    rel_bw: f64,
+) -> ModeDecayEstimate {
+    if irs.is_empty() || !f0_init_hz.is_finite() || f0_init_hz <= 0.0 {
+        return ModeDecayEstimate {
+            freq_hz: f0_init_hz,
+            t60_s: None,
+            q_mode: None,
+        };
+    }
+
+    let f_lo = f0_init_hz * 2.0_f64.powf(-0.1);
+    let f_hi = f0_init_hz * 2.0_f64.powf(0.1);
+
+    let mut planner = RealFftPlanner::<f64>::new();
+    let mut band_freqs: Vec<f64> = Vec::new();
+    let mut ref_bin_hz = 0.0_f64;
+    let mut band_pow: Vec<f64> = Vec::new();
+    let mut cached_plan: Option<(usize, std::sync::Arc<dyn realfft::RealToComplex<f64>>)> = None;
+    let mut buf: Vec<f64> = Vec::new();
+    let mut spec: Vec<realfft::num_complex::Complex<f64>> = Vec::new();
+    let mut scratch: Vec<realfft::num_complex::Complex<f64>> = Vec::new();
+
+    for &(ir, sr) in irs {
+        if ir.len() < 128 || sr == 0 {
+            continue;
+        }
+        let fs = f64::from(sr);
+        if f_hi >= 0.49 * fs {
+            continue;
+        }
+        let k_fft = (ir.len().saturating_mul(2))
+            .next_power_of_two()
+            .clamp(65_536, 1 << 18);
+        let r2c = match &cached_plan {
+            Some((k, plan)) if *k == k_fft => plan.clone(),
+            _ => {
+                let plan = planner.plan_fft_forward(k_fft);
+                buf = vec![0.0_f64; k_fft];
+                spec = plan.make_output_vec();
+                scratch = plan.make_scratch_vec();
+                cached_plan = Some((k_fft, plan.clone()));
+                plan
+            }
+        };
+        buf.fill(0.0);
+        let copy_len = ir.len().min(k_fft);
+        buf[..copy_len].copy_from_slice(&ir[..copy_len]);
+        if r2c.process_with_scratch(&mut buf, &mut spec, &mut scratch).is_err() {
+            continue;
+        }
+        let bin_hz = fs / (k_fft as f64);
+        let max_bin = spec.len() - 1;
+
+        if band_freqs.is_empty() {
+            let b0 = ((f_lo / bin_hz).floor() as usize).clamp(1, max_bin);
+            let b1 = ((f_hi / bin_hz).ceil() as usize).clamp(b0, max_bin);
+            ref_bin_hz = bin_hz;
+            band_freqs = (b0..=b1).map(|b| (b as f64) * bin_hz).collect();
+            let raw_p: Vec<f64> = spec[b0..=b1].iter().map(|c| c.norm_sqr()).collect();
+            let pk = raw_p.iter().copied().fold(0.0_f64, f64::max);
+            if pk > 0.0 && pk.is_finite() {
+                band_pow = raw_p.into_iter().map(|p| p / pk).collect();
+            } else {
+                band_freqs.clear();
+            }
+        } else {
+            let raw_p: Vec<f64> = band_freqs
+                .iter()
+                .map(|&f| {
+                    let bf = (f / bin_hz).clamp(0.0, max_bin as f64);
+                    let i0 = (bf.floor() as usize).min(max_bin);
+                    let i1 = (i0 + 1).min(max_bin);
+                    let frac = bf - (i0 as f64);
+                    let p0 = spec[i0].norm_sqr();
+                    let p1 = spec[i1].norm_sqr();
+                    p0 + frac * (p1 - p0)
+                })
+                .collect();
+            let pk = raw_p.iter().copied().fold(0.0_f64, f64::max);
+            if pk > 0.0 && pk.is_finite() {
+                for (dst, p) in band_pow.iter_mut().zip(raw_p.into_iter()) {
+                    *dst += p / pk;
+                }
+            }
+        }
+    }
+
+    let refined_f0 = if band_pow.is_empty() {
+        f0_init_hz
+    } else {
+        let mut peak_off = 0usize;
+        let mut peak_val = f64::NEG_INFINITY;
+        for (idx, &p) in band_pow.iter().enumerate() {
+            if p > peak_val {
+                peak_val = p;
+                peak_off = idx;
+            }
+        }
+        if peak_off > 0 && peak_off + 1 < band_pow.len() {
+            let l = band_pow[peak_off - 1].max(1e-30).ln();
+            let c = band_pow[peak_off].max(1e-30).ln();
+            let r = band_pow[peak_off + 1].max(1e-30).ln();
+            let denom = l - 2.0 * c + r;
+            let delta = if denom.abs() > 1e-12 {
+                (0.5 * (l - r) / denom).clamp(-0.5, 0.5)
+            } else {
+                0.0
+            };
+            (band_freqs[peak_off] + delta * ref_bin_hz).clamp(f_lo, f_hi)
+        } else {
+            band_freqs[peak_off].clamp(f_lo, f_hi)
+        }
+    };
+
+    let t60_floor = 0.6575 / (rel_bw * refined_f0).max(1e-6);
+    let t60_s = median_narrowband_t20_s(irs, refined_f0, rel_bw).and_then(|t_raw| {
+        if t_raw <= 1.15 * t60_floor {
+            None
+        } else {
+            Some((t_raw * t_raw - t60_floor * t60_floor).sqrt())
+        }
+    });
+    let q_mode = t60_s.map(|t| (PI * refined_f0 * t / LN_1000).clamp(2.0, q_max.max(2.0)));
+
+    ModeDecayEstimate {
+        freq_hz: refined_f0,
+        t60_s,
+        q_mode,
+    }
 }

@@ -8,6 +8,7 @@
 
 pub mod align;
 pub mod kirkeby;
+pub mod modal;
 pub mod null_guard;
 pub mod optimize;
 pub mod synthesize;
@@ -41,8 +42,11 @@ use crate::analysis::{ArrivalInfo, LogFreqGrid, find_direct_arrival, interp_log_
 use crate::config::{RoomfirConfig, TargetAnchorMode};
 use crate::design::align::{LrAlignment, compute_lr_alignment};
 use crate::design::kirkeby::{
-    CorrectionCurve, KirkebyConfig, apply_subsonic_hpf_4th_order, design_kirkeby_magnitude,
-    soft_min_nonneg,
+    CorrectionCurve, KirkebyConfig, apply_subsonic_hpf_4th_order,
+    design_kirkeby_magnitude_with_modal, soft_min_nonneg,
+};
+use crate::design::modal::{
+    ModalCandidate, ModalEqConfig, build_modal_candidates, design_modal_eq,
 };
 use crate::design::null_guard::{
     NullGuardConfig, NullGuardMap, build_null_guard, compute_excess_group_delay_cycles,
@@ -77,6 +81,8 @@ pub struct ChannelAnalysis {
     pub phase: Option<PhaseAnalysis>,
     pub etc: Option<EtcAnalysis>,
     pub bass: BassAnalysis,
+    /// Pre-refined `< 250 Hz` modal EQ candidates extracted from seat IRs (`FIR-1, FIR-7`).
+    pub modal_candidates: Vec<ModalCandidate>,
     pub null_guard: NullGuardMap,
     /// Theoretical shoebox room eigenmodes when `cfg.geometry` is supplied (Issue #8 A2).
     pub modal_predictions: Vec<ModalPrediction>,
@@ -196,13 +202,21 @@ pub fn inspect_measurement_set(
     let left_bass_for_target = apply_open_baffle_lf_floor(&grid.freqs_hz, &left, &cfg.target);
     let right_bass_for_target = apply_open_baffle_lf_floor(&grid.freqs_hz, &right, &cfg.target);
 
+    // FIR-7: When the decay-driven parametric modal EQ stage is active, drop steady-state
+    // bass-resonance and decay target penalties so the target stays the listening target.
+    let mut eff_penalties = cfg.penalties.clone();
+    if cfg.design.modal_eq_enabled {
+        eff_penalties.max_bass_resonance_penalty_db = 0.0;
+        eff_penalties.max_decay_penalty_db = 0.0;
+    }
+
     let mut left_target = build_adaptive_target(
         &grid.freqs_hz,
         &left_bass_for_target,
         left.decay.as_ref(),
         left.harmonics.as_ref(),
         &cfg.target,
-        &cfg.penalties,
+        &eff_penalties,
         cfg.design.max_boost_db,
     )?;
     let mut right_target = build_adaptive_target(
@@ -211,7 +225,7 @@ pub fn inspect_measurement_set(
         right.decay.as_ref(),
         right.harmonics.as_ref(),
         &cfg.target,
-        &cfg.penalties,
+        &eff_penalties,
         cfg.design.max_boost_db,
     )?;
 
@@ -293,21 +307,76 @@ pub fn design_stereo_filters(
         .or(inspection.right.sample_rate_hz)
         .unwrap_or(48_000);
 
-    let mut left_correction = design_kirkeby_magnitude(
+    let modal_cfg = ModalEqConfig::from(&cfg.design);
+    let left_modal = design_modal_eq(
+        &inspection.grid.freqs_hz,
+        &inspection.left.per_position_raw_db,
+        &inspection.left_target.target_db,
+        &inspection.left.modal_candidates,
+        &modal_cfg,
+    )?;
+    let right_modal = design_modal_eq(
+        &inspection.grid.freqs_hz,
+        &inspection.right.per_position_raw_db,
+        &inspection.right_target.target_db,
+        &inspection.right.modal_candidates,
+        &modal_cfg,
+    )?;
+
+    let left_post_env = if !left_modal.notches.is_empty() {
+        let post_raw: Vec<f64> = inspection
+            .left
+            .spatial
+            .power_avg_db
+            .iter()
+            .zip(left_modal.notches_db.iter())
+            .map(|(&m, &n)| m + n.min(0.0))
+            .collect();
+        Some(smooth_psychoacoustic_holder(
+            &inspection.grid.freqs_hz,
+            &post_raw,
+            cfg.design.envelope_power,
+        )?)
+    } else {
+        None
+    };
+    let right_post_env = if !right_modal.notches.is_empty() {
+        let post_raw: Vec<f64> = inspection
+            .right
+            .spatial
+            .power_avg_db
+            .iter()
+            .zip(right_modal.notches_db.iter())
+            .map(|(&m, &n)| m + n.min(0.0))
+            .collect();
+        Some(smooth_psychoacoustic_holder(
+            &inspection.grid.freqs_hz,
+            &post_raw,
+            cfg.design.envelope_power,
+        )?)
+    } else {
+        None
+    };
+
+    let mut left_correction = design_kirkeby_magnitude_with_modal(
         &inspection.grid.freqs_hz,
         &inspection.left.envelope_mag_db,
         &inspection.left_target,
         &inspection.left.null_guard,
         meas_sr,
         &k_cfg,
+        Some(&left_modal),
+        left_post_env.as_deref(),
     )?;
-    let mut right_correction = design_kirkeby_magnitude(
+    let mut right_correction = design_kirkeby_magnitude_with_modal(
         &inspection.grid.freqs_hz,
         &inspection.right.envelope_mag_db,
         &inspection.right_target,
         &inspection.right.null_guard,
         meas_sr,
         &k_cfg,
+        Some(&right_modal),
+        right_post_env.as_deref(),
     )?;
     if cfg.target.subsonic_hpf_enabled {
         maybe_apply_subsonic_hpf(&mut left_correction, &inspection.left_target, &cfg.target);
@@ -495,12 +564,22 @@ fn analyze_channel(
     let smoothed_mag_db = smooth_psychoacoustic(&grid.freqs_hz, &spatial.power_avg_db)?;
     let envelope_mag_db =
         smooth_psychoacoustic_holder(&grid.freqs_hz, &spatial.power_avg_db, cfg.design.envelope_power)?;
+    let res_cfg = ResonanceConfig {
+        bass_max_hz: cfg.design.modal_max_freq_hz.max(200.0),
+        ..ResonanceConfig::default()
+    };
     let mut bass = analyze_bass(
         &grid.freqs_hz,
         &spatial.power_avg_db,
         primary_decay.as_ref(),
-        &ResonanceConfig::default(),
+        &res_cfg,
     )?;
+    let seat_irs: Vec<(&[f64], u32)> = active_measurements
+        .iter()
+        .filter_map(|m| Some((m.ir.as_deref()?, m.sample_rate_hz?)))
+        .collect();
+    let modal_candidates =
+        build_modal_candidates(&bass, &seat_irs, &ModalEqConfig::from(&cfg.design));
 
     // Workstream A2/C: theoretical modal & SBIR predictions + ETC reflection matching when geometry exists.
     let (modal_predictions, sbir_predictions, geometry_reflection_matches) =
@@ -565,6 +644,7 @@ fn analyze_channel(
         phase: primary_phase,
         etc: primary_etc,
         bass,
+        modal_candidates,
         null_guard,
         modal_predictions,
         sbir_predictions,

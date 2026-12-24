@@ -283,6 +283,36 @@ impl RoomfirConfig {
                 self.design.dip_fill
             ));
         }
+        if !self.design.modal_max_freq_hz.is_finite()
+            || !(80.0..=500.0).contains(&self.design.modal_max_freq_hz)
+        {
+            return Err(format!(
+                "design.modal_max_freq_hz must be in [80, 500] Hz, got {}",
+                self.design.modal_max_freq_hz
+            ));
+        }
+        if !self.design.modal_t60_target_s.is_finite()
+            || !(0.10..=1.50).contains(&self.design.modal_t60_target_s)
+        {
+            return Err(format!(
+                "design.modal_t60_target_s must be in [0.10, 1.50] s, got {}",
+                self.design.modal_t60_target_s
+            ));
+        }
+        if !self.design.modal_max_cut_db.is_finite()
+            || !(0.0..=30.0).contains(&self.design.modal_max_cut_db)
+        {
+            return Err(format!(
+                "design.modal_max_cut_db must be in [0, 30] dB, got {}",
+                self.design.modal_max_cut_db
+            ));
+        }
+        if !self.design.modal_max_q.is_finite() || !(2.0..=80.0).contains(&self.design.modal_max_q) {
+            return Err(format!(
+                "design.modal_max_q must be in [2, 80], got {}",
+                self.design.modal_max_q
+            ));
+        }
         if !self.design.spatial_null_spread_db.is_finite()
             || !(0.5..=30.0).contains(&self.design.spatial_null_spread_db)
         {
@@ -574,6 +604,18 @@ pub struct FilterDesignConfig {
     /// Fraction in `[0.0, 1.0]` scaling positive dip boosts as an optional user preference
     /// (`1.0` = full fill of the smoothed envelope deficit, `0.0` = cut-only, `FIR-14`).
     pub dip_fill: f64,
+    /// Enable the decay-driven, Q-matched, seat-P25 parametric modal EQ stage below Schroeder
+    /// (`FIR-1, FIR-7`). When enabled, steady-state bass-resonance and decay target penalties are
+    /// dropped so the target remains the listening target.
+    pub modal_eq_enabled: bool,
+    /// Upper frequency limit (Hz) for parametric modal notches (default `250.0` Hz).
+    pub modal_max_freq_hz: f64,
+    /// Target modal `T60` decay time in seconds (default `0.35` s).
+    pub modal_t60_target_s: f64,
+    /// Maximum parametric modal notch cut depth in dB (default `18.0` dB).
+    pub modal_max_cut_db: f64,
+    /// Maximum estimated modal `Q` factor for Q-matched pole-cancelling notches (default `40.0`).
+    pub modal_max_q: f64,
 }
 
 impl Default for FilterDesignConfig {
@@ -593,6 +635,11 @@ impl Default for FilterDesignConfig {
             crossover_phase_bulk_delay_ms: 8.0,
             envelope_power: 4.0,
             dip_fill: 1.0,
+            modal_eq_enabled: true,
+            modal_max_freq_hz: 250.0,
+            modal_t60_target_s: 0.35,
+            modal_max_cut_db: 18.0,
+            modal_max_q: 40.0,
         }
     }
 }

@@ -8,6 +8,7 @@ use std::f64::consts::PI;
 
 use crate::analysis::db_to_mag;
 use crate::config::FilterDesignConfig;
+use crate::design::modal::{ModalEqResult, ModalNotch};
 use crate::design::null_guard::NullGuardMap;
 use crate::target::AdaptiveTarget;
 
@@ -83,6 +84,21 @@ pub struct CorrectionCurve {
     pub max_cut_db: f64,
     /// Optional 4th-order Butterworth subsonic high-pass cutoff applied to this curve (`FIR-3`).
     pub subsonic_hpf_hz: Option<f64>,
+    /// Designed Q-matched parametric modal notches (`FIR-1, FIR-7`).
+    pub modal_notches: Vec<ModalNotch>,
+    /// Band-windowed parametric modal notch contribution in dB (`<= 0.0`).
+    pub modal_notches_db: Vec<f64>,
+}
+
+impl CorrectionCurve {
+    /// Return the free-form residual correction curve with parametric modal notches removed.
+    pub fn freeform_correction_db(&self) -> Vec<f64> {
+        self.correction_db
+            .iter()
+            .enumerate()
+            .map(|(i, &g)| g - self.modal_notches_db.get(i).copied().unwrap_or(0.0))
+            .collect()
+    }
 }
 
 /// Default exponent `p` for the C-infinity soft limiter and soft-min combiners (`FIR-1,5,6`).
@@ -303,7 +319,8 @@ pub fn lipschitz_limit_signed(
     (b, c)
 }
 
-/// Compute a frequency-dependent, soft-limited, Lipschitz slope-limited magnitude correction curve:
+/// Compute a frequency-dependent, soft-limited, Lipschitz slope-limited magnitude correction curve
+/// without parametric modal notches (delegates to [`design_kirkeby_magnitude_with_modal`]).
 ///
 /// Enforces:
 /// - **C3 / FIR-6:** frequency-dependent boost envelope `B(f)` and cut envelope `C(f)` with smooth
@@ -321,6 +338,38 @@ pub fn design_kirkeby_magnitude(
     meas_sample_rate_hz: u32,
     cfg: &KirkebyConfig,
 ) -> Result<CorrectionCurve, String> {
+    design_kirkeby_magnitude_with_modal(
+        freqs_hz,
+        measured_smooth_db,
+        target,
+        null_guard,
+        meas_sample_rate_hz,
+        cfg,
+        None,
+        None,
+    )
+}
+
+/// Compute a frequency-dependent, soft-limited, Lipschitz slope-limited residual correction curve
+/// combined with unclamped parametric modal notches (`FIR-1, FIR-2, FIR-5, FIR-6, FIR-7`).
+///
+/// When `post_modal_envelope_db` is supplied (re-smoothed on `raw + modal_notches_db` so a
+/// nonlinear Hölder `p > 2` envelope does not leave ghost ears flanking a sharp modal notch), the
+/// residual stage uses `target_db - post_modal_envelope_db` directly. Modal notches spend budget
+/// from the residual cut envelope `C(f)`, suppress residual boost inside the notch via a
+/// raised-cosine factor, and are added back strictly after `lipschitz_limit_signed` (before
+/// band-edge windowing) so parametric pole-cancelling notches are never clamped or slope-limited.
+#[allow(clippy::too_many_arguments)]
+pub fn design_kirkeby_magnitude_with_modal(
+    freqs_hz: &[f64],
+    measured_smooth_db: &[f64],
+    target: &AdaptiveTarget,
+    null_guard: &NullGuardMap,
+    meas_sample_rate_hz: u32,
+    cfg: &KirkebyConfig,
+    modal: Option<&ModalEqResult>,
+    post_modal_envelope_db: Option<&[f64]>,
+) -> Result<CorrectionCurve, String> {
     let n = freqs_hz.len();
     if n < 2
         || measured_smooth_db.len() != n
@@ -329,6 +378,22 @@ pub fn design_kirkeby_magnitude(
         || null_guard.null_severity_01.len() != n
     {
         return Err("design_kirkeby_magnitude input array length mismatch".to_string());
+    }
+    if let Some(m) = modal
+        && m.notches_db.len() != n
+    {
+        return Err(format!(
+            "design_kirkeby_magnitude_with_modal notches_db length {} != freqs_hz length {n}",
+            m.notches_db.len()
+        ));
+    }
+    if let Some(pm) = post_modal_envelope_db
+        && pm.len() != n
+    {
+        return Err(format!(
+            "design_kirkeby_magnitude_with_modal post_modal_envelope_db length {} != freqs_hz length {n}",
+            pm.len()
+        ));
     }
     if meas_sample_rate_hz == 0 {
         return Err("meas_sample_rate_hz must be > 0".to_string());
@@ -369,18 +434,26 @@ pub fn design_kirkeby_magnitude(
 
     for i in 0..n {
         let f = freqs_hz[i];
+        let notch_i = modal.map_or(0.0, |m| m.notches_db[i].min(0.0));
         let b_env = max_boost_envelope_db(f, cfg.max_boost_db);
-        let spectral_cut_cap = max_cut_envelope_db(f, cfg.max_cut_db).min(remaining_cut_room);
+        let spectral_cut_cap = (max_cut_envelope_db(f, cfg.max_cut_db) + notch_i)
+            .max(0.25)
+            .min(remaining_cut_room);
         let target_factor = if target_max_ref > 1e-9 {
             (target.max_boost_cap_db[i] / target_max_ref).clamp(0.0, 1.0)
         } else {
             0.0
         };
         let null_factor = 1.0 - null_guard.null_severity_01[i].clamp(0.0, 1.0);
-        let eff_cap = (b_env * target_factor * null_factor).max(0.0);
+        let modal_boost_factor = modal_notch_boost_factor(notch_i);
+        let eff_cap = (b_env * target_factor * null_factor * modal_boost_factor).max(0.0);
         effective_boost_cap_db.push(eff_cap);
 
-        let desired_db = target.target_db[i] - measured_smooth_db[i];
+        let desired_db = if let Some(pm) = post_modal_envelope_db {
+            target.target_db[i] - pm[i]
+        } else {
+            target.target_db[i] - (measured_smooth_db[i] + notch_i)
+        };
         let raw_boost = desired_db.max(0.0) * cfg.dip_fill;
         let raw_cut = (-desired_db).max(0.0);
         boost_pre.push(soft_limit(raw_boost, eff_cap, SOFT_LIMIT_POWER));
@@ -396,18 +469,23 @@ pub fn design_kirkeby_magnitude(
     let mut correction_db = Vec::with_capacity(n);
     let mut correction_linear = Vec::with_capacity(n);
     let mut predicted_db = Vec::with_capacity(n);
+    let mut modal_notches_db = Vec::with_capacity(n);
     let mut max_boost = 0.0_f64;
     let mut max_cut = 0.0_f64;
 
     for i in 0..n {
         let band_w = band_window_weight(freqs_hz[i], eff_low_hz, eff_high_hz, trans_oct);
-        let g = (boost[i] - cut[i]) * band_w;
+        let notch_i = modal.map_or(0.0, |m| m.notches_db[i].min(0.0));
+        let modal_w = notch_i * band_w;
+        let resid_w = (boost[i] - cut[i]) * band_w;
+        let g = resid_w + modal_w;
         if g > max_boost {
             max_boost = g;
         }
         if g < max_cut {
             max_cut = g;
         }
+        modal_notches_db.push(modal_w);
         correction_db.push(g);
         correction_linear.push(db_to_mag(g));
         predicted_db.push(measured_smooth_db[i] + g);
@@ -422,7 +500,23 @@ pub fn design_kirkeby_magnitude(
         max_boost_db: max_boost,
         max_cut_db: max_cut,
         subsonic_hpf_hz: None,
+        modal_notches: modal.map(|m| m.notches.clone()).unwrap_or_default(),
+        modal_notches_db,
     })
+}
+
+/// Smooth raised-cosine factor suppressing free-form residual boost inside a parametric modal
+/// notch (`1.0` for `notch_db >= -0.5`, `0.0` for `notch_db <= -2.0`).
+#[inline]
+pub(crate) fn modal_notch_boost_factor(notch_db: f64) -> f64 {
+    if notch_db >= -0.5 {
+        1.0
+    } else if notch_db <= -2.0 {
+        0.0
+    } else {
+        let u = ((-notch_db - 0.5) / 1.5).clamp(0.0, 1.0);
+        0.5 * (1.0 + (PI * u).cos())
+    }
 }
 
 /// 4th-order Butterworth high-pass magnitude response in dB at frequency `f_hz` for cutoff `f_sub_hz`.

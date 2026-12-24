@@ -244,7 +244,20 @@ pub fn synthesize_channel_with_phase(
             ir[d_int + i] *= w;
         }
     }
-    let taper_len = (keep / 50).clamp(64, 4_096).min(keep);
+    let mut taper_len = (keep / 50).clamp(64, 4_096).min(keep);
+    let slowest_t60_new = corr
+        .modal_notches
+        .iter()
+        .filter_map(|n| n.predicted_t60_new_s)
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .fold(0.0_f64, f64::max);
+    if slowest_t60_new > 0.0 {
+        // Leave >= 2 * T60_new (-120 dB energy, > 6 * tau_new) before starting the tail taper (§5.9).
+        let ringout_samples = (2.0 * slowest_t60_new * fs_out).ceil() as usize;
+        if keep > ringout_samples + 64 && keep - taper_len < ringout_samples {
+            taper_len = (keep - ringout_samples).clamp(64, taper_len);
+        }
+    }
     let taper_start = taps - taper_len;
     let mut taper_removed_energy = 0.0_f64;
     for i in 0..taper_len {

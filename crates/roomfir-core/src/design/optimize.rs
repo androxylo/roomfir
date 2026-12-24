@@ -820,12 +820,16 @@ fn update_correction_curve_from_residual(
             }
         }
 
-        let candidate = prev.correction_db[i] + step;
-        let eff_cap = prev.effective_boost_cap_db[i]
+        let prev_modal = prev.modal_notches_db.get(i).copied().unwrap_or(0.0).min(0.0);
+        let prev_freeform = prev.correction_db[i] - prev_modal;
+        let candidate = prev_freeform + step;
+        let eff_cap = (prev.effective_boost_cap_db[i]
             .min(max_boost_envelope_db(f, cfg.design.max_boost_db))
-            .max(0.0);
-        let spectral_cut_cap =
-            max_cut_envelope_db(f, cfg.design.max_cut_db).min(remaining_cut_room);
+            * crate::design::kirkeby::modal_notch_boost_factor(prev_modal))
+        .max(0.0);
+        let spectral_cut_cap = (max_cut_envelope_db(f, cfg.design.max_cut_db) + prev_modal)
+            .max(0.25)
+            .min(remaining_cut_room);
         boost_pre[i] = soft_limit(candidate.max(0.0), eff_cap, SOFT_LIMIT_POWER);
         cut_pre[i] = soft_limit_with_broadband_cut(
             (-candidate).max(0.0),
@@ -842,7 +846,8 @@ fn update_correction_curve_from_residual(
     let mut max_boost_db = 0.0_f64;
     let mut max_cut_db = 0.0_f64;
     for i in 0..n {
-        let g = (boost[i] - cut[i]) * band_ws[i];
+        let prev_modal = prev.modal_notches_db.get(i).copied().unwrap_or(0.0).min(0.0);
+        let g = (boost[i] - cut[i]) * band_ws[i] + prev_modal;
         correction_db[i] = g;
         correction_linear[i] = db_to_mag(g);
         predicted_db[i] = measured_smooth_db[i] + g;
@@ -863,6 +868,12 @@ fn update_correction_curve_from_residual(
         max_boost_db,
         max_cut_db,
         subsonic_hpf_hz: prev.subsonic_hpf_hz,
+        modal_notches: prev.modal_notches.clone(),
+        modal_notches_db: if prev.modal_notches_db.len() == n {
+            prev.modal_notches_db.clone()
+        } else {
+            vec![0.0; n]
+        },
     })
 }
 

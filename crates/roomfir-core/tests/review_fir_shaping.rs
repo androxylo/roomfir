@@ -194,33 +194,34 @@ fn slope_limit_bound() {
                 &design.inspection.right.envelope_mag_db,
             ),
         ] {
+            let freeform = c.freeform_correction_db();
             assert_lipschitz_bounded(
                 &f_grid[p_lo..p_hi],
-                &c.correction_db[p_lo..p_hi],
+                &freeform[p_lo..p_hi],
                 &format!("{scenario:?}_{side}"),
             );
             let gt_24 = f_grid[p_lo..p_hi]
                 .windows(2)
-                .zip(c.correction_db[p_lo..p_hi].windows(2))
+                .zip(freeform[p_lo..p_hi].windows(2))
                 .filter(|(fw, gw)| {
                     let dlf = (fw[1] / fw[0]).log2();
                     (gw[1] - gw[0]).abs() / dlf > 24.0 + 1e-9
                 })
                 .count();
-            assert_eq!(gt_24, 0, "{scenario:?}_{side}: expected 0 bins > 24 dB/oct, got {gt_24}");
+            assert_eq!(gt_24, 0, "{scenario:?}_{side}: expected 0 free-form bins > 24 dB/oct, got {gt_24}");
             let bb = broadband_cut_offset_db(
                 f_grid,
                 &tgt.target_db,
                 meas_env,
                 cfg.design.max_cut_db,
             );
-            for (&f, &g) in f_grid.iter().zip(c.correction_db.iter()) {
+            for (&f, &g) in f_grid.iter().zip(freeform.iter()) {
                 let cut_lim =
                     (bb + max_cut_envelope_db(f, cfg.design.max_cut_db)).min(cfg.design.max_cut_db);
                 assert!(
                     g <= max_boost_envelope_db(f, cfg.design.max_boost_db) + 1e-9
                         && g >= -cut_lim - 1e-9,
-                    "{scenario:?}_{side} ({f:.1} Hz): g={g:.3} outside [-{cut_lim:.3}, B]"
+                    "{scenario:?}_{side} ({f:.1} Hz): free-form g={g:.3} outside [-{cut_lim:.3}, B]"
                 );
             }
         }
@@ -343,26 +344,26 @@ fn soft_limit_c1_continuity() {
         let p_hi = freqs.partition_point(|&f| f <= 17_800.0);
         let hf_lo = freqs.partition_point(|&f| f < 2_000.0);
         for (side, c) in [("L", &design.left_correction), ("R", &design.right_correction)] {
-            let g = &c.correction_db;
-            let d2_all = max_second_diff(g);
+            let g_free = c.freeform_correction_db();
+            let d2_all = max_second_diff(&g_free);
             assert!(
                 d2_all <= 0.50 + 1e-3,
-                "{scenario:?}_{side}: expected full-band max 2nd diff <= 0.501 dB, got {d2_all:.4} dB"
+                "{scenario:?}_{side}: expected full-band free-form max 2nd diff <= 0.501 dB, got {d2_all:.4} dB"
             );
             for k in (p_lo + 1)..(p_hi - 1) {
                 let dlf_lo = (freqs[k] / freqs[k - 1]).log2();
                 let dlf_hi = (freqs[k + 1] / freqs[k]).log2();
                 let s_lo = slope_limit_db_per_oct(freqs[k - 1]).min(slope_limit_db_per_oct(freqs[k]));
                 let s_hi = slope_limit_db_per_oct(freqs[k]).min(slope_limit_db_per_oct(freqs[k + 1]));
-                let d2 = (g[k + 1] - 2.0 * g[k] + g[k - 1]).abs();
+                let d2 = (g_free[k + 1] - 2.0 * g_free[k] + g_free[k - 1]).abs();
                 let bound = s_lo * dlf_lo + s_hi * dlf_hi + 1e-6;
                 assert!(
                     d2 <= bound,
-                    "{scenario:?}_{side} ({:.1} Hz): 2nd diff {d2:.6} > analytic bound {bound:.6}",
+                    "{scenario:?}_{side} ({:.1} Hz): free-form 2nd diff {d2:.6} > analytic bound {bound:.6}",
                     freqs[k]
                 );
             }
-            let d2_hf = max_second_diff(&g[hf_lo..p_hi]);
+            let d2_hf = max_second_diff(&c.correction_db[hf_lo..p_hi]);
             assert!(
                 d2_hf <= 0.25 + 1e-3,
                 "{scenario:?}_{side}: expected 2-17.8 kHz max 2nd diff <= 0.251 dB, got {d2_hf:.4} dB"

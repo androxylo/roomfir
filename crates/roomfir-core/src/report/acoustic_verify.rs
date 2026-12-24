@@ -21,8 +21,10 @@ use crate::analysis::smoothing::smooth_fractional_octave;
 use crate::analysis::{LogFreqGrid, db_to_power, find_direct_arrival, power_to_db};
 use crate::config::RoomfirConfig;
 use crate::design::kirkeby::{
-    KirkebyConfig, broadband_cut_offset_db, design_kirkeby_magnitude, max_cut_envelope_db,
+    KirkebyConfig, broadband_cut_offset_db, design_kirkeby_magnitude_with_modal,
+    max_cut_envelope_db,
 };
+use crate::design::modal::{ModalEqConfig, design_modal_eq};
 use crate::design::{DesignResult, InspectionResult};
 use crate::measure::session::{CapturedPass, CapturedSession, PlaybackTier};
 use crate::report::criteria::{
@@ -116,26 +118,80 @@ impl AcousticReference {
         let eff_lo_hz = eff_lo_left_hz.min(eff_lo_right_hz);
 
         let k_cfg = KirkebyConfig::from(&cfg.design);
-        let left_corr = design_kirkeby_magnitude(
+        let modal_cfg = ModalEqConfig::from(&cfg.design);
+        let left_modal = design_modal_eq(
+            &grid.freqs_hz,
+            &inspection.left.per_position_raw_db,
+            &inspection.left_target.target_db,
+            &inspection.left.modal_candidates,
+            &modal_cfg,
+        )?;
+        let right_modal = design_modal_eq(
+            &grid.freqs_hz,
+            &inspection.right.per_position_raw_db,
+            &inspection.right_target.target_db,
+            &inspection.right.modal_candidates,
+            &modal_cfg,
+        )?;
+        let left_post_env = if !left_modal.notches.is_empty() {
+            let post_raw: Vec<f64> = inspection
+                .left
+                .spatial
+                .power_avg_db
+                .iter()
+                .zip(left_modal.notches_db.iter())
+                .map(|(&m, &n)| m + n.min(0.0))
+                .collect();
+            Some(crate::analysis::smoothing::smooth_psychoacoustic_holder(
+                &grid.freqs_hz,
+                &post_raw,
+                cfg.design.envelope_power,
+            )?)
+        } else {
+            None
+        };
+        let right_post_env = if !right_modal.notches.is_empty() {
+            let post_raw: Vec<f64> = inspection
+                .right
+                .spatial
+                .power_avg_db
+                .iter()
+                .zip(right_modal.notches_db.iter())
+                .map(|(&m, &n)| m + n.min(0.0))
+                .collect();
+            Some(crate::analysis::smoothing::smooth_psychoacoustic_holder(
+                &grid.freqs_hz,
+                &post_raw,
+                cfg.design.envelope_power,
+            )?)
+        } else {
+            None
+        };
+        let left_corr = design_kirkeby_magnitude_with_modal(
             &grid.freqs_hz,
             &inspection.left.envelope_mag_db,
             &inspection.left_target,
             &inspection.left.null_guard,
             meas_sr,
             &k_cfg,
+            Some(&left_modal),
+            left_post_env.as_deref(),
         )?;
-        let right_corr = design_kirkeby_magnitude(
+        let right_corr = design_kirkeby_magnitude_with_modal(
             &grid.freqs_hz,
             &inspection.right.envelope_mag_db,
             &inspection.right_target,
             &inspection.right.null_guard,
             meas_sr,
             &k_cfg,
+            Some(&right_modal),
+            right_post_env.as_deref(),
         )?;
 
         let build_guard_mask = |tgt: &[f64],
                                 meas_sm: &[f64],
                                 eff_cap: &[f64],
+                                modal_db: &[f64],
                                 ng: &crate::design::null_guard::NullGuardMap|
          -> Vec<bool> {
             let bb_cut = broadband_cut_offset_db(
@@ -144,12 +200,15 @@ impl AcousticReference {
                 meas_sm,
                 cfg.design.max_cut_db,
             );
+            let max_cut_ceil = cfg.design.max_cut_db.abs().max(cfg.design.modal_max_cut_db);
             (0..grid.len())
                 .map(|i| {
                     let desired = tgt[i] - meas_sm[i];
+                    let modal_i = modal_db.get(i).copied().unwrap_or(0.0).min(0.0);
                     let cut_cap = (bb_cut
-                        + max_cut_envelope_db(grid.freqs_hz[i], cfg.design.max_cut_db))
-                    .min(cfg.design.max_cut_db.abs());
+                        + max_cut_envelope_db(grid.freqs_hz[i], cfg.design.max_cut_db)
+                        - modal_i)
+                        .min(max_cut_ceil);
                     ng.is_non_min_phase_null[i]
                         || ng.is_position_null[i]
                         || ng.null_severity_01[i] > 0.1
@@ -163,12 +222,14 @@ impl AcousticReference {
             &inspection.left_target.target_db,
             &inspection.left.envelope_mag_db,
             &left_corr.effective_boost_cap_db,
+            &left_corr.modal_notches_db,
             &inspection.left.null_guard,
         );
         let guarded_or_capped_right = build_guard_mask(
             &inspection.right_target.target_db,
             &inspection.right.envelope_mag_db,
             &right_corr.effective_boost_cap_db,
+            &right_corr.modal_notches_db,
             &inspection.right.null_guard,
         );
 

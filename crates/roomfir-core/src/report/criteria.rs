@@ -265,7 +265,8 @@ pub fn evaluate_criteria(
                         if c_db > c4_null_boost {
                             c4_null_boost = c_db;
                         }
-                        let expected_floor = desired.min(0.0);
+                        let modal_i = corr.modal_notches_db.get(i).copied().unwrap_or(0.0);
+                        let expected_floor = (desired - modal_i).min(0.0) + modal_i;
                         let extra_cut = (expected_floor - c_db).max(0.0);
                         if extra_cut > c4_null_extra_cut {
                             c4_null_extra_cut = extra_cut;
