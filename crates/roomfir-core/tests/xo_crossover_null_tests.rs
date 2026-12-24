@@ -130,6 +130,7 @@ fn project_2way(alignment: &str, depth_woofer_mm: f64, depth_tweeter_mm: f64) ->
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn import_wav_for(
     store: &XoProjectStore,
     root: &std::path::Path,
@@ -1329,7 +1330,10 @@ fn r3_step4_woofer_hf_phase_tweeter_no_datasheet_tau_invariance_qts_and_drift_ac
     // 3. C3-3: No-datasheet tweeter (LR4 HP x drv680/Q0.72) at 1400/1600/1800 Hz (valid >= 800 Hz)
     //    must improve significantly over HEAD's -17.3/-15.7/-14.2 deg error!
     let t_drv = DriverModel::default_tweeter();
-    let valid_tw: Vec<bool> = freqs.iter().map(|&f| f >= 800.0 && f <= 20_000.0).collect();
+    let valid_tw: Vec<bool> = freqs
+        .iter()
+        .map(|&f| (800.0..=20_000.0).contains(&f))
+        .collect();
     for fc in [1400.0_f64, 1600.0, 1800.0] {
         let sw = SyntheticWay {
             way_id: "tweeter".into(),

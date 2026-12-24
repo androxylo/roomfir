@@ -269,9 +269,14 @@ fn digest_staleness_determinism_naked_d11_repeatability_and_size_budget() {
         conditions: None,
         repeat_of: None,
     };
-    let m1 = import_measurements(&store, &wav1, &[map_sum.clone()], AuthorKind::Mcp)
-        .unwrap()
-        .value[0]
+    let m1 = import_measurements(
+        &store,
+        &wav1,
+        std::slice::from_ref(&map_sum),
+        AuthorKind::Mcp,
+    )
+    .unwrap()
+    .value[0]
         .id
         .clone();
     let mut map_rep = map_sum;
@@ -496,7 +501,10 @@ fn r6_feature_finder_no_rolloff_or_mirror_artifacts_clipping_refresh_and_auto_re
             85.0 + 20.0 * (u.powi(4) / (1.0 + u.powi(4))).max(1e-6).log10()
         })
         .collect();
-    let valid_tw: Vec<bool> = freqs.iter().map(|&f| f >= 800.0 && f <= 20_000.0).collect();
+    let valid_tw: Vec<bool> = freqs
+        .iter()
+        .map(|&f| (800.0..=20_000.0).contains(&f))
+        .collect();
     let feats_hp = find_spectral_features(freqs, &lr4_hp, &valid_tw);
     assert!(
         feats_hp.is_empty(),
@@ -577,14 +585,24 @@ fn r6_feature_finder_no_rolloff_or_mirror_artifacts_clipping_refresh_and_auto_re
         conditions: None,
         repeat_of: None,
     };
-    let m_norm = import_measurements(&store, &wav_norm, &[base_map.clone()], AuthorKind::Mcp)
-        .unwrap()
-        .value[0]
+    let m_norm = import_measurements(
+        &store,
+        &wav_norm,
+        std::slice::from_ref(&base_map),
+        AuthorKind::Mcp,
+    )
+    .unwrap()
+    .value[0]
         .id
         .clone();
-    let m_clip = import_measurements(&store, &wav_clip, &[base_map.clone()], AuthorKind::Mcp)
-        .unwrap()
-        .value[0]
+    let m_clip = import_measurements(
+        &store,
+        &wav_clip,
+        std::slice::from_ref(&base_map),
+        AuthorKind::Mcp,
+    )
+    .unwrap()
+    .value[0]
         .id
         .clone();
 
@@ -600,9 +618,14 @@ fn r6_feature_finder_no_rolloff_or_mirror_artifacts_clipping_refresh_and_auto_re
     let ir_flat = synthesize_ir(48_000, 8192, 256, true, |_f| Complex64::new(1.0, 0.0));
     let wav_flat = root.join("flat_mp.wav");
     write_mono_f32_wav(&wav_flat, 48_000, &ir_flat).unwrap();
-    let m_flat = import_measurements(&store, &wav_flat, &[base_map.clone()], AuthorKind::Mcp)
-        .unwrap()
-        .value[0]
+    let m_flat = import_measurements(
+        &store,
+        &wav_flat,
+        std::slice::from_ref(&base_map),
+        AuthorKind::Mcp,
+    )
+    .unwrap()
+    .value[0]
         .id
         .clone();
     let d_flat = compute_and_store_digest(&store, &m_flat, false, AuthorKind::Mcp)
@@ -941,8 +964,14 @@ fn r3_step4_whittaker_no_snowball_real_neon_curves_sweep_gate_and_digest_v2() {
     let grid = digest_freq_grid();
     let freqs = &grid.freqs_hz;
     let valid_all = vec![true; freqs.len()];
-    let valid_gated: Vec<bool> = freqs.iter().map(|&f| f >= 333.0 && f <= 19_200.0).collect();
-    let valid_tw: Vec<bool> = freqs.iter().map(|&f| f >= 800.0 && f <= 19_200.0).collect();
+    let valid_gated: Vec<bool> = freqs
+        .iter()
+        .map(|&f| (333.0..=19_200.0).contains(&f))
+        .collect();
+    let valid_tw: Vec<bool> = freqs
+        .iter()
+        .map(|&f| (800.0..=19_200.0).contains(&f))
+        .collect();
 
     let peaking_db = |f: f64, f0: f64, gain_db: f64, q: f64| -> f64 {
         let g = 10.0_f64.powf(gain_db.abs() / 20.0);
@@ -1023,16 +1052,16 @@ fn r3_step4_whittaker_no_snowball_real_neon_curves_sweep_gate_and_digest_v2() {
                         continue;
                     }
                     let cols: Vec<&str> = line.split(',').collect();
-                    if cols.len() >= 8 {
-                        if let (Ok(f), Ok(s24), Ok(v)) = (
+                    if cols.len() >= 8
+                        && let (Ok(f), Ok(s24), Ok(v)) = (
                             cols[0].parse::<f64>(),
                             cols[3].parse::<f64>(),
                             cols[7].parse::<u8>(),
-                        ) {
-                            f_vec.push(f);
-                            s_vec.push(s24);
-                            v_vec.push(v != 0);
-                        }
+                        )
+                    {
+                        f_vec.push(f);
+                        s_vec.push(s24);
+                        v_vec.push(v != 0);
                     }
                 }
                 let feats = find_spectral_features(&f_vec, &s_vec, &v_vec);

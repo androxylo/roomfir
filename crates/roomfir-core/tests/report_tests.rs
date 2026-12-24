@@ -112,7 +112,7 @@ fn synthetic_multi_position_room_passes_c1_through_c7_and_exports_valid_profile(
     assert!(criteria.all_passed);
 
     // Export complete ap.room_profile/1 directory and round-trip every artifact.
-    let mut out_dir = PathBuf::from(std::env::temp_dir());
+    let mut out_dir = std::env::temp_dir();
     out_dir.push(format!("roomfir_profile_test_{}", std::process::id()));
     let _ = fs::remove_dir_all(&out_dir);
 
@@ -156,7 +156,7 @@ fn synthetic_multi_position_room_passes_c1_through_c7_and_exports_valid_profile(
     assert!((verify_384.peak_expansion_worst_db - peak_table.overall_worst_db).abs() < 1e-6);
 
     // RC7: Float32 export must quantize before hashing/measuring so profile.yaml matches on-disk f32 WAV!
-    let mut out_f32 = PathBuf::from(std::env::temp_dir());
+    let mut out_f32 = std::env::temp_dir();
     out_f32.push(format!("roomfir_profile_f32_{}", std::process::id()));
     let _ = fs::remove_dir_all(&out_f32);
     let (_m32, _p32, paths32, published32) = export_room_profile_with_options(
@@ -259,8 +259,7 @@ fn review3_rpt1_rpt2_rpt8_opt2_default_export_refuses_fail_md_escaped_and_waterf
     let mut cfg = RoomfirConfig::default();
     cfg.design.taps = 32_768;
     let design = design_stereo_filters(&set, &cfg).unwrap();
-    let out_dir =
-        PathBuf::from(std::env::temp_dir()).join(format!("roomfir_rpt2_md_{}", std::process::id()));
+    let out_dir = std::env::temp_dir().join(format!("roomfir_rpt2_md_{}", std::process::id()));
     let _ = fs::remove_dir_all(&out_dir);
     let (manifest, peak_table, _) = export_room_profile(
         &out_dir,
@@ -439,7 +438,7 @@ fn local_rs225_2_mdat_full_profile_export_and_verify() {
     let cfg = RoomfirConfig::default();
 
     let design = design_stereo_filters(&set, &cfg).unwrap();
-    let mut out_dir = PathBuf::from(std::env::temp_dir());
+    let mut out_dir = std::env::temp_dir();
     out_dir.push(format!("roomfir_rs225_audit_{}", std::process::id()));
     let _ = fs::remove_dir_all(&out_dir);
 

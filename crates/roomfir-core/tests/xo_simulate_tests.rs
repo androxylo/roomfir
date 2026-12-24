@@ -303,7 +303,7 @@ fn write_synth_fr_txt(
 }
 
 fn make_x10_project(tag: &str, woofer_true: &DriverModel) -> (PathBuf, XoProjectStore) {
-    let mut root = PathBuf::from(std::env::temp_dir());
+    let mut root = std::env::temp_dir();
     root.push(format!("roomfir_xo_x10_{tag}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();

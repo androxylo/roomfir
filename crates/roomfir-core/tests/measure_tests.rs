@@ -761,8 +761,8 @@ fn r2_c2_8_to_c2_10_deconv_long_latency_stream_click_tweeter_and_lf_sweeps() {
         // Inject 1% H2 (-40 dBc)
         rec_click[lag_click + i] = s + 0.04 * s * s;
     }
-    for k in 0..960 {
-        rec_click[k] += 0.25 * if k % 4 < 2 { 1.0 } else { -1.0 };
+    for (k, slot) in rec_click.iter_mut().enumerate().take(960) {
+        *slot += 0.25 * if k % 4 < 2 { 1.0 } else { -1.0 };
     }
     let dec_click =
         deconvolve_sweep(&rec_click, &sw3, 0.25).expect("click-polluted pre-H5 must succeed");

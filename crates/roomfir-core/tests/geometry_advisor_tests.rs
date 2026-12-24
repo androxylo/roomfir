@@ -7,7 +7,6 @@
 
 use std::f64::consts::PI;
 use std::fs;
-use std::path::PathBuf;
 
 use audiophile_player_dsp::convolution::WavOutputFormat;
 use roomfir_core::analysis::decay::{DecayConfig, analyze_decay};
@@ -396,7 +395,7 @@ fn five_method_fusion_attributes_modal_and_reflection_causes_and_bounds_moves() 
     cfg.design.taps = 32_768;
     cfg.geometry = Some(geom);
     let design = design_stereo_filters(&set, &cfg).unwrap();
-    let mut out_dir = PathBuf::from(std::env::temp_dir());
+    let mut out_dir = std::env::temp_dir();
     out_dir.push(format!("roomfir_v2_schema_test_{}", std::process::id()));
     let _ = fs::remove_dir_all(&out_dir);
     let (manifest, _, paths, published) = export_room_profile_with_options(
@@ -591,14 +590,15 @@ fn interactive_panel_experiment_ranks_effective_placement_above_ineffective_spot
     assert!(exp.results[0].verified);
 
     // JSON persistence round-trip + greedy Round 2 excludes Round 1 winner!
-    let mut state_path = PathBuf::from(std::env::temp_dir());
+    let mut state_path = std::env::temp_dir();
     state_path.push(format!("roomfir_panel_exp_{}.json", std::process::id()));
     save_panel_experiment(&state_path, &exp).unwrap();
     let loaded = load_panel_experiment(&state_path).unwrap();
     assert_eq!(loaded, exp);
     let _ = fs::remove_file(&state_path);
 
-    let round2 = plan_panel_experiment(&geom, &advice, 2, 4, &[c_good.clone()]).unwrap();
+    let round2 =
+        plan_panel_experiment(&geom, &advice, 2, 4, std::slice::from_ref(&c_good)).unwrap();
     assert!(
         round2
             .candidates

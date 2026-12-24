@@ -4,7 +4,7 @@
 use std::f64::consts::PI;
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use roomfir_core::config::RoomfirConfig;
@@ -86,7 +86,7 @@ fn cli_config_init_outputs_valid_toml() {
 
 #[test]
 fn cli_inspect_design_and_verify_end_to_end_json() {
-    let mut tmp = PathBuf::from(std::env::temp_dir());
+    let mut tmp = std::env::temp_dir();
     tmp.push(format!("roomfir_cli_e2e_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
@@ -268,7 +268,7 @@ fn cli_rejects_missing_files_cleanly() {
 
 #[test]
 fn cli_config_calibration_paths_resolve_and_apply_in_inspect_and_design() {
-    let mut tmp = PathBuf::from(std::env::temp_dir());
+    let mut tmp = std::env::temp_dir();
     tmp.push(format!("roomfir_cli_cal_cfg_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();

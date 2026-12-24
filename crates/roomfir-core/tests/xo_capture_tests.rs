@@ -39,7 +39,7 @@ use roomfir_core::xover::units::UnitField;
 use support::xo_synth::{GoldenScenarios, synthesize_ir};
 
 fn make_temp_project(tag: &str) -> (PathBuf, XoProjectStore) {
-    let mut root = PathBuf::from(std::env::temp_dir());
+    let mut root = std::env::temp_dir();
     root.push(format!("roomfir_xo_x9_{tag}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
@@ -665,7 +665,7 @@ fn r1_tweeter_safety_guards_block_all_bypass_vectors() {
 
 #[test]
 fn r1_nonstandard_way_names_and_roles_enforce_d11_protection() {
-    let mut root = PathBuf::from(std::env::temp_dir());
+    let mut root = std::env::temp_dir();
     root.push(format!("roomfir_xo_r1_names_{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();

@@ -196,8 +196,10 @@ fn review1_d4_d8_short_ir_decay_returns_err_and_mismatched_decay_grid_rejected()
     );
 
     // Review 2 (Decay): slice_window_s < 0.004 must never panic in f64::clamp!
-    let mut short_win_cfg = DecayConfig::default();
-    short_win_cfg.slice_window_s = 0.002;
+    let short_win_cfg = DecayConfig {
+        slice_window_s: 0.002,
+        ..DecayConfig::default()
+    };
     let short_dec = analyze_decay(&medium_ir, 48_000, 80, &grid, &short_win_cfg).unwrap();
     assert!(short_dec.residual_db.iter().all(|v| v.is_finite()));
 }
@@ -281,8 +283,10 @@ fn dual_sub100_resonances_penalize_50hz_find_sub50_and_bump_valley_between_them(
 
     // Build adaptive target with inter-resonance bump: 52 Hz peak MUST be penalized (< 0),
     // while the valley between the two resonances MUST be lifted UP (> 0) and taper to 0 at both peaks!
-    let mut tcfg = AdaptiveTargetConfig::default();
-    tcfg.inter_resonance_bump_db = 2.5;
+    let tcfg = AdaptiveTargetConfig {
+        inter_resonance_bump_db: 2.5,
+        ..AdaptiveTargetConfig::default()
+    };
     let target = build_adaptive_target(
         &grid.freqs_hz,
         &bass_a,

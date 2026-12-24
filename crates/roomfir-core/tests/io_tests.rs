@@ -332,14 +332,16 @@ fn mic_calibration_parses_imm6_and_umik_formats_and_interpolates_log_freq() {
     }
 
     // Verify [verify] and [geometry] config round-trip and bounds validation.
-    let mut cfg = RoomfirConfig::default();
-    cfg.geometry = Some(RoomGeometryConfig {
-        dims_m: [4.2, 5.5, 2.7],
-        speaker_l_m: [1.1, 0.8, 1.0],
-        speaker_r_m: [3.1, 0.8, 1.0],
-        listener_m: [2.1, 3.2, 1.0],
-        surface_absorption: 0.18,
-    });
+    let cfg = RoomfirConfig {
+        geometry: Some(RoomGeometryConfig {
+            dims_m: [4.2, 5.5, 2.7],
+            speaker_l_m: [1.1, 0.8, 1.0],
+            speaker_r_m: [3.1, 0.8, 1.0],
+            listener_m: [2.1, 3.2, 1.0],
+            surface_absorption: 0.18,
+        }),
+        ..RoomfirConfig::default()
+    };
     let toml_str = cfg.to_toml_string().unwrap();
     let parsed = RoomfirConfig::from_toml_str(&toml_str).unwrap();
     assert_eq!(parsed, cfg);
@@ -473,7 +475,7 @@ fn review1_m4_comma_decimal_and_unknown_cal_state_on_txt_fallback() {
     assert_eq!(fr_csv.phase_deg.as_ref().unwrap().len(), 3);
 
     // IO12: "* Vertical: none" must NOT be mistaken for a mic calibration header!
-    let mut tmp = PathBuf::from(std::env::temp_dir());
+    let mut tmp = std::env::temp_dir();
     tmp.push(format!("R_vertical_note_{}.txt", std::process::id()));
     fs::write(&tmp, "* Vertical: none\n20.0 70.0\n1000.0 75.0\n").unwrap();
     let m_vert = load_fr_txt(&tmp, None).unwrap();
@@ -486,7 +488,7 @@ fn review1_m4_comma_decimal_and_unknown_cal_state_on_txt_fallback() {
 
 #[test]
 fn fallback_mono_wav_and_fr_txt_loaders_work() {
-    let mut wav_path = PathBuf::from(std::env::temp_dir());
+    let mut wav_path = std::env::temp_dir();
     wav_path.push(format!("L_pos1_fallback_{}.wav", std::process::id()));
     let samples = [0.0_f32, 0.25, 1.0, -0.5];
     let data_bytes = (samples.len() * 4) as u32;
@@ -526,7 +528,7 @@ fn fallback_mono_wav_and_fr_txt_loaders_work() {
     assert_eq!(fr.spl_db, vec![65.5, 75.0]);
     assert_eq!(fr.phase_deg, Some(vec![12.0, -5.0]));
 
-    let mut txt_path = PathBuf::from(std::env::temp_dir());
+    let mut txt_path = std::env::temp_dir();
     txt_path.push(format!("R_fallback_{}.txt", std::process::id()));
     fs::write(&txt_path, txt).unwrap();
     let txt_meas = load_fr_txt(&txt_path, None).unwrap();

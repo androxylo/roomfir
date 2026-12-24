@@ -74,7 +74,7 @@ fn x11_example_project_validates_and_xo_report_emits_clean_markdown_and_svg() {
     }
 
     // 2. Generate report into a temp dir with XML-dangerous project name to verify escaping
-    let mut tmp = PathBuf::from(std::env::temp_dir());
+    let mut tmp = std::env::temp_dir();
     tmp.push(format!("roomfir_xo_x11_report_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
@@ -269,7 +269,7 @@ fn x11_adversarial_parser_validator_and_path_hardening_never_panics() {
 
 #[test]
 fn x11_performance_100_measurements_status_under_200ms_and_full_refresh_under_30s() {
-    let mut tmp = PathBuf::from(std::env::temp_dir());
+    let mut tmp = std::env::temp_dir();
     tmp.push(format!("roomfir_xo_x11_perf100_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
@@ -435,7 +435,7 @@ fn r8_report_markdown_escaping_side_derivation_and_example_lr4_values() {
     );
 
     // D-20 & D-21: Markdown escaping of HTML/links/backticks/fences + side derived from state_override + stale chart cleanup
-    let mut tmp = PathBuf::from(std::env::temp_dir());
+    let mut tmp = std::env::temp_dir();
     tmp.push(format!("roomfir_xo_r8_report_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
@@ -547,7 +547,7 @@ fn report_pins_best_schematic_at_top_and_tracks_champion() {
     let mut ex_proj = ex_store.load_project().unwrap();
     ex_proj.champion_state.clear();
 
-    let mut tmp = PathBuf::from(std::env::temp_dir());
+    let mut tmp = std::env::temp_dir();
     tmp.push(format!("roomfir_xo_top_schematic_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
@@ -647,7 +647,7 @@ fn r3_step7_impedance_log_axis_side_scoping_abandoned_champion_and_escaping() {
         });
     }
 
-    let mut tmp = PathBuf::from(std::env::temp_dir());
+    let mut tmp = std::env::temp_dir();
     tmp.push(format!("roomfir_xo_r3_step7_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();

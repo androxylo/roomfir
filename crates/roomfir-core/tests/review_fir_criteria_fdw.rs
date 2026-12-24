@@ -260,7 +260,7 @@ fn new_gates_slope_decay_self_ringing_and_lf_corner() {
     // Fault 1: inject a steep 60 dB/oct free-form step around 1 kHz -> SLOPE fails.
     let mut bad_slope = design.clone();
     for (i, &f) in bad_slope.inspection.grid.freqs_hz.iter().enumerate() {
-        if f >= 1_000.0 && f <= 1_060.0 {
+        if (1_000.0..=1_060.0).contains(&f) {
             let t = (f / 1_000.0).log2() / (1_060.0_f64 / 1_000.0).log2();
             bad_slope.left_correction.correction_db[i] -= 5.0 * t;
         }

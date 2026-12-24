@@ -577,7 +577,7 @@ where
 
     let mut spectrum = c2r.make_input_vec();
     spectrum[0] = Complex64::new(0.0, 0.0); // AC-coupled acoustic transducer has 0 DC
-    for k in 1..bins - 1 {
+    for (k, slot) in spectrum.iter_mut().enumerate().take(bins - 1).skip(1) {
         let f = k as f64 * df;
         // Smooth cosine roll-off above 92% of Nyquist to prevent time-domain ringing
         let hf_taper = if f > 0.92 * nyquist {
@@ -587,7 +587,7 @@ where
             1.0
         };
         let shift = Complex64::from_polar(1.0, -2.0 * PI * f * pre_delay_s);
-        spectrum[k] = eval(f) * shift * hf_taper;
+        *slot = eval(f) * shift * hf_taper;
     }
     spectrum[bins - 1] = Complex64::new(0.0, 0.0);
 
@@ -599,16 +599,14 @@ where
         *s *= inv_n;
     }
 
-    if peak_align_no_timing_ref {
-        if let Some(peak_idx) = argmax_abs(&ir) {
-            let shift = (pre_delay_samples as isize) - (peak_idx as isize);
-            let mut aligned = vec![0.0; fft_len];
-            for (i, &v) in ir.iter().enumerate() {
-                let dst = (i as isize + shift).rem_euclid(fft_len as isize) as usize;
-                aligned[dst] = v;
-            }
-            return aligned;
+    if peak_align_no_timing_ref && let Some(peak_idx) = argmax_abs(&ir) {
+        let shift = (pre_delay_samples as isize) - (peak_idx as isize);
+        let mut aligned = vec![0.0; fft_len];
+        for (i, &v) in ir.iter().enumerate() {
+            let dst = (i as isize + shift).rem_euclid(fft_len as isize) as usize;
+            aligned[dst] = v;
         }
+        return aligned;
     }
 
     ir

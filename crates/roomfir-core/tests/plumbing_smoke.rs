@@ -2,7 +2,6 @@
 // Copyright (C) 2026 androxylo
 
 use std::fs;
-use std::path::PathBuf;
 
 use audiophile_player_core::buffer::StereoF64Buffer;
 use audiophile_player_dsp::convolution::{
@@ -35,7 +34,7 @@ fn shared_ap_dsp_and_ap_verify_plumbing_smoke() {
     let ir_r = ir_l.clone();
 
     // Write via audiophile-player-dsp WAV writer and reload via audiophile-player-dsp WAV reader.
-    let mut path = PathBuf::from(std::env::temp_dir());
+    let mut path = std::env::temp_dir();
     path.push(format!("roomfir_smoke_{}.wav", std::process::id()));
     write_stereo_wav(&path, 384_000, &ir_l, &ir_r, WavOutputFormat::Float64).unwrap();
     let wav = load_stereo_wav(&path).unwrap();

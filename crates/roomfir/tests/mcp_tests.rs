@@ -69,7 +69,7 @@ fn synth_peaking_ir(
 
 #[test]
 fn mcp_stdio_server_handles_lifecycle_all_four_tools_and_errors() {
-    let mut tmp = PathBuf::from(std::env::temp_dir());
+    let mut tmp = std::env::temp_dir();
     tmp.push(format!("roomfir_mcp_e2e_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();

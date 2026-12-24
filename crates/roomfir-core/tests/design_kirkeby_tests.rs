@@ -296,12 +296,12 @@ fn review1_d2_d7_deep_min_phase_notch_not_guarded_and_nmp_null_strictly_zero_boo
     // false-flag 100% of bins above 1 kHz!
     let mut rev_ir = synth_min_phase_dip_ir(fs_f, 2_000.0, -8.0, 4.0, 24_000);
     let mut lcg = 0x1234_5678_u64;
-    for k in 600..rev_ir.len() {
+    for (k, slot) in rev_ir.iter_mut().enumerate().skip(600) {
         // Late diffuse tail starting at 12.5 ms (~0.35 s RT60 decay)
         lcg = lcg.wrapping_mul(6364136223846793005).wrapping_add(1);
         let noise = ((lcg >> 33) as f64) / (u32::MAX as f64) * 2.0 - 1.0;
         let t_s = (k as f64) / fs_f;
-        rev_ir[k] += 0.04 * (-t_s / 0.06).exp() * noise;
+        *slot += 0.04 * (-t_s / 0.06).exp() * noise;
     }
     let rev_arr = find_direct_arrival(&rev_ir, None).unwrap();
     let rev_fdw = compute_fdw_spectrum(

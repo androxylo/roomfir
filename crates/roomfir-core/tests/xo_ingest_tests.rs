@@ -299,7 +299,13 @@ fn ingest_session_dedup_effective_polarity_d10_d11_and_rejections() {
 
     // 2. Import summed WAV twice -> raw SHA-256 deduplicated (only 1 file in raw/ for this hash)
     let m_sum = base_mapping(MeasurementKind::Summed, vec!["woofer", "tweeter"]);
-    let r1 = import_measurements(&store, &sum_wav, &[m_sum.clone()], AuthorKind::Mcp).unwrap();
+    let r1 = import_measurements(
+        &store,
+        &sum_wav,
+        std::slice::from_ref(&m_sum),
+        AuthorKind::Mcp,
+    )
+    .unwrap();
     assert_eq!(r1.value[0].id, "M0001");
     // D10 warning surfaced because S0001 tweeter HP cap has no LCR measured value
     assert!(

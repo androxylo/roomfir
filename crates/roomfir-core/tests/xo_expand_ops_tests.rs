@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 androxylo
 
-//! Step X2 tests: deterministic block expansion snapshots (all block types & orders 1–4
-//! + explicit topology), `apply(parent, diff(parent, child)) == child` property tests over
+//! Step X2 tests: deterministic block expansion snapshots (all block types & orders 1–4 and
+//! explicit topology), `apply(parent, diff(parent, child)) == child` property tests over
 //! random op sequences, §5.3 op-consistency validation, and natural-language + ASCII describe.
 
 use std::collections::BTreeMap;

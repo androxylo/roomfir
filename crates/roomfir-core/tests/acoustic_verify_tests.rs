@@ -110,10 +110,15 @@ fn etc_detects_synthetic_early_reflections_and_matches_hand_computed_shoebox_geo
     ir[r1_idx] = 10.0_f64.powf(-10.0 / 20.0);
     ir[r2_idx] = -10.0_f64.powf(-16.0 / 20.0);
     // Add gentle deterministic exponentially decaying tail so EDT/T20 reflect a real room (~200 ms).
-    for i in (r2_idx + 10)..(direct_idx + 20_000) {
+    for (i, slot) in ir
+        .iter_mut()
+        .enumerate()
+        .take(direct_idx + 20_000)
+        .skip(r2_idx + 10)
+    {
         let t = ((i - direct_idx) as f64) / f64::from(sr);
         let sign = if (i * 17 + 3) % 2 == 0 { 1.0 } else { -1.0 };
-        ir[i] += sign * 0.015 * (-t * 14.0).exp();
+        *slot += sign * 0.015 * (-t * 14.0).exp();
     }
 
     let etc = analyze_reflections(&ir, sr).expect("ETC analysis");

@@ -114,7 +114,7 @@ fn review_project_yaml_roundtrip_generated_strings_and_floats() {
         f64::MIN,
         0.1,
         1.0 / 3.0,
-        2200.000_000_000_1,
+        2_200.000_000_000_1,
     ];
     for (i, s) in strs.iter().enumerate() {
         let mut p = sample_project();

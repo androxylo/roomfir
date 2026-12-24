@@ -8,7 +8,7 @@
 use std::f64::consts::PI;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
@@ -73,7 +73,7 @@ fn write_rew_fr_txt(path: &Path, f_xo: f64, mode: &str, trim_db: f64) {
 
 #[test]
 fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
-    let mut tmp = PathBuf::from(std::env::temp_dir());
+    let mut tmp = std::env::temp_dir();
     tmp.push(format!("roomfir_xo_mcp_x8_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
@@ -651,7 +651,7 @@ fn xo_mcp_full_loop_all_32_tools_resources_prompt_and_cli_parity() {
 
 #[test]
 fn r8_mcp_compact_summary_first_schemas_strict_parsing_and_error_contracts() {
-    let mut tmp = PathBuf::from(std::env::temp_dir());
+    let mut tmp = std::env::temp_dir();
     tmp.push(format!("roomfir_xo_mcp_r8_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
