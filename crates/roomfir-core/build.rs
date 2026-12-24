@@ -15,16 +15,16 @@ fn main() {
     println!("cargo:rerun-if-env-changed=ROOMFIR_GIT_SHA");
 
     // Track the concrete branch ref and packed-refs so ROOMFIR_GIT_SHA updates on every commit (B-11).
-    if let Ok(head_text) = std::fs::read_to_string(&head_path) {
-        if let Some(ref_rel) = head_text.trim().strip_prefix("ref: ") {
-            let ref_path = git_dir.join(ref_rel.trim());
-            if ref_path.exists() {
-                println!("cargo:rerun-if-changed={}", ref_path.display());
-            }
-            let packed = git_dir.join("packed-refs");
-            if packed.exists() {
-                println!("cargo:rerun-if-changed={}", packed.display());
-            }
+    if let Ok(head_text) = std::fs::read_to_string(&head_path)
+        && let Some(ref_rel) = head_text.trim().strip_prefix("ref: ")
+    {
+        let ref_path = git_dir.join(ref_rel.trim());
+        if ref_path.exists() {
+            println!("cargo:rerun-if-changed={}", ref_path.display());
+        }
+        let packed = git_dir.join("packed-refs");
+        if packed.exists() {
+            println!("cargo:rerun-if-changed={}", packed.display());
         }
     }
 
