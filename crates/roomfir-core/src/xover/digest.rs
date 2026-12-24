@@ -882,11 +882,15 @@ fn compute_acoustic_facts_and_curves(
 
         let fdw_cfg = if let Some(gms) = gate_ms {
             FdwConfig {
+                cycles_hf: 15.0,
                 max_window_s: (gms / 1000.0).max(0.002),
                 ..FdwConfig::default()
             }
         } else {
-            FdwConfig::default()
+            FdwConfig {
+                cycles_hf: 15.0,
+                ..FdwConfig::default()
+            }
         };
 
         let spec = compute_fdw_spectrum(ir, fs, arrival.peak_index, grid, &fdw_cfg)?;

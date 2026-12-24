@@ -803,6 +803,14 @@ pub fn format_design_human(out: &DesignOutput) -> String {
             lvl_txt
         );
     }
+    if let Some(ref loo) = out.manifest.criteria.loo {
+        let _ = writeln!(
+            s,
+            "  LOO generalization (20-250 Hz p95 gap): {:+.2} dB ({})",
+            loo.worst_gap_20_250_db,
+            if loo.passed { "PASS" } else { "FAIL" }
+        );
+    }
     let _ = writeln!(s, "  criteria:");
     for c in &out.manifest.criteria.checks {
         let _ = writeln!(

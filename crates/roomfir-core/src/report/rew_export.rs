@@ -724,6 +724,30 @@ pub fn render_report_markdown(m: &RoomProfileManifest, peak_table: &PeakExpansio
         let _ = writeln!(s);
     }
 
+    if let Some(ref loo) = m.criteria.loo {
+        let _ = writeln!(s, "## Held-Out Seat Generalization (LOO, FIR-13)");
+        let _ = writeln!(
+            s,
+            "| Channel | Seats | In-sample 20–250 p95 | LOO 20–250 p95 | Gap | LOO 250–2k p95 | LOO 2–20k mean |"
+        );
+        let _ = writeln!(s, "|---|---:|---:|---:|---:|---:|---:|");
+        for (side, ch_opt) in [("Left", &loo.left), ("Right", &loo.right)] {
+            if let Some(ch) = ch_opt {
+                let _ = writeln!(
+                    s,
+                    "| {side} | {} | {:.2} dB | {:.2} dB | {:+.2} dB | {:.2} dB | {:.2} dB |",
+                    ch.seats,
+                    ch.in_sample_p95_20_250_db,
+                    ch.loo_p95_20_250_db,
+                    ch.generalization_gap_20_250_db,
+                    ch.loo_p95_250_2k_db,
+                    ch.loo_mean_2k_20k_db
+                );
+            }
+        }
+        let _ = writeln!(s);
+    }
+
     let _ = writeln!(s, "## Channel Diagnostics");
     for (side, ch) in [("Left", &m.left), ("Right", &m.right)] {
         let _ = writeln!(

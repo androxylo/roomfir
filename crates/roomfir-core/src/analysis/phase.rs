@@ -418,12 +418,14 @@ pub fn analyze_direct_phase(
     // while preserving the speaker's true acoustic crossover phase across 200 Hz - 18 kHz.
     let direct_fdw_cfg = FdwConfig {
         cycles: 8.0,
+        cycles_hf: 8.0,
         pre_ratio: 0.25,
         max_pre_s: 0.010,
         min_window_s: 0.002,
         max_window_s: 0.040,
         taper_fraction: 0.5,
         bank_windows: 36,
+        ..FdwConfig::default()
     };
     let fdw = compute_fdw_spectrum(
         ir,

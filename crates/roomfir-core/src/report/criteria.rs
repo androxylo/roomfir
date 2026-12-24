@@ -8,18 +8,47 @@ use realfft::RealFftPlanner;
 use realfft::num_complex::Complex;
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::decay::{DEFAULT_NARROWBAND_REL_BW, median_narrowband_t20_s};
 use crate::analysis::mag_to_db;
-use crate::analysis::smoothing::smooth_fractional_octave;
+use crate::analysis::smoothing::{smooth_fractional_octave, smooth_psychoacoustic_holder};
+use crate::analysis::spatial::spatial_power_average;
 use crate::config::RoomfirConfig;
 use crate::design::align::DelaySource;
 use crate::design::distortion_budget::{distortion_order_limit_dbc, predicted_harmonic_dbc};
-use crate::design::kirkeby::{broadband_cut_offset_db, max_cut_envelope_db};
+use crate::design::kirkeby::{
+    KirkebyConfig, apply_subsonic_hpf_4th_order, broadband_cut_offset_db,
+    design_kirkeby_magnitude_with_modal, max_cut_envelope_db, slope_limit_db_per_oct,
+    subsonic_hpf4_db,
+};
+use crate::design::modal::{ModalEqConfig, design_modal_eq};
+use crate::design::null_guard::{NullGuardConfig, build_null_guard};
 use crate::design::synthesize::SynthesizedStereoFilter;
-use crate::design::{DesignResult, SeatIr};
+use crate::design::{ChannelAnalysis, DesignResult, SeatIr};
 use crate::report::acoustic_verify::{AcousticCriteriaSummary, AcousticVerificationReport};
+use crate::target::AdaptiveTarget;
 
 /// Approximate Schroeder transition frequency separating modal bass from direct-sound mids (Hz).
 pub const DEFAULT_SCHROEDER_HZ: f64 = 250.0;
+/// Maximum allowed filter self-ringing duration (cycles to `-40 dB` envelope, `FIR-13`, §5.8).
+pub const DEFAULT_MAX_SELF_RING_CYCLES: f64 = 35.0;
+/// Maximum allowed leave-one-seat-out p95 generalization gap in `20..250 Hz` (`FIR-13`, §9).
+pub const DEFAULT_LOO_MAX_GAP_DB: f64 = 1.5;
+/// Numerical epsilon (dB/oct) allowed above the Lipschitz slope limit `S(f)` (`FIR-13`, §5.8).
+pub const SLOPE_GATE_EPS_DB_PER_OCT: f64 = 0.05;
+
+/// Perceptually weighted C1 error tolerance (dB) by frequency band (`FIR-13`, §5.8):
+/// `±3.0 dB` (`20–60 Hz`), `±2.0 dB` (`60–250 Hz`), `±1.5 dB` (`250 Hz–5 kHz`), `±2.0 dB` (`>5 kHz`).
+pub fn c1_tolerance_db(freq_hz: f64) -> f64 {
+    if freq_hz < 60.0 {
+        3.0
+    } else if freq_hz < DEFAULT_SCHROEDER_HZ {
+        2.0
+    } else if freq_hz < 5_000.0 {
+        1.5
+    } else {
+        2.0
+    }
+}
 
 /// Pass/fail status and diagnostic value for a single acceptance criterion.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91,6 +120,84 @@ pub struct HeadroomReport {
     pub worst_predicted_margin_db: Option<f64>,
 }
 
+/// Perceptually weighted C1 band errors and worst tolerance excess (`FIR-13`, §5.8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct C1WeightedSummary {
+    pub band_20_60_max_err_db: f64,
+    pub band_60_250_max_err_db: f64,
+    pub band_250_5k_max_err_db: f64,
+    pub band_5k_20k_max_err_db: f64,
+    pub worst_excess_db: f64,
+    pub worst_freq_hz: f64,
+}
+
+/// Per-channel in-sample vs leave-one-seat-out (LOO) generalization metrics (`FIR-13`, §5.8/§9).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LooChannelMetrics {
+    pub seats: usize,
+    pub in_sample_mean_20_250_db: f64,
+    pub in_sample_p95_20_250_db: f64,
+    pub loo_mean_20_250_db: f64,
+    pub loo_p95_20_250_db: f64,
+    pub generalization_gap_20_250_db: f64,
+    pub in_sample_p95_250_2k_db: f64,
+    pub loo_p95_250_2k_db: f64,
+    pub in_sample_mean_2k_20k_db: f64,
+    pub loo_mean_2k_20k_db: f64,
+}
+
+/// Held-out seat leave-one-seat-out (LOO) generalization summary (`FIR-13`, §5.8/§9).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LooGeneralizationReport {
+    pub passed: bool,
+    pub worst_gap_20_250_db: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<LooChannelMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<LooChannelMetrics>,
+}
+
+/// Free-form residual Lipschitz slope gate summary (`FIR-13`, §5.8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlopeGateSummary {
+    pub passed: bool,
+    pub max_freeform_slope_db_per_oct: f64,
+    pub worst_excess_db_per_oct: f64,
+    pub worst_freq_hz: f64,
+    pub bins_above_limit: usize,
+}
+
+/// Per-mode narrowband Schroeder `T20` decay gate check (`FIR-13`, §5.8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModalDecayModeCheck {
+    pub channel: String,
+    pub freq_hz: f64,
+    pub before_t20_s: f64,
+    pub after_t20_s: f64,
+    pub limit_s: f64,
+    pub passed: bool,
+}
+
+/// Aggregated modal decay gate summary across treated modes (`FIR-13`, §5.8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModalDecayGateSummary {
+    pub passed: bool,
+    pub modes_evaluated: usize,
+    pub worst_excess_s: f64,
+    pub modes: Vec<ModalDecayModeCheck>,
+}
+
+/// Per-1/3-octave filter self-ringing gate summary (`-40 dB` envelope decay in cycles, `FIR-13`, §5.8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SelfRingingGateSummary {
+    pub passed: bool,
+    pub max_allowed_cycles: f64,
+    pub worst_ring_cycles: f64,
+    pub worst_ring_ms: f64,
+    pub worst_band_hz: f64,
+    pub worst_source: String,
+}
+
 /// Complete C1–C7 evaluation report computed on BOTH realized 352.8 kHz & 384 kHz FIRs (RC2/RC5/RC6/RC13/RC14).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CriteriaReport {
@@ -98,6 +205,9 @@ pub struct CriteriaReport {
     pub c1_below_schroeder_max_err_db: f64,
     /// Number of in-band bins limited by boost/cut caps or C4 null guards (reported explicitly, RC2).
     pub c1_limited_or_guarded_bins: usize,
+    /// Perceptually weighted C1 band errors and worst excess (`FIR-13`, §5.8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c1_weighted: Option<C1WeightedSummary>,
     /// Worst-case over frequency of mean per-position 1/6-oct error across listening seats (RC5).
     pub c2_spatial_max_err_db: f64,
     pub c3_realized_max_boost_db: f64,
@@ -112,6 +222,18 @@ pub struct CriteriaReport {
     /// Dynamic-range headroom cost `max(G_c, 0)` and distortion budget summary (`FIR-8`, §8.6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headroom: Option<HeadroomReport>,
+    /// Held-out seat leave-one-seat-out (LOO) generalization summary (`FIR-13`, §5.8/§9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loo: Option<LooGeneralizationReport>,
+    /// Free-form residual Lipschitz slope gate summary (`FIR-13`, §5.8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slope_gate: Option<SlopeGateSummary>,
+    /// Modal decay gate summary across treated modes (`FIR-13`, §5.8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modal_decay_gate: Option<ModalDecayGateSummary>,
+    /// Filter self-ringing gate summary (`-40 dB` within `max_allowed_cycles`, `FIR-13`, §5.8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_ringing_gate: Option<SelfRingingGateSummary>,
     pub c6_lr_max_diff_db: f64,
     /// Realized L/R peak arrival error in samples at 8fS relative to target folded delay (RC6).
     pub c6_delay_err_samples: f64,
@@ -224,6 +346,16 @@ pub fn evaluate_criteria(
         &design.inspection.right_target.target_db,
         1.0 / 6.0,
     )?;
+    let tgt_l_oct3 = smooth_fractional_octave(
+        &grid.freqs_hz,
+        &design.inspection.left_target.target_db,
+        1.0 / 3.0,
+    )?;
+    let tgt_r_oct3 = smooth_fractional_octave(
+        &grid.freqs_hz,
+        &design.inspection.right_target.target_db,
+        1.0 / 3.0,
+    )?;
 
     // Active interior band (where Kirkeby's band_window_weight == 1.0, outside the 0.15-oct edge taper).
     let meas_sr = design
@@ -233,12 +365,13 @@ pub fn evaluate_criteria(
         .or(design.inspection.right.sample_rate_hz)
         .unwrap_or(48_000);
     let trans_factor = 2.0_f64.powf(0.18);
-    let eff_hi = cfg
+    let eff_hi_base = cfg
         .design
         .corr_max_hz
         .min(0.45 * f64::from(meas_sr))
-        .min(grid.freqs_hz[grid.len() - 1])
-        / trans_factor;
+        .min(grid.freqs_hz[grid.len() - 1]);
+    let eff_hi = eff_hi_base / trans_factor;
+    let eff_hi_oct3 = eff_hi_base / 2.0_f64.powf(0.45);
     let eff_lo_l = design
         .inspection
         .left_target
@@ -252,17 +385,47 @@ pub fn evaluate_criteria(
 
     let mut c1_above = 0.0_f64;
     let mut c1_below = 0.0_f64;
+    let mut c1_band_20_60 = 0.0_f64;
+    let mut c1_band_60_250 = 0.0_f64;
+    let mut c1_band_250_5k = 0.0_f64;
+    let mut c1_band_5k_20k = 0.0_f64;
+    let mut c1_has_bins = false;
+    let mut c1_worst_excess_db = f64::NEG_INFINITY;
+    let mut c1_worst_freq_hz = 0.0_f64;
     let mut c1_limited_or_guarded_bins = 0usize;
     let mut c1_non_finite = false;
     let mut c2_spatial = 0.0_f64;
     let mut c2_non_finite = false;
     let mut c3_below_lf = 0.0_f64;
+    let mut c3_designed_below_lf = 0.0_f64;
     let mut c3_non_finite = false;
     let mut c4_null_boost = 0.0_f64;
     let mut c4_null_extra_cut = 0.0_f64;
     let mut c4_non_finite = false;
     let mut c6_lr_max_diff_db = 0.0_f64;
     let mut c6_non_finite = false;
+
+    for (corr, lf_rolloff) in [
+        (
+            &design.left_correction,
+            design.inspection.left_target.lf_rolloff_hz,
+        ),
+        (
+            &design.right_correction,
+            design.inspection.right_target.lf_rolloff_hz,
+        ),
+    ] {
+        for (i, &f) in grid.freqs_hz.iter().enumerate() {
+            if f <= lf_rolloff {
+                let g = corr.correction_db[i];
+                if !g.is_finite() {
+                    c3_non_finite = true;
+                } else if g > c3_designed_below_lf {
+                    c3_designed_below_lf = g;
+                }
+            }
+        }
+    }
 
     for (rate_idx, (real_l, real_r)) in [
         (&real_corr_l_384, &real_corr_r_384),
@@ -271,7 +434,7 @@ pub fn evaluate_criteria(
     .into_iter()
     .enumerate()
     {
-        // RC2: Predict from UNSMOOTHED measured response + realized FIR (no shift hack!), then smooth ONCE at 1/6-oct.
+        // RC2: Predict from UNSMOOTHED measured response + realized FIR (no shift hack!), then smooth once.
         let raw_pred_l: Vec<f64> = design
             .inspection
             .left
@@ -293,6 +456,8 @@ pub fn evaluate_criteria(
 
         let pred_l_oct6 = smooth_fractional_octave(&grid.freqs_hz, &raw_pred_l, 1.0 / 6.0)?;
         let pred_r_oct6 = smooth_fractional_octave(&grid.freqs_hz, &raw_pred_r, 1.0 / 6.0)?;
+        let pred_l_oct3 = smooth_fractional_octave(&grid.freqs_hz, &raw_pred_l, 1.0 / 3.0)?;
+        let pred_r_oct3 = smooth_fractional_octave(&grid.freqs_hz, &raw_pred_r, 1.0 / 3.0)?;
 
         // RC5: Per-position realized predictions (1/6-oct smoothed) for independent multi-position C2.
         let mut pos_preds_l = Vec::with_capacity(design.inspection.left.per_position_raw_db.len());
@@ -317,8 +482,10 @@ pub fn evaluate_criteria(
         let channels = [
             (
                 &pred_l_oct6,
+                &pred_l_oct3,
                 &pos_preds_l,
                 &tgt_l_oct6,
+                &tgt_l_oct3,
                 real_l,
                 &design.inspection.left.envelope_mag_db,
                 &design.inspection.left_target.target_db,
@@ -329,8 +496,10 @@ pub fn evaluate_criteria(
             ),
             (
                 &pred_r_oct6,
+                &pred_r_oct3,
                 &pos_preds_r,
                 &tgt_r_oct6,
+                &tgt_r_oct3,
                 real_r,
                 &design.inspection.right.envelope_mag_db,
                 &design.inspection.right_target.target_db,
@@ -341,7 +510,20 @@ pub fn evaluate_criteria(
             ),
         ];
 
-        for (pred6, pos_preds, tgt6, real_c, meas_sm, tgt, ng, corr, eff_lo, lf_rolloff) in channels
+        for (
+            pred6,
+            pred3,
+            pos_preds,
+            tgt6,
+            tgt3,
+            real_c,
+            meas_sm,
+            tgt,
+            ng,
+            corr,
+            eff_lo,
+            lf_rolloff,
+        ) in channels
         {
             let bb_cut =
                 broadband_cut_offset_db(&grid.freqs_hz, tgt, meas_sm, cfg.design.max_cut_db);
@@ -390,14 +572,34 @@ pub fn evaluate_criteria(
                             c1_limited_or_guarded_bins += 1;
                         }
                     } else {
-                        let err = (pred6[i] - tgt6[i]).abs();
+                        let err = if f >= DEFAULT_SCHROEDER_HZ {
+                            (pred3[i] - tgt3[i]).abs()
+                        } else {
+                            (pred6[i] - tgt6[i]).abs()
+                        };
                         if !err.is_finite() {
                             c1_non_finite = true;
                             c2_non_finite = true;
-                        } else if f >= DEFAULT_SCHROEDER_HZ {
-                            c1_above = c1_above.max(err);
-                        } else {
-                            c1_below = c1_below.max(err);
+                        } else if f < DEFAULT_SCHROEDER_HZ || f <= eff_hi_oct3 {
+                            c1_has_bins = true;
+                            if f < 60.0 {
+                                c1_band_20_60 = c1_band_20_60.max(err);
+                                c1_below = c1_below.max(err);
+                            } else if f < DEFAULT_SCHROEDER_HZ {
+                                c1_band_60_250 = c1_band_60_250.max(err);
+                                c1_below = c1_below.max(err);
+                            } else if f < 5_000.0 {
+                                c1_band_250_5k = c1_band_250_5k.max(err);
+                                c1_above = c1_above.max(err);
+                            } else {
+                                c1_band_5k_20k = c1_band_5k_20k.max(err);
+                                c1_above = c1_above.max(err);
+                            }
+                            let excess = err - c1_tolerance_db(f);
+                            if excess > c1_worst_excess_db {
+                                c1_worst_excess_db = excess;
+                                c1_worst_freq_hz = f;
+                            }
                         }
                         // C2: spatial robustness across individual positions (or primary when M=1).
                         if pos_preds.len() > 1 {
@@ -412,7 +614,7 @@ pub fn evaluate_criteria(
                                 c2_spatial = c2_spatial.max(mean_pos_err);
                             }
                         } else if err.is_finite() {
-                            c2_spatial = c2_spatial.max(err);
+                            c2_spatial = c2_spatial.max((pred6[i] - tgt6[i]).abs());
                         }
                     }
                 }
@@ -421,8 +623,6 @@ pub fn evaluate_criteria(
 
         // C6: 1/3-octave L/R match strictly above the omnidirectional bass band (200 Hz - 10 kHz)
         // on unsmoothed+realized responses; below 100 Hz L/R targets are intentionally independent.
-        let pred_l_oct3 = smooth_fractional_octave(&grid.freqs_hz, &raw_pred_l, 1.0 / 3.0)?;
-        let pred_r_oct3 = smooth_fractional_octave(&grid.freqs_hz, &raw_pred_r, 1.0 / 3.0)?;
         for (i, &f) in grid.freqs_hz.iter().enumerate() {
             if !(200.0..=10_000.0).contains(&f) {
                 continue;
@@ -513,6 +713,8 @@ pub fn evaluate_criteria(
     }
 
     let mut seat_conv_results: Vec<(String, PreRingingGateResult)> = Vec::new();
+    let mut after_irs_l_384: Vec<Vec<f64>> = Vec::new();
+    let mut after_irs_r_384: Vec<Vec<f64>> = Vec::new();
     let mut seat_conv_non_finite = false;
     let mut seat_conv_worst_excess_db = f64::NEG_INFINITY;
     let mut seats_evaluated = 0usize;
@@ -554,6 +756,15 @@ pub fn evaluate_criteria(
                 } else {
                     seat_conv_worst_excess_db = seat_conv_worst_excess_db.max(res.worst_excess_db);
                 }
+                if rate_tag == "384000" {
+                    let end = (rf.target_shift_samples
+                        + seat.ir.len()
+                        + (0.25 * f64::from(sr)).round() as usize)
+                        .min(conv.len());
+                    if end > rf.target_shift_samples {
+                        after_irs_l_384.push(conv[rf.target_shift_samples..end].to_vec());
+                    }
+                }
                 seat_conv_results.push((format!("conv_{rate_tag}_L_{}", seat.label), res));
             }
         }
@@ -592,6 +803,15 @@ pub fn evaluate_criteria(
                     seat_conv_non_finite = true;
                 } else {
                     seat_conv_worst_excess_db = seat_conv_worst_excess_db.max(res.worst_excess_db);
+                }
+                if rate_tag == "384000" {
+                    let end = (rf.target_shift_samples
+                        + seat.ir.len()
+                        + (0.25 * f64::from(sr)).round() as usize)
+                        .min(conv.len());
+                    if end > rf.target_shift_samples {
+                        after_irs_r_384.push(conv[rf.target_shift_samples..end].to_vec());
+                    }
                 }
                 seat_conv_results.push((format!("conv_{rate_tag}_R_{}", seat.label), res));
             }
@@ -695,12 +915,30 @@ pub fn evaluate_criteria(
 
     let truncation_error_db = max_strict(f352.truncation_error_db, f384.truncation_error_db);
 
-    let c1_pass = !c1_non_finite && c1_above <= 1.0 && c1_below <= 2.0;
+    if !c1_has_bins {
+        c1_worst_excess_db = 0.0;
+    }
+    let c1_pass = !c1_non_finite && c1_worst_excess_db <= 0.0;
+    let c1_weighted = C1WeightedSummary {
+        band_20_60_max_err_db: c1_band_20_60,
+        band_60_250_max_err_db: c1_band_60_250,
+        band_250_5k_max_err_db: c1_band_250_5k,
+        band_5k_20k_max_err_db: c1_band_5k_20k,
+        worst_excess_db: if c1_non_finite {
+            f64::NAN
+        } else {
+            c1_worst_excess_db
+        },
+        worst_freq_hz: c1_worst_freq_hz,
+    };
     let c2_pass = !c2_non_finite && c2_spatial <= 2.0;
+    let c3_lf_tol = 0.25;
+    let c3_designed_lf_ok = !cfg.target.respect_lf_rolloff || c3_designed_below_lf <= 1e-6;
     let c3_pass = !c3_non_finite
         && c3_realized_max_boost_db.is_finite()
         && c3_realized_max_boost_db <= cfg.design.max_boost_db + 0.05
-        && c3_below_lf <= 0.25;
+        && c3_below_lf <= c3_lf_tol
+        && c3_designed_lf_ok;
     let c4_pass = !c4_non_finite && c4_null_boost <= 0.25 && c4_null_extra_cut <= 0.5;
     let c5_gate_pass = !gate_any_non_finite && worst_gate.worst_excess_db <= 0.0;
     let c5_pass = if cfg.design.crossover_phase_linearize {
@@ -739,13 +977,30 @@ pub fn evaluate_criteria(
         && f384.ultrasonic_max_dev_db <= 0.05
         && truncation_error_db <= MAX_TRUNCATION_ERROR_DB;
 
-    let checks = vec![
+    let slope_gate = evaluate_slope_gate(design, cfg, meas_sr);
+    let modal_decay_gate = evaluate_modal_decay_gate(
+        design,
+        cfg,
+        &after_irs_l_384,
+        &after_irs_r_384,
+        fir_non_finite || seat_conv_non_finite,
+    );
+    let self_ringing_gate = evaluate_all_self_ringing(&fir_specs, DEFAULT_MAX_SELF_RING_CYCLES);
+    let loo = evaluate_loo_generalization(design, cfg)?;
+
+    let mut checks = vec![
         CriterionCheck {
             id: "C1".to_string(),
             passed: c1_pass,
             summary: format!(
-                "max err above {} Hz = {:.2} dB (<=1.0), below = {:.2} dB (<=2.0) [{} guarded/capped bins]",
-                DEFAULT_SCHROEDER_HZ, c1_above, c1_below, c1_limited_or_guarded_bins
+                "weighted max err: 20-60={:.2} (<=3.0), 60-250={:.2} (<=2.0), 250-5k[1/3]={:.2} (<=1.5), 5k+[1/3]={:.2} (<=2.0) dB; worst excess={:+.2} dB @ {:.0} Hz [{} guarded/capped bins]",
+                c1_band_20_60,
+                c1_band_60_250,
+                c1_band_250_5k,
+                c1_band_5k_20k,
+                c1_weighted.worst_excess_db,
+                c1_weighted.worst_freq_hz,
+                c1_limited_or_guarded_bins
             ),
         },
         CriterionCheck {
@@ -760,8 +1015,12 @@ pub fn evaluate_criteria(
             id: "C3".to_string(),
             passed: c3_pass,
             summary: format!(
-                "realized G_c = {:.2} dB (<={:.1}), below LF rolloff max boost = {:.2} dB",
-                c3_realized_max_boost_db, cfg.design.max_boost_db, c3_below_lf
+                "realized G_c = {:.2} dB (<={:.1}), below LF rolloff boost: designed={:.3} dB, realized={:.2} dB (<={:.2})",
+                c3_realized_max_boost_db,
+                cfg.design.max_boost_db,
+                c3_designed_below_lf,
+                c3_below_lf,
+                c3_lf_tol
             ),
         },
         CriterionCheck {
@@ -816,7 +1075,49 @@ pub fn evaluate_criteria(
                 MAX_TRUNCATION_ERROR_DB
             ),
         },
+        CriterionCheck {
+            id: "SLOPE".to_string(),
+            passed: slope_gate.passed,
+            summary: format!(
+                "free-form max |dG/doct| = {:.2} dB/oct, worst excess = {:+.3} dB/oct @ {:.0} Hz (<={:.2}), bins_over={}",
+                slope_gate.max_freeform_slope_db_per_oct,
+                slope_gate.worst_excess_db_per_oct,
+                slope_gate.worst_freq_hz,
+                SLOPE_GATE_EPS_DB_PER_OCT,
+                slope_gate.bins_above_limit
+            ),
+        },
+        CriterionCheck {
+            id: "DECAY".to_string(),
+            passed: modal_decay_gate.passed,
+            summary: format!(
+                "modal decay: {} modes evaluated, worst excess = {:+.3} s",
+                modal_decay_gate.modes_evaluated, modal_decay_gate.worst_excess_s
+            ),
+        },
+        CriterionCheck {
+            id: "RING".to_string(),
+            passed: self_ringing_gate.passed,
+            summary: format!(
+                "filter self-ringing (-40 dB) = {:.1} cyc / {:.1} ms (<={:.1} cyc) @ {:.0} Hz (src={})",
+                self_ringing_gate.worst_ring_cycles,
+                self_ringing_gate.worst_ring_ms,
+                self_ringing_gate.max_allowed_cycles,
+                self_ringing_gate.worst_band_hz,
+                self_ringing_gate.worst_source
+            ),
+        },
     ];
+    if let Some(ref loo_rep) = loo {
+        checks.push(CriterionCheck {
+            id: "LOO".to_string(),
+            passed: loo_rep.passed,
+            summary: format!(
+                "held-out LOO 20-250 Hz p95 gap = {:+.2} dB (<={:.1} dB)",
+                loo_rep.worst_gap_20_250_db, DEFAULT_LOO_MAX_GAP_DB
+            ),
+        });
+    }
     let all_passed = checks.iter().all(|c| c.passed);
 
     let boost_map = build_boost_map(f384)?;
@@ -826,6 +1127,7 @@ pub fn evaluate_criteria(
         c1_above_schroeder_max_err_db: c1_above,
         c1_below_schroeder_max_err_db: c1_below,
         c1_limited_or_guarded_bins,
+        c1_weighted: Some(c1_weighted),
         c2_spatial_max_err_db: c2_spatial,
         c3_realized_max_boost_db,
         c3_below_lf_max_boost_db: c3_below_lf,
@@ -834,6 +1136,10 @@ pub fn evaluate_criteria(
         c5_pre_ringing_db,
         c5_prering_gate: Some(c5_prering_gate),
         headroom: Some(headroom),
+        loo,
+        slope_gate: Some(slope_gate),
+        modal_decay_gate: Some(modal_decay_gate),
+        self_ringing_gate: Some(self_ringing_gate),
         c6_lr_max_diff_db,
         c6_delay_err_samples,
         c6_delay_source,
@@ -1368,4 +1674,602 @@ fn build_boost_map(filter: &SynthesizedStereoFilter) -> Result<Vec<BandGainEntry
         });
     }
     Ok(out)
+}
+
+/// Evaluate the Lipschitz slope bound `S(f)` on the free-form residual correction curve
+/// (with parametric modal notches and optional subsonic HPF subtracted) (`FIR-13`, §5.8).
+pub fn evaluate_slope_gate(
+    design: &DesignResult,
+    cfg: &RoomfirConfig,
+    meas_sr: u32,
+) -> SlopeGateSummary {
+    let freqs = &design.inspection.grid.freqs_hz;
+    if freqs.len() < 2 {
+        return SlopeGateSummary {
+            passed: false,
+            max_freeform_slope_db_per_oct: f64::NAN,
+            worst_excess_db_per_oct: f64::NAN,
+            worst_freq_hz: 0.0,
+            bins_above_limit: 0,
+        };
+    }
+    let eff_hi_edge = cfg
+        .design
+        .corr_max_hz
+        .min(0.45 * f64::from(meas_sr))
+        .min(freqs[freqs.len() - 1]);
+    let eff_lo_edge = cfg
+        .design
+        .corr_min_hz
+        .max(freqs[0])
+        .min(eff_hi_edge * 0.5)
+        .max(1.0);
+    let trans_factor = 2.0_f64.powf(0.155);
+    let interior_lo = eff_lo_edge * trans_factor;
+    let interior_hi = eff_hi_edge / trans_factor;
+
+    let mut non_finite = false;
+    let mut max_slope = 0.0_f64;
+    let mut worst_excess = f64::NEG_INFINITY;
+    let mut worst_freq_hz = 0.0_f64;
+    let mut bins_above = 0usize;
+    let mut saw_pair = false;
+
+    for corr in [&design.left_correction, &design.right_correction] {
+        let free: Vec<f64> = freqs
+            .iter()
+            .enumerate()
+            .map(|(i, &f)| {
+                let m = corr.modal_notches_db.get(i).copied().unwrap_or(0.0);
+                let h = corr
+                    .subsonic_hpf_hz
+                    .map_or(0.0, |f_sub| subsonic_hpf4_db(f, f_sub));
+                corr.correction_db[i] - m - h
+            })
+            .collect();
+        for k in 0..(freqs.len() - 1) {
+            let f0 = freqs[k];
+            let f1 = freqs[k + 1];
+            if f0 < interior_lo || f1 > interior_hi {
+                continue;
+            }
+            let dlf = (f1 / f0).log2();
+            if dlf <= 1e-12 {
+                continue;
+            }
+            saw_pair = true;
+            let slope = (free[k + 1] - free[k]).abs() / dlf;
+            if !slope.is_finite() {
+                non_finite = true;
+                continue;
+            }
+            let lim = slope_limit_db_per_oct(f0).min(slope_limit_db_per_oct(f1));
+            let excess = slope - lim;
+            if slope > max_slope {
+                max_slope = slope;
+            }
+            if excess > worst_excess {
+                worst_excess = excess;
+                worst_freq_hz = f0;
+            }
+            if excess > SLOPE_GATE_EPS_DB_PER_OCT {
+                bins_above += 1;
+            }
+        }
+    }
+
+    if !saw_pair {
+        worst_excess = 0.0;
+    }
+    if non_finite {
+        return SlopeGateSummary {
+            passed: false,
+            max_freeform_slope_db_per_oct: f64::NAN,
+            worst_excess_db_per_oct: f64::NAN,
+            worst_freq_hz,
+            bins_above_limit: bins_above,
+        };
+    }
+    SlopeGateSummary {
+        passed: worst_excess <= SLOPE_GATE_EPS_DB_PER_OCT,
+        max_freeform_slope_db_per_oct: max_slope,
+        worst_excess_db_per_oct: worst_excess,
+        worst_freq_hz,
+        bins_above_limit: bins_above,
+    }
+}
+
+fn evaluate_modal_decay_gate(
+    design: &DesignResult,
+    cfg: &RoomfirConfig,
+    after_irs_l_384: &[Vec<f64>],
+    after_irs_r_384: &[Vec<f64>],
+    conv_non_finite: bool,
+) -> ModalDecayGateSummary {
+    if conv_non_finite {
+        return ModalDecayGateSummary {
+            passed: false,
+            modes_evaluated: 0,
+            worst_excess_s: f64::NAN,
+            modes: Vec::new(),
+        };
+    }
+    let mut modes = Vec::new();
+    let mut worst_excess_s = f64::NEG_INFINITY;
+    let target_limit = cfg.design.modal_t60_target_s * 1.3;
+
+    for (label, ch, corr, after_irs) in [
+        (
+            "L",
+            &design.inspection.left,
+            &design.left_correction,
+            after_irs_l_384,
+        ),
+        (
+            "R",
+            &design.inspection.right,
+            &design.right_correction,
+            after_irs_r_384,
+        ),
+    ] {
+        let Some(sr) = ch.sample_rate_hz else {
+            continue;
+        };
+        if corr.modal_notches.is_empty() || ch.per_position_irs.is_empty() || after_irs.is_empty() {
+            continue;
+        }
+        let before_refs: Vec<(&[f64], u32)> = ch
+            .per_position_irs
+            .iter()
+            .map(|s| (s.ir.as_slice(), sr))
+            .collect();
+        let after_refs: Vec<(&[f64], u32)> = after_irs.iter().map(|v| (v.as_slice(), sr)).collect();
+
+        for (i, notch) in corr.modal_notches.iter().enumerate() {
+            let mut min_rel_sep = f64::INFINITY;
+            for (j, other) in corr.modal_notches.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let sep = (other.freq_hz - notch.freq_hz).abs() / notch.freq_hz.max(1e-6);
+                if sep < min_rel_sep {
+                    min_rel_sep = sep;
+                }
+            }
+            let rel_bw = (min_rel_sep / 6.0).clamp(DEFAULT_NARROWBAND_REL_BW, 0.08);
+            let Some(tb) = median_narrowband_t20_s(&before_refs, notch.freq_hz, rel_bw) else {
+                continue;
+            };
+            let Some(ta) = median_narrowband_t20_s(&after_refs, notch.freq_hz, rel_bw) else {
+                continue;
+            };
+            if !tb.is_finite() || !ta.is_finite() {
+                return ModalDecayGateSummary {
+                    passed: false,
+                    modes_evaluated: modes.len() + 1,
+                    worst_excess_s: f64::NAN,
+                    modes,
+                };
+            }
+            if tb <= target_limit {
+                continue;
+            }
+            let limit_s = target_limit.max(tb * 1.08) + 0.015;
+            let excess_s = ta - limit_s;
+            let passed = excess_s <= 0.0;
+            worst_excess_s = worst_excess_s.max(excess_s);
+            modes.push(ModalDecayModeCheck {
+                channel: label.to_string(),
+                freq_hz: notch.freq_hz,
+                before_t20_s: tb,
+                after_t20_s: ta,
+                limit_s,
+                passed,
+            });
+        }
+    }
+
+    if modes.is_empty() {
+        return ModalDecayGateSummary {
+            passed: true,
+            modes_evaluated: 0,
+            worst_excess_s: 0.0,
+            modes,
+        };
+    }
+    let passed = modes.iter().all(|m| m.passed);
+    ModalDecayGateSummary {
+        passed,
+        modes_evaluated: modes.len(),
+        worst_excess_s,
+        modes,
+    }
+}
+
+/// Evaluate per-1/3-octave filter self-ringing (`-40 dB` envelope decay time in cycles) on one FIR
+/// using a causal complex resonator bank (`FIR-13`, §5.8).
+pub fn evaluate_filter_self_ringing(
+    ir: &[f64],
+    sample_rate_hz: u32,
+    onset_idx: usize,
+    max_cycles: f64,
+) -> SelfRingingGateSummary {
+    if ir.is_empty()
+        || sample_rate_hz == 0
+        || !max_cycles.is_finite()
+        || max_cycles <= 0.0
+        || ir.iter().any(|v| !v.is_finite())
+    {
+        return SelfRingingGateSummary {
+            passed: false,
+            max_allowed_cycles: max_cycles,
+            worst_ring_cycles: f64::NAN,
+            worst_ring_ms: f64::NAN,
+            worst_band_hz: 0.0,
+            worst_source: "invalid".to_string(),
+        };
+    }
+
+    let fs = f64::from(sample_rate_hz);
+    let onset = onset_idx.min(ir.len().saturating_sub(1));
+    let first_nz = ir[..onset].iter().position(|v| *v != 0.0).unwrap_or(onset);
+    let max_abs = ir[first_nz..]
+        .iter()
+        .fold(0.0_f64, |acc, v| acc.max(v.abs()));
+    if max_abs <= 0.0 {
+        return SelfRingingGateSummary {
+            passed: true,
+            max_allowed_cycles: max_cycles,
+            worst_ring_cycles: 0.0,
+            worst_ring_ms: 0.0,
+            worst_band_hz: 1_000.0,
+            worst_source: "silent".to_string(),
+        };
+    }
+    let inv_scale = 1.0 / max_abs;
+    let bw_ratio = 2.0_f64.powf(1.0 / 6.0) - 2.0_f64.powf(-1.0 / 6.0);
+    let max_fc = 0.42 * fs;
+
+    struct BandRing {
+        fc: f64,
+        e_peak: f64,
+        ring_cycles: f64,
+        ring_ms: f64,
+    }
+
+    let mut stats = Vec::with_capacity(ISO_THIRD_OCTAVE_HZ.len());
+    let mut max_e_peak = 0.0_f64;
+
+    for &fc in &ISO_THIRD_OCTAVE_HZ {
+        if !(25.0..=16_000.0).contains(&fc) || fc > max_fc {
+            continue;
+        }
+        let seg_end = (onset + ((max_cycles + 12.0) * fs / fc).ceil() as usize).min(ir.len());
+        if seg_end <= first_nz {
+            continue;
+        }
+        let bw = fc * bw_ratio;
+        let r = (-std::f64::consts::PI * bw / fs).exp();
+        let w0 = 2.0 * std::f64::consts::PI * fc / fs;
+        let rot_re = r * w0.cos();
+        let rot_im = r * w0.sin();
+        let g = 1.0 - r;
+
+        let mut z_re = 0.0_f64;
+        let mut z_im = 0.0_f64;
+        let mut e_peak = 0.0_f64;
+        let mut peak_idx = 0usize;
+        let mut energies = Vec::with_capacity(seg_end - first_nz);
+
+        for (idx, &raw) in ir[first_nz..seg_end].iter().enumerate() {
+            let x = raw * inv_scale;
+            let nr = g * x + rot_re * z_re - rot_im * z_im;
+            let ni = rot_re * z_im + rot_im * z_re;
+            z_re = nr;
+            z_im = ni;
+            let e = z_re * z_re + z_im * z_im;
+            if e > e_peak {
+                e_peak = e;
+                peak_idx = idx;
+            }
+            energies.push(e);
+        }
+
+        if e_peak <= 0.0 {
+            continue;
+        }
+        let thresh = e_peak * 1e-4; // -40 dB energy threshold
+        let mut last_above = peak_idx;
+        for (idx, &e) in energies.iter().enumerate().skip(peak_idx) {
+            if e > thresh {
+                last_above = idx;
+            }
+        }
+        let delta = (last_above - peak_idx) as f64;
+        let ring_cycles = delta * fc / fs;
+        let ring_ms = delta * 1_000.0 / fs;
+        if e_peak > max_e_peak {
+            max_e_peak = e_peak;
+        }
+        stats.push(BandRing {
+            fc,
+            e_peak,
+            ring_cycles,
+            ring_ms,
+        });
+    }
+
+    let floor = 1e-12 * max_e_peak;
+    let mut worst_cycles = 0.0_f64;
+    let mut worst_ms = 0.0_f64;
+    let mut worst_band_hz = 1_000.0_f64;
+    for st in stats {
+        if st.e_peak <= floor {
+            continue;
+        }
+        if st.ring_cycles > worst_cycles {
+            worst_cycles = st.ring_cycles;
+            worst_ms = st.ring_ms;
+            worst_band_hz = st.fc;
+        }
+    }
+
+    SelfRingingGateSummary {
+        passed: worst_cycles.is_finite() && worst_cycles <= max_cycles,
+        max_allowed_cycles: max_cycles,
+        worst_ring_cycles: worst_cycles,
+        worst_ring_ms: worst_ms,
+        worst_band_hz,
+        worst_source: "fir".to_string(),
+    }
+}
+
+fn evaluate_all_self_ringing(
+    fir_specs: &[(&str, &[f64], u32, usize); 4],
+    max_cycles: f64,
+) -> SelfRingingGateSummary {
+    let mut worst: Option<SelfRingingGateSummary> = None;
+    for &(name, fir, sr, onset) in fir_specs {
+        let mut r = evaluate_filter_self_ringing(fir, sr, onset, max_cycles);
+        r.worst_source = name.to_string();
+        if !r.worst_ring_cycles.is_finite() {
+            return r;
+        }
+        let replace = match &worst {
+            None => true,
+            Some(prev) => r.worst_ring_cycles > prev.worst_ring_cycles,
+        };
+        if replace {
+            worst = Some(r);
+        }
+    }
+    worst.unwrap_or(SelfRingingGateSummary {
+        passed: true,
+        max_allowed_cycles: max_cycles,
+        worst_ring_cycles: 0.0,
+        worst_ring_ms: 0.0,
+        worst_band_hz: 1_000.0,
+        worst_source: "none".to_string(),
+    })
+}
+
+fn percentile_linear(values: &[f64], q: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    if sorted.len() == 1 {
+        return sorted[0];
+    }
+    let pos = q.clamp(0.0, 1.0) * ((sorted.len() - 1) as f64);
+    let lo = pos.floor() as usize;
+    let hi = (lo + 1).min(sorted.len() - 1);
+    let frac = pos - (lo as f64);
+    sorted[lo] + frac * (sorted[hi] - sorted[lo])
+}
+
+fn band_mean_and_p95(
+    freqs_hz: &[f64],
+    per_seat_abs_err: &[Vec<f64>],
+    lo: f64,
+    hi: f64,
+    inclusive_hi: bool,
+) -> (f64, f64) {
+    let mut vals = Vec::new();
+    for seat in per_seat_abs_err {
+        for (i, &f) in freqs_hz.iter().enumerate() {
+            let in_band = if inclusive_hi {
+                f >= lo && f <= hi
+            } else {
+                f >= lo && f < hi
+            };
+            if in_band && seat[i].is_finite() {
+                vals.push(seat[i]);
+            }
+        }
+    }
+    if vals.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mean = vals.iter().sum::<f64>() / (vals.len() as f64);
+    let p95 = percentile_linear(&vals, 0.95);
+    (mean, p95)
+}
+
+fn evaluate_channel_loo(
+    freqs_hz: &[f64],
+    ch: &ChannelAnalysis,
+    target: &AdaptiveTarget,
+    full_corr: &crate::design::kirkeby::CorrectionCurve,
+    cfg: &RoomfirConfig,
+) -> Result<Option<LooChannelMetrics>, String> {
+    let m = ch.per_position_raw_db.len();
+    if m < 2 {
+        return Ok(None);
+    }
+    let tgt_oct6 = smooth_fractional_octave(freqs_hz, &target.target_db, 1.0 / 6.0)?;
+    let mut sm6_all = Vec::with_capacity(m);
+    let mut in_errs = Vec::with_capacity(m);
+    for raw in &ch.per_position_raw_db {
+        sm6_all.push(smooth_fractional_octave(freqs_hz, raw, 1.0 / 6.0)?);
+        let pred: Vec<f64> = raw
+            .iter()
+            .zip(full_corr.correction_db.iter())
+            .map(|(&r, &g)| r + g)
+            .collect();
+        let pred6 = smooth_fractional_octave(freqs_hz, &pred, 1.0 / 6.0)?;
+        in_errs.push(
+            pred6
+                .iter()
+                .zip(tgt_oct6.iter())
+                .map(|(&p, &t)| (p - t).abs())
+                .collect::<Vec<f64>>(),
+        );
+    }
+
+    let meas_sr = ch.sample_rate_hz.unwrap_or(48_000);
+    let k_cfg = KirkebyConfig::from(&cfg.design);
+    let modal_cfg = ModalEqConfig::from(&cfg.design);
+    let egd_opt = ch
+        .sample_rate_hz
+        .map(|_| ch.null_guard.excess_gd_cycles.as_slice());
+
+    let mut loo_errs = Vec::with_capacity(m);
+    for k in 0..m {
+        let train_raw: Vec<Vec<f64>> = (0..m)
+            .filter(|&s| s != k)
+            .map(|s| ch.per_position_raw_db[s].clone())
+            .collect();
+        let train_raw_refs: Vec<&[f64]> = train_raw.iter().map(Vec::as_slice).collect();
+        let train_sm6_refs: Vec<&[f64]> = (0..m)
+            .filter(|&s| s != k)
+            .map(|s| sm6_all[s].as_slice())
+            .collect();
+        let train_spatial =
+            spatial_power_average(freqs_hz, &train_raw_refs, cfg.design.spatial_null_spread_db)?;
+        let train_sm6 =
+            spatial_power_average(freqs_hz, &train_sm6_refs, cfg.design.spatial_null_spread_db)?;
+        let train_env = smooth_psychoacoustic_holder(
+            freqs_hz,
+            &train_spatial.power_avg_db,
+            cfg.design.envelope_power,
+        )?;
+        let train_ng = build_null_guard(
+            freqs_hz,
+            &train_spatial.power_avg_db,
+            egd_opt,
+            Some(&train_sm6.position_dependent_mask),
+            &NullGuardConfig::default(),
+        )?;
+        let train_modal = design_modal_eq(
+            freqs_hz,
+            &train_raw,
+            &target.target_db,
+            &ch.modal_candidates,
+            &modal_cfg,
+        )?;
+        let train_post_env = if !train_modal.notches.is_empty() {
+            let post_raw: Vec<f64> = train_spatial
+                .power_avg_db
+                .iter()
+                .zip(train_modal.notches_db.iter())
+                .map(|(&r, &n)| r + n.min(0.0))
+                .collect();
+            Some(smooth_psychoacoustic_holder(
+                freqs_hz,
+                &post_raw,
+                cfg.design.envelope_power,
+            )?)
+        } else {
+            None
+        };
+        let mut train_corr = design_kirkeby_magnitude_with_modal(
+            freqs_hz,
+            &train_env,
+            target,
+            &train_ng,
+            meas_sr,
+            &k_cfg,
+            Some(&train_modal),
+            train_post_env.as_deref(),
+        )?;
+        if let Some(f_sub) = full_corr.subsonic_hpf_hz {
+            apply_subsonic_hpf_4th_order(&mut train_corr, f_sub);
+        }
+
+        let held_pred: Vec<f64> = ch.per_position_raw_db[k]
+            .iter()
+            .zip(train_corr.correction_db.iter())
+            .map(|(&r, &g)| r + g)
+            .collect();
+        let held_pred6 = smooth_fractional_octave(freqs_hz, &held_pred, 1.0 / 6.0)?;
+        loo_errs.push(
+            held_pred6
+                .iter()
+                .zip(tgt_oct6.iter())
+                .map(|(&p, &t)| (p - t).abs())
+                .collect::<Vec<f64>>(),
+        );
+    }
+
+    let (in_mean_bass, in_p95_bass) = band_mean_and_p95(freqs_hz, &in_errs, 20.0, 250.0, false);
+    let (loo_mean_bass, loo_p95_bass) = band_mean_and_p95(freqs_hz, &loo_errs, 20.0, 250.0, false);
+    let (_, in_p95_mid) = band_mean_and_p95(freqs_hz, &in_errs, 250.0, 2_000.0, false);
+    let (_, loo_p95_mid) = band_mean_and_p95(freqs_hz, &loo_errs, 250.0, 2_000.0, false);
+    let (in_mean_hi, _) = band_mean_and_p95(freqs_hz, &in_errs, 2_000.0, 20_000.0, true);
+    let (loo_mean_hi, _) = band_mean_and_p95(freqs_hz, &loo_errs, 2_000.0, 20_000.0, true);
+
+    Ok(Some(LooChannelMetrics {
+        seats: m,
+        in_sample_mean_20_250_db: in_mean_bass,
+        in_sample_p95_20_250_db: in_p95_bass,
+        loo_mean_20_250_db: loo_mean_bass,
+        loo_p95_20_250_db: loo_p95_bass,
+        generalization_gap_20_250_db: loo_p95_bass - in_p95_bass,
+        in_sample_p95_250_2k_db: in_p95_mid,
+        loo_p95_250_2k_db: loo_p95_mid,
+        in_sample_mean_2k_20k_db: in_mean_hi,
+        loo_mean_2k_20k_db: loo_mean_hi,
+    }))
+}
+
+/// Evaluate leave-one-seat-out (LOO) generalization across multi-seat channels (`FIR-13`, §5.8/§9).
+pub fn evaluate_loo_generalization(
+    design: &DesignResult,
+    cfg: &RoomfirConfig,
+) -> Result<Option<LooGeneralizationReport>, String> {
+    let freqs = &design.inspection.grid.freqs_hz;
+    let left = evaluate_channel_loo(
+        freqs,
+        &design.inspection.left,
+        &design.inspection.left_target,
+        &design.left_correction,
+        cfg,
+    )?;
+    let right = evaluate_channel_loo(
+        freqs,
+        &design.inspection.right,
+        &design.inspection.right_target,
+        &design.right_correction,
+        cfg,
+    )?;
+    if left.is_none() && right.is_none() {
+        return Ok(None);
+    }
+    let mut worst_gap = f64::NEG_INFINITY;
+    for ch in [&left, &right].into_iter().flatten() {
+        if !ch.generalization_gap_20_250_db.is_finite() {
+            worst_gap = f64::NAN;
+            break;
+        }
+        worst_gap = worst_gap.max(ch.generalization_gap_20_250_db);
+    }
+    let passed = worst_gap.is_finite() && worst_gap <= DEFAULT_LOO_MAX_GAP_DB;
+    Ok(Some(LooGeneralizationReport {
+        passed,
+        worst_gap_20_250_db: worst_gap,
+        left,
+        right,
+    }))
 }

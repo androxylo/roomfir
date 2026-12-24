@@ -4,6 +4,8 @@
 //! Frequency-Dependent Windowing (FDW): keeps room modes below the Schroeder frequency
 //! and isolates direct sound at high frequencies via an `N`-cycle time window per frequency.
 
+use std::f64::consts::PI;
+
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex;
 
@@ -12,8 +14,16 @@ use crate::analysis::{LogFreqGrid, half_tukey_weight, mag_to_db};
 /// Parameters controlling Frequency-Dependent Windowing (FDW).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FdwConfig {
-    /// Post-peak window length in acoustic cycles (default `15.0` cycles, matching REW).
+    /// Post-peak window length in acoustic cycles below `transition_lo_hz` (default `15.0` cycles,
+    /// matching REW so low-frequency room modes remain resolved).
     pub cycles: f64,
+    /// Post-peak window length in acoustic cycles above `transition_hi_hz` (default `7.0` cycles,
+    /// tightening high-frequency gating to exclude early reflections, `FIR-15`).
+    pub cycles_hf: f64,
+    /// Lower frequency (Hz) of the log-frequency raised-cosine cycle blend (default `200.0`).
+    pub transition_lo_hz: f64,
+    /// Upper frequency (Hz) of the log-frequency raised-cosine cycle blend (default `500.0`).
+    pub transition_hi_hz: f64,
     /// Pre-peak window duration as a fraction of post-peak duration (default `0.25`).
     pub pre_ratio: f64,
     /// Upper clamp on pre-peak window duration in seconds (default `0.025` s).
@@ -32,6 +42,9 @@ impl Default for FdwConfig {
     fn default() -> Self {
         Self {
             cycles: 15.0,
+            cycles_hf: 7.0,
+            transition_lo_hz: 200.0,
+            transition_hi_hz: 500.0,
             pre_ratio: 0.25,
             max_pre_s: 0.025,
             min_window_s: 0.0015,
@@ -39,6 +52,32 @@ impl Default for FdwConfig {
             taper_fraction: 0.5,
             bank_windows: 36,
         }
+    }
+}
+
+impl FdwConfig {
+    /// Effective FDW window length (in acoustic cycles) at frequency `freq_hz`, smoothly blending
+    /// from `cycles` below `transition_lo_hz` to `cycles_hf` above `transition_hi_hz` (`FIR-15`).
+    pub fn effective_cycles_at(&self, freq_hz: f64) -> f64 {
+        if (self.cycles_hf - self.cycles).abs() <= 1e-12
+            || !self.transition_lo_hz.is_finite()
+            || !self.transition_hi_hz.is_finite()
+            || self.transition_lo_hz <= 0.0
+            || self.transition_hi_hz <= self.transition_lo_hz
+        {
+            return self.cycles;
+        }
+        if freq_hz <= self.transition_lo_hz {
+            return self.cycles;
+        }
+        if freq_hz >= self.transition_hi_hz {
+            return self.cycles_hf;
+        }
+        let lo = self.transition_lo_hz.log2();
+        let hi = self.transition_hi_hz.log2();
+        let t = ((freq_hz.log2() - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let w = 0.5 * (1.0 - (PI * t).cos());
+        self.cycles + w * (self.cycles_hf - self.cycles)
     }
 }
 
@@ -75,6 +114,19 @@ pub fn compute_fdw_spectrum(
     }
     if !cfg.cycles.is_finite() || cfg.cycles <= 0.0 {
         return Err(format!("invalid FDW cycles={}", cfg.cycles));
+    }
+    if !cfg.cycles_hf.is_finite() || cfg.cycles_hf <= 0.0 {
+        return Err(format!("invalid FDW cycles_hf={}", cfg.cycles_hf));
+    }
+    if !cfg.transition_lo_hz.is_finite()
+        || cfg.transition_lo_hz <= 0.0
+        || !cfg.transition_hi_hz.is_finite()
+        || cfg.transition_hi_hz < cfg.transition_lo_hz
+    {
+        return Err(format!(
+            "invalid FDW transition range [{}, {}] Hz",
+            cfg.transition_lo_hz, cfg.transition_hi_hz
+        ));
     }
 
     let fs = f64::from(sample_rate_hz);
@@ -159,7 +211,7 @@ pub fn compute_fdw_spectrum(
     let mut mag_db = Vec::with_capacity(grid.len());
 
     for &f in &grid.freqs_hz {
-        let target_post_s = (cfg.cycles / f).clamp(min_post_s, max_post_s);
+        let target_post_s = (cfg.effective_cycles_at(f) / f).clamp(min_post_s, max_post_s);
         let c = if durations_s.len() == 1 {
             eval_spectrum_at_freq(&bank_spectra[0], f, bin_hz, max_bin)
         } else {

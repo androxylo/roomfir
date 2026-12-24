@@ -601,7 +601,7 @@ fn analyze_channel(
             let arr = find_direct_arrival(ir, m.ir_peak_index)?;
             let fs = f64::from(sr);
             let pre_keep = (0.5 * fs).round() as usize;
-            let post_keep = (0.25 * fs).round() as usize;
+            let post_keep = (1.5 * fs).round() as usize;
             let start = arr.peak_index.saturating_sub(pre_keep);
             let end = (arr.peak_index + post_keep).min(ir.len());
             pos_irs.push(SeatIr {

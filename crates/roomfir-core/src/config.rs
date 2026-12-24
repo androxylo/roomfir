@@ -123,6 +123,26 @@ impl RoomfirConfig {
                 self.fdw.cycles
             ));
         }
+        if !self.fdw.cycles_hf.is_finite()
+            || self.fdw.cycles_hf <= 0.0
+            || self.fdw.cycles_hf > 200.0
+        {
+            return Err(format!(
+                "fdw.cycles_hf must be in (0, 200], got {}",
+                self.fdw.cycles_hf
+            ));
+        }
+        if !self.fdw.transition_lo_hz.is_finite()
+            || !(50.0..=2_000.0).contains(&self.fdw.transition_lo_hz)
+            || !self.fdw.transition_hi_hz.is_finite()
+            || !(50.0..=5_000.0).contains(&self.fdw.transition_hi_hz)
+            || self.fdw.transition_hi_hz < self.fdw.transition_lo_hz
+        {
+            return Err(format!(
+                "invalid fdw transition range [{}, {}] Hz",
+                self.fdw.transition_lo_hz, self.fdw.transition_hi_hz
+            ));
+        }
         if !self.fdw.min_window_ms.is_finite()
             || !self.fdw.max_window_ms.is_finite()
             || self.fdw.min_window_ms <= 0.0
@@ -429,6 +449,9 @@ impl RoomfirConfig {
     pub fn fdw_config(&self) -> FdwConfig {
         FdwConfig {
             cycles: self.fdw.cycles,
+            cycles_hf: self.fdw.cycles_hf,
+            transition_lo_hz: self.fdw.transition_lo_hz,
+            transition_hi_hz: self.fdw.transition_hi_hz,
             min_window_s: self.fdw.min_window_ms * 1e-3,
             max_window_s: self.fdw.max_window_ms * 1e-3,
             ..FdwConfig::default()
@@ -479,6 +502,9 @@ impl CalibrationConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct FdwSettings {
     pub cycles: f64,
+    pub cycles_hf: f64,
+    pub transition_lo_hz: f64,
+    pub transition_hi_hz: f64,
     pub min_window_ms: f64,
     pub max_window_ms: f64,
 }
@@ -487,6 +513,9 @@ impl Default for FdwSettings {
     fn default() -> Self {
         Self {
             cycles: 15.0,
+            cycles_hf: 7.0,
+            transition_lo_hz: 200.0,
+            transition_hi_hz: 500.0,
             min_window_ms: 1.5,
             max_window_ms: 500.0,
         }
