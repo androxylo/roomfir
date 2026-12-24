@@ -1,6 +1,6 @@
 # roomfir
 
-Measurement-driven **room-correction FIR filter generator** and **passive loudspeaker crossover design suite**, written in Rust. roomfir pairs directly with [`audiophile_player`](https://github.com/androxylo/audiophile_player) and reuses its `ap-core`, `ap-dsp`, `ap-output-win`, `ap-capture` and `ap-verify` crates, so there is no duplicated audio I/O or DSP.
+Measurement-driven **room-correction FIR filter generator** and **passive loudspeaker crossover design suite**, written in Rust. roomfir pairs directly with [`audiophile_player`](https://github.com/androxylo/audiophile_player) and reuses its `audiophile-player-core`, `audiophile-player-dsp`, `audiophile-player-output-win`, `audiophile-player-capture` and `audiophile-player-verify` crates, so there is no duplicated audio I/O or DSP.
 
 ## Features
 

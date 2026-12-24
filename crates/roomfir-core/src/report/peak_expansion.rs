@@ -7,7 +7,7 @@
 //! 1/3-octave band using a deterministic synthetic stress suite (band-limited impulse, windowed
 //! tone burst, and band-limited clipped-master square-like burst). Because `H_L` and `H_R` are
 //! FFT'd once and convolved exactly in pure `f64`, all 31 bands finish quickly and agree bit-for-bit
-//! with `ap-dsp` UPOLS and `ap-verify::reference::fft_convolve_oneshot`.
+//! with `audiophile-player-dsp` UPOLS and `audiophile-player-verify::reference::fft_convolve_oneshot`.
 
 use std::f64::consts::PI;
 

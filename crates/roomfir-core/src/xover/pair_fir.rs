@@ -24,7 +24,9 @@
 use std::f64::consts::{PI, SQRT_2};
 use std::fs;
 
-use ap_dsp::convolution::{WavOutputFormat, measure_stereo_ir_gains, write_stereo_wav};
+use audiophile_player_dsp::convolution::{
+    WavOutputFormat, measure_stereo_ir_gains, write_stereo_wav,
+};
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex64;
 use serde::{Deserialize, Serialize};

@@ -3,8 +3,8 @@
 
 //! Closed-loop acoustic verification session orchestrator (SV Phase 3).
 //!
-//! Coordinates simultaneous playback (`ap-output-win::WasapiExclusiveSink`) and microphone capture
-//! (`ap-capture::WasapiCaptureSource`) — with zero duplicated hardware I/O — across all 6 passes
+//! Coordinates simultaneous playback (`audiophile-player-output-win::WasapiExclusiveSink`) and microphone capture
+//! (`audiophile-player-capture::WasapiCaptureSource`) — with zero duplicated hardware I/O — across all 6 passes
 //! (`Left`, `Right`, `Both` × `Bypass`, `FilterActive`), deconvolves every pass via Farina ESS,
 //! applies dual `0°`/`90°` microphone calibration in the IR domain, and populates `Measurement`
 //! metadata (`mic_angle_deg`, `position_label`, `active_profile_hash`).
@@ -14,21 +14,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub use ap_capture::CapturedAudio;
-use ap_capture::{CaptureSource, WasapiCaptureSource, enumerate_wasapi_capture_devices};
-use ap_core::buffer::{InterleavedInt32Buffer, StereoF64Buffer};
-use ap_core::format::{DacWireFormat, StreamSpec};
-use ap_core::headroom::TrackPeakMetadata;
-use ap_dsp::convolution::{
+pub use audiophile_player_capture::CapturedAudio;
+use audiophile_player_capture::{
+    CaptureSource, WasapiCaptureSource, enumerate_wasapi_capture_devices,
+};
+use audiophile_player_core::buffer::{InterleavedInt32Buffer, StereoF64Buffer};
+use audiophile_player_core::format::{DacWireFormat, StreamSpec};
+use audiophile_player_core::headroom::TrackPeakMetadata;
+use audiophile_player_dsp::convolution::{
     NullConvolverFactory, PartitionedStereoConvolver, PreparedStereoIr, StereoConvolver,
     StereoConvolverFactory,
 };
-use ap_dsp::delay::NullChannelDelayerFactory;
-use ap_dsp::pipeline::AudioPipeline;
-use ap_dsp::selector::UpsamplerPolicy;
-use ap_output_win::hygiene::OptimizationLevel;
-use ap_output_win::sink::ZeroMixerAudioSink;
-use ap_output_win::wasapi_exclusive::{
+use audiophile_player_dsp::delay::NullChannelDelayerFactory;
+use audiophile_player_dsp::pipeline::AudioPipeline;
+use audiophile_player_dsp::selector::UpsamplerPolicy;
+use audiophile_player_output_win::hygiene::OptimizationLevel;
+use audiophile_player_output_win::sink::ZeroMixerAudioSink;
+use audiophile_player_output_win::wasapi_exclusive::{
     WasapiExclusiveSink, enumerate_wasapi_render_devices, probe_wasapi_device_capabilities,
 };
 use realfft::RealFftPlanner;
@@ -59,11 +61,11 @@ pub enum PassMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlaybackTier {
     /// **Tier A (default):** deterministic filter-isolation path using exact FFT upsampling +
-    /// `ap-dsp` UPOLS `PartitionedStereoConvolver`.
+    /// `audiophile-player-dsp` UPOLS `PartitionedStereoConvolver`.
     #[default]
     TierAFilterIsolation,
     /// **Tier B (`--through-player`):** authentic full-chain path routing the capture-rate sweep
-    /// through `audiophile_player`'s real `ap_dsp::pipeline::AudioPipeline` (headroom, polyphase
+    /// through `audiophile_player`'s real `audiophile_player_dsp::pipeline::AudioPipeline` (headroom, polyphase
     /// upsampler, UPOLS stereo convolver, and TPDF/noise-shaped final `f64 -> i32` quantizer).
     TierBFullPlayerPipeline,
 }
@@ -239,14 +241,14 @@ impl CaptureCampaign {
     }
 }
 
-/// Enumerate active WASAPI Exclusive playback DAC endpoints via `ap-output-win`.
+/// Enumerate active WASAPI Exclusive playback DAC endpoints via `audiophile-player-output-win`.
 pub fn list_render_devices() -> Result<Vec<String>, String> {
     enumerate_wasapi_render_devices()
         .map(|devs| devs.into_iter().map(|d| d.friendly_name).collect())
         .map_err(|e| format!("failed to enumerate WASAPI render devices: {e}"))
 }
 
-/// Enumerate active WASAPI capture microphone endpoints via `ap-capture`.
+/// Enumerate active WASAPI capture microphone endpoints via `audiophile-player-capture`.
 pub fn list_capture_devices() -> Result<Vec<String>, String> {
     enumerate_wasapi_capture_devices()
         .map(|devs| devs.into_iter().map(|d| d.friendly_name).collect())
@@ -294,7 +296,7 @@ pub trait AcousticTransceiver {
     fn lead_offset_s(&self) -> f64;
 }
 
-/// Validate that a hardware capture duration fits cleanly within `ap-capture`'s 120 s hard limit
+/// Validate that a hardware capture duration fits cleanly within `audiophile-player-capture`'s 120 s hard limit
 /// instead of silently truncating tail passes (SES2).
 pub fn validate_hardware_capture_duration(total_play_s: f64, margin_s: f64) -> Result<f64, String> {
     let cap_dur = total_play_s + margin_s;
@@ -309,8 +311,8 @@ pub fn validate_hardware_capture_duration(total_play_s: f64, margin_s: f64) -> R
     Ok(cap_dur)
 }
 
-/// Live Windows hardware transceiver reusing `ap-output-win::WasapiExclusiveSink` (DAC render)
-/// and `ap-capture::WasapiCaptureSource` (UMIK-1 / microphone capture) with zero duplicated COM.
+/// Live Windows hardware transceiver reusing `audiophile-player-output-win::WasapiExclusiveSink` (DAC render)
+/// and `audiophile-player-capture::WasapiCaptureSource` (UMIK-1 / microphone capture) with zero duplicated COM.
 pub struct WasapiHardwareTransceiver {
     sink: WasapiExclusiveSink,
     capture: WasapiCaptureSource,
@@ -711,8 +713,8 @@ impl StereoConvolverFactory for PreparedIrFactory {
 }
 
 /// Run a complete 6-pass (`L`, `R`, `Both` × `Bypass`, `FilterActive`) closed-loop acoustic
-/// verification session using either Tier A UPOLS filter isolation (`ap-dsp`) or Tier B full-chain
-/// `audiophile_player` rendering (`ap_dsp::pipeline::AudioPipeline`).
+/// verification session using either Tier A UPOLS filter isolation (`audiophile-player-dsp`) or Tier B full-chain
+/// `audiophile_player` rendering (`audiophile_player_dsp::pipeline::AudioPipeline`).
 pub fn run_verification_session<T: AcousticTransceiver>(
     transceiver: &mut T,
     filter_left_8fs: &[f64],

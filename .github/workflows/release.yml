@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       publish_crates:
-        description: 'Publish roomfir-core and roomfir-cli to crates.io (requires CARGO_REGISTRY_TOKEN secret)'
+        description: 'Publish roomfir-core and roomfir to crates.io (requires CARGO_REGISTRY_TOKEN secret)'
         required: false
         type: boolean
         default: false
@@ -208,7 +208,7 @@ jobs:
             '',
             '### Highlights',
             '- **Passive Crossover Design Suite (`roomfir xo` + 39 `xo_*` MCP Tools):** full YAML state-tree store with path-scoped Git provenance, MNA circuit simulator (`|T|`, `|Z_in|`, EPDR, per-leaf power), calibrated 2-pass ESS capture with D11 tweeter safety guards, Whittaker feature extraction (digest v2), breakup-free minimum-phase timing fit, reverse-polarity null evaluation, problems ledger, pair-match FIR generation, and Markdown + vector SVG reports.',
-            '- **Direct 8fS Minimum-Phase + All-Pass Crossover Phase Synthesis:** paired `352,800 Hz` and `384,000 Hz` `f64`/`f32` stereo FIR WAVs verified bit-for-bit against `audiophile_player` UPOLS engine (`ap-dsp`).',
+            '- **Direct 8fS Minimum-Phase + All-Pass Crossover Phase Synthesis:** paired `352,800 Hz` and `384,000 Hz` `f64`/`f32` stereo FIR WAVs verified bit-for-bit against `audiophile_player` UPOLS engine (`audiophile-player-dsp`).',
             '- **Asymmetric Sub-100 Hz Targets & Open-Baffle Dipole EQ:** independent L/R bass capability curves below 100 Hz, causal Tukey group-delay detection, dual `< 100 Hz` + sub-50 Hz resonance handling, inter-resonance valley lift, and live Farina H2/H3 distortion guard.',
             '- **Closed-Loop Acoustic Verification & Reports (`roomfir verify-acoustic`, `roomfir room-report`):** 6-pass Tier A / Tier B (`--through-player`) measurements via WASAPI Exclusive DAC + calibrated UMIK-1 (`0°`/`90°`), generating Markdown + vector SVG charts.',
             '- **Room Geometry, Multi-Position Campaigns & Treatment Advisor (`ap.room_profile/2`):** shoebox modal & SBIR physical models, 5-method resonance attribution, coordinate-weighted spatial averaging, and interactive panel experiments.',
@@ -287,7 +287,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Publish roomfir-core and roomfir-cli to crates.io
+      - name: Publish roomfir-core and roomfir to crates.io
         working-directory: roomfir
         shell: pwsh
         env:
@@ -331,9 +331,9 @@ jobs:
             throw "Timed out waiting for roomfir-core $ver to appear on crates.io"
           }
 
-          if (-not (Test-CrateVersionPublished -name 'roomfir-cli' -version $ver)) {
-            cargo publish -p roomfir-cli --locked
-            if ($LASTEXITCODE -ne 0) { throw "cargo publish -p roomfir-cli failed with $LASTEXITCODE" }
+          if (-not (Test-CrateVersionPublished -name 'roomfir' -version $ver)) {
+            cargo publish -p roomfir --locked
+            if ($LASTEXITCODE -ne 0) { throw "cargo publish -p roomfir failed with $LASTEXITCODE" }
           } else {
-            Write-Host "roomfir-cli $ver is already published on crates.io; skipping."
+            Write-Host "roomfir $ver is already published on crates.io; skipping."
           }

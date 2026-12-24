@@ -435,7 +435,7 @@ impl AcousticTransceiver for SpyTransceiver {
         sample_rate_hz: u32,
         record_duration_s: f64,
         stop_flag: &AtomicBool,
-    ) -> Result<ap_capture::CapturedAudio, String> {
+    ) -> Result<audiophile_player_capture::CapturedAudio, String> {
         self.play_count += 1;
         self.emitted_left = left.to_vec();
         self.emitted_right = right.to_vec();

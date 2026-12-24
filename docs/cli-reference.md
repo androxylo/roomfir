@@ -1,6 +1,6 @@
 # CLI reference
 
-Binary: `roomfir` (crate `roomfir-cli`). From a checkout use `cargo run --release -- <command>`. This page reflects the clap definitions in `crates/roomfir-cli/src/main.rs` and `xo_commands.rs`; `roomfir <command> --help` is authoritative.
+Binary: `roomfir` (crate `roomfir`). From a checkout use `cargo run --release -- <command>`. This page reflects the clap definitions in `crates/roomfir/src/main.rs` and `xo_commands.rs`; `roomfir <command> --help` is authoritative.
 
 - [Room-correction commands](#room-correction-commands) (14)
 - [`roomfir xo`](#roomfir-xo) (29 subcommands, plus `xo state` with 9)
@@ -86,7 +86,7 @@ Inspects REW measurements (`.mdat`, mono IR `.wav`, FR `.txt`): resonances, deca
 
 ### `verify`
 
-`roomfir verify <wav> [--json]`: verifies a stereo FIR WAV through `ap-dsp`'s UPOLS engine.
+`roomfir verify <wav> [--json]`: verifies a stereo FIR WAV through `audiophile-player-dsp`'s UPOLS engine.
 
 ### `verify-acoustic`
 

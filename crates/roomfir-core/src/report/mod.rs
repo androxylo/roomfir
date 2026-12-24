@@ -2,7 +2,7 @@
 // Copyright (C) 2026 androxylo
 
 //! Reporting, acceptance criteria evaluation (C1–C7), per-band peak expansion (`peak_expansion.csv`),
-//! suite room-profile export (`ap.room_profile/1`), and standalone WAV verification against `ap-dsp`.
+//! suite room-profile export (`ap.room_profile/1`), and standalone WAV verification against `audiophile-player-dsp`.
 
 pub mod acoustic_verify;
 pub mod advisor;
@@ -18,7 +18,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use ap_dsp::convolution::{
+use audiophile_player_dsp::convolution::{
     PartitionedStereoConvolver, PreparedStereoIr, StereoConvolver, load_stereo_wav,
     measure_stereo_ir_gains,
 };
@@ -28,7 +28,7 @@ use crate::TARGET_RATES_HZ;
 use crate::report::peak_expansion::compute_peak_expansion;
 use crate::report::rew_export::{RoomProfileManifest, stereo_ir_fingerprint};
 
-/// Verification summary for an existing stereo FIR WAV loaded through `ap-dsp`'s real convolver.
+/// Verification summary for an existing stereo FIR WAV loaded through `audiophile-player-dsp`'s real convolver.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WavVerificationReport {
     pub path: String,
@@ -50,7 +50,7 @@ pub struct WavVerificationReport {
     pub profile_parity_ok: Option<bool>,
 }
 
-/// Load a stereo FIR WAV from disk, verify it through `ap-dsp`'s [`PreparedStereoIr`] and
+/// Load a stereo FIR WAV from disk, verify it through `audiophile-player-dsp`'s [`PreparedStereoIr`] and
 /// [`PartitionedStereoConvolver`], verify exact UPOLS impulse identity (`< 1e-11`), verify
 /// `8fS` rate compatibility, cross-check sibling `profile.yaml` when present, and compute its
 /// bounded worst-case peak expansion (RC16).
@@ -69,7 +69,7 @@ pub fn verify_filter_wav(path: &Path) -> Result<WavVerificationReport, String> {
     let block_len = 64usize;
     let mut delta = vec![0.0_f64; block_len];
     delta[0] = 1.0;
-    let out = conv.process_block(ap_core::buffer::StereoF64Buffer {
+    let out = conv.process_block(audiophile_player_core::buffer::StereoF64Buffer {
         sample_rate_hz: wav.sample_rate_hz,
         left: delta.clone(),
         right: delta,

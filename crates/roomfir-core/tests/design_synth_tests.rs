@@ -5,9 +5,11 @@ use std::f64::consts::PI;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ap_core::buffer::StereoF64Buffer;
-use ap_dsp::convolution::{PartitionedStereoConvolver, PreparedStereoIr, StereoConvolver};
-use ap_verify::reference::fft_convolve_oneshot;
+use audiophile_player_core::buffer::StereoF64Buffer;
+use audiophile_player_dsp::convolution::{
+    PartitionedStereoConvolver, PreparedStereoIr, StereoConvolver,
+};
+use audiophile_player_verify::reference::fft_convolve_oneshot;
 use roomfir_core::analysis::argmax_abs;
 use roomfir_core::config::{RoomfirConfig, TargetAnchorMode};
 use roomfir_core::design::align::DelaySource;
@@ -211,7 +213,7 @@ fn c6_lr_level_matching_and_conditional_8fs_delay_folding_and_ap_verify_cross_ch
         "C6 L/R predicted mismatch {max_lr_diff:.3} dB exceeds 0.5 dB"
     );
 
-    // Realized FIR must load into ap-dsp UPOLS, agree on G_c to < 1e-12 dB, and match ap-verify!
+    // Realized FIR must load into audiophile-player-dsp UPOLS, agree on G_c to < 1e-12 dB, and match audiophile-player-verify!
     let f384 = &res.filter_384000;
     let prepared =
         PreparedStereoIr::from_stereo_ir("synth-384k", 384_000, &f384.left, &f384.right).unwrap();
@@ -238,7 +240,10 @@ fn c6_lr_level_matching_and_conditional_8fs_delay_folding_and_ap_verify_cross_ch
         .zip(ref_l[..check_len].iter())
         .map(|(a, b)| (a - b).abs())
         .fold(0.0_f64, f64::max);
-    assert!(max_err < 1e-12, "UPOLS vs ap-verify residual={max_err}");
+    assert!(
+        max_err < 1e-12,
+        "UPOLS vs audiophile-player-verify residual={max_err}"
+    );
 }
 
 #[test]

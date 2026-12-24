@@ -5,8 +5,8 @@ use std::f64::consts::PI;
 use std::fs;
 use std::path::PathBuf;
 
-use ap_dsp::convolution::WavOutputFormat;
-use ap_verify::reference::fft_convolve_oneshot;
+use audiophile_player_dsp::convolution::WavOutputFormat;
+use audiophile_player_verify::reference::fft_convolve_oneshot;
 use roomfir_core::analysis::argmax_abs;
 use roomfir_core::config::{RoomfirConfig, TargetAnchorMode};
 use roomfir_core::design::design_stereo_filters;
@@ -146,7 +146,7 @@ fn synthetic_multi_position_room_passes_c1_through_c7_and_exports_valid_profile(
     let fr = parse_fr_txt(&rew_pred, "L_predicted.txt").unwrap();
     assert_eq!(fr.freqs_hz.len(), design.inspection.grid.len());
 
-    // Standalone WAV verification via ap-dsp UPOLS confirms exact G_c parity, profile parity & streaming!
+    // Standalone WAV verification via audiophile-player-dsp UPOLS confirms exact G_c parity, profile parity & streaming!
     let verify_384 = verify_filter_wav(&paths.wav_384000).unwrap();
     assert!(verify_384.upols_impulse_ok);
     assert!(verify_384.rate_supported_8fs);
@@ -185,7 +185,7 @@ fn synthetic_multi_position_room_passes_c1_through_c7_and_exports_valid_profile(
 
 #[test]
 fn ultimate_8_4_peak_expansion_matches_independent_ap_verify_convolution() {
-    // Use a short 48 kHz filter so ap-verify one-shot reference convolution runs in milliseconds.
+    // Use a short 48 kHz filter so audiophile-player-verify one-shot reference convolution runs in milliseconds.
     let fs = 48_000u32;
     let ir_l = synth_peaking_ir(f64::from(fs), 1_000.0, 4.0, 3.0, 4_096, 0);
     let ir_r = synth_peaking_ir(f64::from(fs), 1_000.0, -3.0, 3.0, 4_096, 0);
@@ -197,7 +197,7 @@ fn ultimate_8_4_peak_expansion_matches_independent_ap_verify_convolution() {
         .find(|r| (r.band_hz - 1_000.0).abs() < 1.0)
         .expect("1 kHz band row");
 
-    // Recompute 1 kHz stress signals with independent ap-verify::reference::fft_convolve_oneshot!
+    // Recompute 1 kHz stress signals with independent audiophile-player-verify::reference::fft_convolve_oneshot!
     let mut ref_worst_l = 0.0_f64;
     for sig in band_stress_signals(1_000.0, f64::from(fs)) {
         let y = fft_convolve_oneshot(&sig, &ir_l);

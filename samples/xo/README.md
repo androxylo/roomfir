@@ -25,7 +25,7 @@
 ## Step X0 Architectural Decisions
 
 - **JSON Schema generation**: Hand-authored, versioned `serde_json::Value` schema emitters in `xover::schema` (zero extra proc-macro crate deps, exact support for the custom unit-string grammar and tagged YAML enums), verified by round-trip unit tests.
-- **Content hashing**: `sha2` crate (pure Rust, small, no C deps; added in X3 when the project store hashes raw imported files), since `ap-core` does not expose SHA-256.
+- **Content hashing**: `sha2` crate (pure Rust, small, no C deps; added in X3 when the project store hashes raw imported files), since `audiophile-player-core` does not expose SHA-256.
 
 ## Running Generator Self-Checks
 

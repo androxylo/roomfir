@@ -4,8 +4,8 @@
 //! JSON-RPC 2.0 stdio Model Context Protocol (MCP) server (`roomfir mcp`).
 //!
 //! Exports a complete AI-agent acoustic engineering toolkit backed by `audiophile_player`'s
-//! hardware WASAPI Exclusive (`ap-output-win`), calibrated UMIK capture (`ap-capture`), and
-//! 8fS UPOLS/AudioPipeline (`ap-dsp`) crates:
+//! hardware WASAPI Exclusive (`audiophile-player-output-win`), calibrated UMIK capture (`audiophile-player-capture`), and
+//! 8fS UPOLS/AudioPipeline (`audiophile-player-dsp`) crates:
 //!
 //! **Tools (13):**
 //! - `list_audio_devices`
@@ -904,7 +904,7 @@ fn tool_definitions() -> Value {
     let mut tools = vec![
         json!({
             "name": "list_audio_devices",
-            "description": "Enumerate live WASAPI Exclusive DAC render devices (ap-output-win), WASAPI capture microphones (ap-capture), and active audiophile_player configuration.",
+            "description": "Enumerate live WASAPI Exclusive DAC render devices (audiophile-player-output-win), WASAPI capture microphones (audiophile-player-capture), and active audiophile_player configuration.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
@@ -1022,7 +1022,7 @@ fn tool_definitions() -> Value {
         }),
         json!({
             "name": "verify_filter",
-            "description": "Verify a stereo FIR WAV filter through audiophile_player's real ap-dsp UPOLS convolver, checking exact G_c parity, L1 norm, active taps, worst 1/3-octave transient peak expansion, and deterministic content hash.",
+            "description": "Verify a stereo FIR WAV filter through audiophile_player's real audiophile-player-dsp UPOLS convolver, checking exact G_c parity, L1 norm, active taps, worst 1/3-octave transient peak expansion, and deterministic content hash.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

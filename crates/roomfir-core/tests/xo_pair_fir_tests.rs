@@ -3,7 +3,7 @@
 
 //! Step X12 tests (D12 — Left/right match with FIR convolution):
 //! 1. Synthetic L/R driver spread (±0.5 dB, fs ±5%, smooth HF tilt) corrected to < 0.25 dB RMS;
-//!    output stereo WAV loads cleanly in `ap-dsp` UPOLS convolver; `verify_pair_fir` passes.
+//!    output stereo WAV loads cleanly in `audiophile-player-dsp` UPOLS convolver; `verify_pair_fir` passes.
 //! 2. Correction cap (`max_correction_db`) and no-boost-into-nulls guard enforced.
 //! 3. Suspected passive network fault (from §7.7 decomposition) refuses FIR design with explanation.
 
@@ -228,7 +228,7 @@ fn x12_corrects_lr_driver_spread_under_0_25_db_loads_in_ap_dsp_and_verifies() {
         mf.predicted_after_inband_rms_db
     );
 
-    // Verify all exported files exist and stereo_384000.f64.wav loads in ap-dsp UPOLS convolver!
+    // Verify all exported files exist and stereo_384000.f64.wav loads in audiophile-player-dsp UPOLS convolver!
     let wav384 = store.root().join(&mf.files.stereo_384000_wav);
     assert!(store.root().join(&mf.files.left_wav).is_file());
     assert!(store.root().join(&mf.files.right_wav).is_file());

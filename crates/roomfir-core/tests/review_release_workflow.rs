@@ -163,11 +163,11 @@ fn review_ply3_ci_uses_locked_and_tests_all_consumed_ap_crates() {
     }
 
     for krate in [
-        "ap-core",
-        "ap-dsp",
-        "ap-output-win",
-        "ap-capture",
-        "ap-verify",
+        "audiophile-player-core",
+        "audiophile-player-dsp",
+        "audiophile-player-output-win",
+        "audiophile-player-capture",
+        "audiophile-player-verify",
     ] {
         assert!(
             ap_clippy.contains(&format!("-p {krate}")),
@@ -195,10 +195,10 @@ fn crates_io_publishing_config_is_consistent_and_guarded() {
 
     for dep in [
         "roomfir-core",
-        "ap-core",
-        "ap-dsp",
-        "ap-output-win",
-        "ap-capture",
+        "audiophile-player-core",
+        "audiophile-player-dsp",
+        "audiophile-player-output-win",
+        "audiophile-player-capture",
     ] {
         let line = cargo_toml
             .lines()
@@ -237,10 +237,10 @@ fn crates_io_publishing_config_is_consistent_and_guarded() {
         .find("cargo publish -p roomfir-core --locked")
         .expect("missing cargo publish -p roomfir-core --locked");
     let idx_cli = rel
-        .find("cargo publish -p roomfir-cli --locked")
-        .expect("missing cargo publish -p roomfir-cli --locked");
+        .find("cargo publish -p roomfir --locked")
+        .expect("missing cargo publish -p roomfir --locked");
     assert!(
         idx_core < idx_cli,
-        "roomfir-core must be published before roomfir-cli"
+        "roomfir-core must be published before roomfir"
     );
 }

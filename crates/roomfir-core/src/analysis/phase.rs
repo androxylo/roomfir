@@ -6,7 +6,7 @@
 
 use std::f64::consts::PI;
 
-use ap_dsp::phase::min_phase_spectrum_from_mag;
+use audiophile_player_dsp::phase::min_phase_spectrum_from_mag;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
@@ -447,7 +447,7 @@ pub fn analyze_direct_phase(
     }
     let measured_phase_rad = unwrap_phase(&raw_meas_phase);
 
-    // Reconstruct exact minimum phase from |H_fdw(f)| via ap-dsp's audited Hilbert cepstrum.
+    // Reconstruct exact minimum phase from |H_fdw(f)| via audiophile-player-dsp's audited Hilbert cepstrum.
     let k_fft = 8_192usize;
     let half_k = k_fft / 2;
     let bin_hz = fs / (k_fft as f64);

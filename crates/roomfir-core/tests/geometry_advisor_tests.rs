@@ -9,7 +9,7 @@ use std::f64::consts::PI;
 use std::fs;
 use std::path::PathBuf;
 
-use ap_dsp::convolution::WavOutputFormat;
+use audiophile_player_dsp::convolution::WavOutputFormat;
 use roomfir_core::analysis::decay::{DecayConfig, analyze_decay};
 use roomfir_core::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
 use roomfir_core::analysis::modes::{

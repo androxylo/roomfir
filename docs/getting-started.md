@@ -5,7 +5,7 @@ This page takes you from a clean checkout to a first designed and verified room-
 ## Prerequisites
 
 - Rust 1.88 or newer (workspace `rust-version`, edition 2024).
-- A checkout of [`audiophile_player`](https://github.com/androxylo/audiophile_player) as a sibling directory, `../audiophile_player`. The workspace `Cargo.toml` depends on its `ap-core`, `ap-dsp`, `ap-output-win`, `ap-capture` and `ap-verify` crates by path. See [Architecture](architecture.md#cross-repo-dependency-on-audiophile_player).
+- A checkout of [`audiophile_player`](https://github.com/androxylo/audiophile_player) as a sibling directory, `../audiophile_player`. The workspace `Cargo.toml` depends on its `audiophile-player-core`, `audiophile-player-dsp`, `audiophile-player-output-win`, `audiophile-player-capture` and `audiophile-player-verify` crates by path. See [Architecture](architecture.md#cross-repo-dependency-on-audiophile_player).
 - For live sweeps: Windows with a WASAPI Exclusive-capable DAC and a calibrated USB measurement microphone (UMIK-1 class). Everything else (inspect, design, verify, simulated verification, crossover import/simulation/reports) needs no audio hardware.
 - A REW `.mdat` file, or a pair of mono impulse-response WAVs (left and right), or REW frequency-response `.txt` exports.
 
@@ -42,7 +42,7 @@ This writes a stable-named bundle into `./filters` (change with `--out`): `ir_35
 cargo run --release -- verify ./filters/ir_384000.f64.wav
 ```
 
-`verify` loads the stereo FIR through `ap-dsp`'s UPOLS convolution engine and checks gain parity, L1 norm, active taps, worst 1/3-octave transient peak expansion and a content hash.
+`verify` loads the stereo FIR through `audiophile-player-dsp`'s UPOLS convolution engine and checks gain parity, L1 norm, active taps, worst 1/3-octave transient peak expansion and a content hash.
 
 ### 4. Verify acoustically (no hardware)
 

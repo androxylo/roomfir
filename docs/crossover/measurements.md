@@ -74,7 +74,7 @@ roomfir xo capture --project my-2way --side left --state S0003 --kind summed --w
 roomfir xo capture --project my-2way --side left --state S0003 --kind null_reverse --ways woofer,tweeter --crossover X1 --polarity-override tweeter=normal --plan-only
 ```
 
-`xo capture` / `xo_measurement_capture` plays a single-channel sweep through the WASAPI Exclusive DAC and records with the calibrated USB mic (`ap-output-win`, `ap-capture`), then stores the full mic recording, `capture.yaml`, the IR and the digest. `--plan-only` prints the bench wiring prompt without playing audio.
+`xo capture` / `xo_measurement_capture` plays a single-channel sweep through the WASAPI Exclusive DAC and records with the calibrated USB mic (`audiophile-player-output-win`, `audiophile-player-capture`), then stores the full mic recording, `capture.yaml`, the IR and the digest. `--plan-only` prints the bench wiring prompt without playing audio.
 
 | Setting | Default | Notes |
 |---|---|---|

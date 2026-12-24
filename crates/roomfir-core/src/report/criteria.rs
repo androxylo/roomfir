@@ -657,7 +657,7 @@ pub fn evaluate_criteria(
         }
     };
 
-    // C3: exact realized G_c measured by ap-dsp on both 352.8k & 384k FIRs (no hidden shift, DS1/RC15).
+    // C3: exact realized G_c measured by audiophile-player-dsp on both 352.8k & 384k FIRs (no hidden shift, DS1/RC15).
     let c3_realized_max_boost_db = max_strict(
         f352.realized_gains.max_boost_db,
         f384.realized_gains.max_boost_db,

@@ -8,7 +8,7 @@ This guide covers the stereo room-correction pipeline: reading measurements, des
 measure (REW .mdat / WAV / live capture)
   -> inspect          what is wrong with the room?
   -> design           FIR filters at 352.8 kHz and 384 kHz + ap.room_profile bundle
-  -> verify           offline: ap-dsp UPOLS convolver checks on the WAV
+  -> verify           offline: audiophile-player-dsp UPOLS convolver checks on the WAV
   -> verify-acoustic  closed loop: sweeps with filters bypassed and active
   -> optimize         iterate design + verification (recursive refinement)
   -> room-report      Markdown report with 5 SVG charts
@@ -43,7 +43,7 @@ roomfir design measurement.mdat [--out filters] [--config roomfir.toml] [--json]
 - **Penalties.** Decay (CSD) and perceptually weighted harmonic-distortion penalties reduce correction where it would sound worse, and block boosts above a score threshold. See `[penalties]`.
 - **Minimum-phase Kirkeby inversion** with boost and cut caps (C3), a natural `-6 dB` low-frequency roll-off guard, a guard for non-minimum-phase and position-dependent nulls (C4), L/R level matching, and conditional integer-sample delay folding at `8fS` (C6). `--delay-us` overrides the L/R delay (positive delays Left, negative delays Right).
 - **Optional crossover phase linearization** (`--crossover-phase`, `--crossover-hz`): a smooth all-pass excess-phase correction around the detected speaker crossover.
-- **Direct synthesis at both rates.** `352,800 Hz` and `384,000 Hz` filters are synthesized independently using `ap-dsp`'s audited cepstrum, with exact ultrasonic flatness above the measurement band (C7) and exact realized `G_c` / `L1` parity with `ap-dsp`. `--taps` overrides the tap count (power of two in 16,384-1,048,576; default 524,288). `--format f32` writes 32-bit float instead of the default `f64`.
+- **Direct synthesis at both rates.** `352,800 Hz` and `384,000 Hz` filters are synthesized independently using `audiophile-player-dsp`'s audited cepstrum, with exact ultrasonic flatness above the measurement band (C7) and exact realized `G_c` / `L1` parity with `audiophile-player-dsp`. `--taps` overrides the tap count (power of two in 16,384-1,048,576; default 524,288). `--format f32` writes 32-bit float instead of the default `f64`.
 
 ### Acceptance criteria
 
@@ -80,7 +80,7 @@ The output directory (default `./filters`, so the latest filters keep stable nam
 roomfir verify ./filters/ir_384000.f64.wav [--json]
 ```
 
-Runs the WAV through `ap-dsp`'s UPOLS convolver and checks exact `G_c` parity, L1 norm, active taps, worst 1/3-octave transient peak expansion and a deterministic content hash. Exit code `1` on failure.
+Runs the WAV through `audiophile-player-dsp`'s UPOLS convolver and checks exact `G_c` parity, L1 norm, active taps, worst 1/3-octave transient peak expansion and a deterministic content hash. Exit code `1` on failure.
 
 ## Acoustic self-verification
 
@@ -99,7 +99,7 @@ roomfir verify-acoustic --profile ./filters --cal-vertical umik_90deg.txt --conf
 | Live | `--confirm-playback` | WASAPI Exclusive DAC + UMIK-1 | Real room measurement |
 | Live through player | `--through-player` | as live | Routes sweeps through `audiophile_player`'s full AudioPipeline (upsampler, headroom, UPOLS, quantizer) |
 
-Live sweeps are played through `ap-output-win` (WASAPI Exclusive) and captured with `ap-capture`. The dual `0` / `90` degree microphone calibration is applied in the impulse-response domain.
+Live sweeps are played through `audiophile-player-output-win` (WASAPI Exclusive) and captured with `audiophile-player-capture`. The dual `0` / `90` degree microphone calibration is applied in the impulse-response domain.
 
 ### Tests
 

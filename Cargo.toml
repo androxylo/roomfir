@@ -7,7 +7,7 @@
 resolver = "2"
 members = [
     "crates/roomfir-core",
-    "crates/roomfir-cli",
+    "crates/roomfir",
 ]
 
 [workspace.package]
@@ -21,11 +21,11 @@ readme = "README.md"
 keywords = ["audio", "dsp", "fir", "room-correction", "loudspeaker"]
 
 [workspace.dependencies]
-ap-core = { version = "0.4.0", path = "../audiophile_player/crates/ap-core" }
-ap-dsp = { version = "0.4.0", path = "../audiophile_player/crates/ap-dsp" }
-ap-output-win = { version = "0.4.0", path = "../audiophile_player/crates/ap-output-win" }
-ap-capture = { version = "0.4.0", path = "../audiophile_player/crates/ap-capture" }
-ap-verify = { path = "../audiophile_player/crates/ap-verify" }
+audiophile-player-core = { version = "0.5.0", path = "../audiophile_player/crates/audiophile-player-core" }
+audiophile-player-dsp = { version = "0.5.0", path = "../audiophile_player/crates/audiophile-player-dsp" }
+audiophile-player-output-win = { version = "0.5.0", path = "../audiophile_player/crates/audiophile-player-output-win" }
+audiophile-player-capture = { version = "0.5.0", path = "../audiophile_player/crates/audiophile-player-capture" }
+audiophile-player-verify = { path = "../audiophile_player/crates/audiophile-player-verify" }
 roomfir-core = { version = "0.2.1", path = "crates/roomfir-core" }
 realfft = "3.4"
 serde = { version = "1", features = ["derive"] }
@@ -38,10 +38,10 @@ clap = { version = "4", default-features = false, features = ["std", "derive", "
 [profile.dev.package."*"]
 opt-level = 3
 
-[profile.dev.package.ap-dsp]
+[profile.dev.package.audiophile-player-dsp]
 opt-level = 2
 
-[profile.dev.package.ap-verify]
+[profile.dev.package.audiophile-player-verify]
 opt-level = 2
 
 [profile.dev.package.roomfir-core]

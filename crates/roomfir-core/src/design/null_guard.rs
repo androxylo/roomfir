@@ -3,14 +3,14 @@
 
 //! Cepstral minimum-phase / excess-phase split and Criterion C4 null guard.
 //!
-//! Reuses [`ap_dsp::phase::min_phase_spectrum_from_mag`] to split a measured room IR into its
+//! Reuses [`audiophile_player_dsp::phase::min_phase_spectrum_from_mag`] to split a measured room IR into its
 //! minimum-phase and excess-phase components. Dips that are **non-minimum-phase** (high excess
 //! group delay around a magnitude dip) or **position-dependent** (`> 6 dB` spread across mic
 //! positions) are guarded so the inverter never wastes headroom trying to fill acoustic nulls.
 
 use std::f64::consts::PI;
 
-use ap_dsp::phase::min_phase_spectrum_from_mag;
+use audiophile_player_dsp::phase::min_phase_spectrum_from_mag;
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex;
 
@@ -63,7 +63,7 @@ pub struct NullGuardMap {
 
 /// Compute robust frequency-gated excess group delay magnitude `|tau_ex(f) * f|` (in acoustic cycles)
 /// across `grid` by comparing cycle-matched gated IR spectra `H(f)` against their exact cepstral
-/// minimum-phase counterparts `H_min(f)` from [`ap_dsp::phase::min_phase_spectrum_from_mag`].
+/// minimum-phase counterparts `H_min(f)` from [`audiophile_player_dsp::phase::min_phase_spectrum_from_mag`].
 ///
 /// Uses FDW-aligned band windows (gating out late diffuse reverberation at mid/high frequencies)
 /// and takes the local **median** over `±1/12` octave so isolated reverberant unit-circle zeros

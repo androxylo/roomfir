@@ -3,16 +3,16 @@
 
 //! Direct independent minimum-phase FIR synthesis at `352,800 Hz` and `384,000 Hz` (`8fS`).
 //!
-//! Synthesizes each target rate independently by dense frequency sampling + [`ap_dsp::phase::min_phase_spectrum_from_mag`],
+//! Synthesizes each target rate independently by dense frequency sampling + [`audiophile_player_dsp::phase::min_phase_spectrum_from_mag`],
 //! avoiding sample-rate conversion artifacts, enforcing exact flat unity above the measurement
 //! band up to `8fS / 2` (C7), folding sub-sample + integer inter-channel delay at `8fS` (C6),
 //! tapering the tail with reported truncation error, and measuring exact `G_c` / `L1` directly on
-//! the realized FIR via [`ap_dsp::convolution::measure_stereo_ir_gains`].
+//! the realized FIR via [`audiophile_player_dsp::convolution::measure_stereo_ir_gains`].
 
 use std::f64::consts::PI;
 
-use ap_dsp::convolution::{StereoIrGainMetrics, measure_stereo_ir_gains};
-use ap_dsp::phase::{MAX_CEPSTRUM_K, min_phase_spectrum_from_mag};
+use audiophile_player_dsp::convolution::{StereoIrGainMetrics, measure_stereo_ir_gains};
+use audiophile_player_dsp::phase::{MAX_CEPSTRUM_K, min_phase_spectrum_from_mag};
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex;
 
@@ -176,7 +176,7 @@ pub struct SynthesizedStereoFilter {
     pub taps: usize,
     pub left: Vec<f64>,
     pub right: Vec<f64>,
-    /// Exact realized `G_c` and `L1` measured on `(left, right)` by `ap-dsp` (Review #1 Gap 1).
+    /// Exact realized `G_c` and `L1` measured on `(left, right)` by `audiophile-player-dsp` (Review #1 Gap 1).
     pub realized_gains: StereoIrGainMetrics,
     /// Worst-case tail truncation energy ratio `max(L, R)` in dB (target `<= -120 dB`).
     pub truncation_error_db: f64,
@@ -286,7 +286,7 @@ pub fn synthesize_channel_with_phase_cycles(
         return Err(format!("invalid global_gain_db={global_gain_db}"));
     }
 
-    // Use 2x FFT oversampling when it fits within ap-dsp's MAX_CEPSTRUM_K (2^21) to keep
+    // Use 2x FFT oversampling when it fits within audiophile-player-dsp's MAX_CEPSTRUM_K (2^21) to keep
     // cepstral circular wrap-around negligible.
     let k_fft = taps.saturating_mul(2).min(MAX_CEPSTRUM_K);
     let half_k = k_fft / 2;
@@ -336,7 +336,7 @@ pub fn synthesize_channel_with_phase_cycles(
         *slot = db_to_mag(db + global_gain_db);
     }
 
-    // 2. Causal minimum-phase spectrum via ap-dsp's audited cepstrum!
+    // 2. Causal minimum-phase spectrum via audiophile-player-dsp's audited cepstrum!
     let mut spec = min_phase_spectrum_from_mag(&mag)?;
 
     // 2b. Optional smooth all-pass crossover phase linearization with DRC-style frequency-dependent
@@ -494,7 +494,7 @@ pub fn synthesize_stereo_filter(
 
 /// Synthesize a paired stereo FIR at `target_rate_hz` with optional smooth crossover all-pass phase
 /// linearization, enforcing exact realized `G_c <= max_boost_cap_db` and measuring exact `G_c` / `L1`
-/// via [`ap_dsp::convolution::measure_stereo_ir_gains`].
+/// via [`audiophile_player_dsp::convolution::measure_stereo_ir_gains`].
 #[allow(clippy::too_many_arguments)]
 pub fn synthesize_stereo_filter_with_phase(
     left_corr: &CorrectionCurve,

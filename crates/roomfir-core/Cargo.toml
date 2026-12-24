@@ -16,10 +16,10 @@ categories = ["multimedia::audio", "science"]
 exclude = ["tests/**"]
 
 [dependencies]
-ap-core.workspace = true
-ap-dsp.workspace = true
-ap-output-win.workspace = true
-ap-capture.workspace = true
+audiophile-player-core.workspace = true
+audiophile-player-dsp.workspace = true
+audiophile-player-output-win.workspace = true
+audiophile-player-capture.workspace = true
 realfft.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -28,4 +28,4 @@ sha2.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
-ap-verify.workspace = true
+audiophile-player-verify.workspace = true

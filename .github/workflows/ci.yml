@@ -47,11 +47,11 @@ jobs:
 
       - name: Clippy (consumed ap-* crates)
         working-directory: audiophile_player
-        run: cargo clippy --locked -p ap-core -p ap-dsp -p ap-output-win -p ap-capture -p ap-verify --all-targets -- -D warnings
+        run: cargo clippy --locked -p audiophile-player-core -p audiophile-player-dsp -p audiophile-player-output-win -p audiophile-player-capture -p audiophile-player-verify --all-targets -- -D warnings
 
       - name: Test consumed ap-* crates (hardware-free)
         working-directory: audiophile_player
-        run: cargo test --locked -p ap-core -p ap-dsp -p ap-output-win -p ap-capture -p ap-verify
+        run: cargo test --locked -p audiophile-player-core -p audiophile-player-dsp -p audiophile-player-output-win -p audiophile-player-capture -p audiophile-player-verify
 
       - name: Clippy (roomfir workspace)
         working-directory: roomfir

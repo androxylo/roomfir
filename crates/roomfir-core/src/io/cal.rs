@@ -8,7 +8,7 @@ use std::f64::consts::PI;
 use std::fs;
 use std::path::Path;
 
-use ap_dsp::phase::{MAX_CEPSTRUM_K, min_phase_spectrum_from_mag};
+use audiophile_player_dsp::phase::{MAX_CEPSTRUM_K, min_phase_spectrum_from_mag};
 use realfft::RealFftPlanner;
 use realfft::num_complex::Complex;
 
@@ -145,7 +145,7 @@ impl MicCalibration {
 
     /// Apply microphone calibration directly in the time/IR domain by dividing the IR's complex
     /// spectrum by the microphone's response (explicit `phase_deg` when present, otherwise causal
-    /// minimum-phase via `ap-dsp`'s audited cepstrum so direct arrival timing is preserved).
+    /// minimum-phase via `audiophile-player-dsp`'s audited cepstrum so direct arrival timing is preserved).
     pub fn apply_to_ir(&self, ir: &[f64], sample_rate_hz: u32) -> Result<Vec<f64>, String> {
         if ir.is_empty() {
             return Err("cannot apply mic calibration to an empty IR".to_string());
@@ -206,7 +206,7 @@ impl MicCalibration {
             }
             out
         } else {
-            // Causal minimum-phase inverse calibration spectrum via ap-dsp (zero pre-ringing).
+            // Causal minimum-phase inverse calibration spectrum via audiophile-player-dsp (zero pre-ringing).
             min_phase_spectrum_from_mag(&inv_mag)?
         };
 

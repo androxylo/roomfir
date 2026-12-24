@@ -10,7 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ap_dsp::convolution::{WavOutputFormat, measure_stereo_ir_gains, write_stereo_wav};
+use audiophile_player_dsp::convolution::{
+    WavOutputFormat, measure_stereo_ir_gains, write_stereo_wav,
+};
 use realfft::RealFftPlanner;
 use serde::{Deserialize, Serialize};
 
@@ -107,7 +109,7 @@ pub struct ExportedProfilePaths {
     pub rew_dir: PathBuf,
 }
 
-/// Compute a deterministic 128-bit FNV-1a fingerprint matching `ap-dsp`'s canonical stereo IR hash.
+/// Compute a deterministic 128-bit FNV-1a fingerprint matching `audiophile-player-dsp`'s canonical stereo IR hash.
 pub fn stereo_ir_fingerprint(sample_rate_hz: u32, left: &[f64], right: &[f64]) -> String {
     const FNV_OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     const FNV_PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;

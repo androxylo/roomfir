@@ -4,7 +4,7 @@
 //! End-to-end FIR room-correction filter design pipeline:
 //! analysis -> adaptive target -> C4 null guard -> C3 soft-limited, slope-limited magnitude shaping -> C6 L/R alignment
 //! -> independent direct `352.8 kHz` and `384 kHz` minimum-phase synthesis (C7) with realized
-//! `ap-dsp` `G_c` / `L1` verification.
+//! `audiophile-player-dsp` `G_c` / `L1` verification.
 
 pub mod align;
 pub mod distortion_budget;

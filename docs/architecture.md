@@ -7,7 +7,7 @@ roomfir/
   Cargo.toml                workspace
   crates/
     roomfir-core/           library: all analysis, design, IO and crossover logic
-    roomfir-cli/            binary `roomfir`: CLI and MCP server
+    roomfir/            binary `roomfir`: CLI and MCP server
 ```
 
 ## roomfir-core
@@ -36,7 +36,7 @@ roomfir/
 | Electrical model | `simulate` (MNA/ABCD simulator), `impedance_fit` (Huber-LM driver impedance fit) |
 | Output | `report` |
 
-## roomfir-cli
+## roomfir
 
 | File | Content |
 |---|---|
@@ -50,7 +50,7 @@ Command behavior is described in the [CLI reference](cli-reference.md) and tool 
 
 ## Tests
 
-Integration tests live beside each crate. `roomfir-core/tests` covers IO, analysis, design, synthesis, measurement, criteria, acoustic verification, reports and the geometry advisor. `roomfir-cli/tests` has `cli_tests.rs`, `mcp_tests.rs`, `xo_cli_tests.rs` and `xo_mcp_tests.rs`.
+Integration tests live beside each crate. `roomfir-core/tests` covers IO, analysis, design, synthesis, measurement, criteria, acoustic verification, reports and the geometry advisor. `roomfir/tests` has `cli_tests.rs`, `mcp_tests.rs`, `xo_cli_tests.rs` and `xo_mcp_tests.rs`.
 
 ## Cross-repo dependency on audiophile_player
 
@@ -64,10 +64,10 @@ parent/
 
 | Crate | Used for |
 |---|---|
-| `ap-core` | Shared types, including the `ap.room_profile/2` bundle |
-| `ap-dsp` | The UPOLS partitioned convolver used by `verify` and the optimizer |
-| `ap-output-win` | WASAPI Exclusive playback (Windows) |
-| `ap-capture` | Microphone capture |
-| `ap-verify` | Verification helpers |
+| `audiophile-player-core` | Shared types, including the `ap.room_profile/2` bundle |
+| `audiophile-player-dsp` | The UPOLS partitioned convolver used by `verify` and the optimizer |
+| `audiophile-player-output-win` | WASAPI Exclusive playback (Windows) |
+| `audiophile-player-capture` | Microphone capture |
+| `audiophile-player-verify` | Verification helpers |
 
 The player consumes the `filters/` bundle that `design` and `optimize` write. See [Getting started](getting-started.md) for the pairing steps. Live playback and capture need Windows; analysis, design and the whole crossover suite work offline.

@@ -835,7 +835,7 @@ pub fn format_verify_human(v: &WavVerificationReport) -> String {
         None => "none",
     };
     format!(
-        "roomfir verify: {}\n  rate: {} Hz (8fS: {}) | taps: {} (active: {})\n  G_c: {:.3} dB (ap-dsp parity err: {:.2e} dB) | L1: {:.2} dB\n  worst 1/3-oct peak expansion: {:+.2} dB\n  UPOLS streaming: {} (max err: {:.2e}) | profile parity: {} | hash: {}\n",
+        "roomfir verify: {}\n  rate: {} Hz (8fS: {}) | taps: {} (active: {})\n  G_c: {:.3} dB (audiophile-player-dsp parity err: {:.2e} dB) | L1: {:.2} dB\n  worst 1/3-oct peak expansion: {:+.2} dB\n  UPOLS streaming: {} (max err: {:.2e}) | profile parity: {} | hash: {}\n",
         v.path,
         v.sample_rate_hz,
         if v.rate_supported_8fs {
@@ -2017,7 +2017,7 @@ pub fn format_room_report_human(r: &RoomReportData) -> String {
 pub fn run_agent_guide() -> AgentGuideOutput {
     let md = r#"# RoomFIR + Audiophile Player AI-Agent Playbook
 
-`roomfir` exports both a rich self-documenting CLI (`roomfir <cmd> --help`) and a full JSON-RPC 2.0 MCP stdio server (`roomfir mcp`) backed by `audiophile_player`'s hardware WASAPI Exclusive (`ap-output-win`), calibrated UMIK capture (`ap-capture`), and 8fS UPOLS/AudioPipeline (`ap-dsp`) crates.
+`roomfir` exports both a rich self-documenting CLI (`roomfir <cmd> --help`) and a full JSON-RPC 2.0 MCP stdio server (`roomfir mcp`) backed by `audiophile_player`'s hardware WASAPI Exclusive (`audiophile-player-output-win`), calibrated UMIK capture (`audiophile-player-capture`), and 8fS UPOLS/AudioPipeline (`audiophile-player-dsp`) crates.
 
 ## 1. Recommended End-to-End AI Agent Workflow
 

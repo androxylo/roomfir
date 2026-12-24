@@ -4,7 +4,7 @@
 use std::f64::consts::PI;
 use std::sync::atomic::AtomicBool;
 
-use ap_verify::reference::fft_convolve_oneshot;
+use audiophile_player_verify::reference::fft_convolve_oneshot;
 use roomfir_core::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
 use roomfir_core::analysis::{LogFreqGrid, argmax_abs};
 use roomfir_core::config::RoomfirConfig;
@@ -464,7 +464,7 @@ fn swp1_swp2_deconv_guards_near_edge_peak_and_short_sweep_h2_leakage() {
 
 #[test]
 fn ses2_ses3_ses4_ses5_duration_limit_preplayback_clip_guard_and_continuous_alignment() {
-    use ap_capture::CapturedAudio;
+    use audiophile_player_capture::CapturedAudio;
     use roomfir_core::measure::session::{AcousticTransceiver, validate_hardware_capture_duration};
 
     // SES2: durations exceeding 120 s must return Err instead of silently truncating at 119 s.
@@ -611,7 +611,7 @@ fn ses2_ses3_ses4_ses5_duration_limit_preplayback_clip_guard_and_continuous_alig
 
 #[test]
 fn review2_h2_rejects_low_snr_silence_late_transient_and_truncated_captures() {
-    use ap_capture::CapturedAudio;
+    use audiophile_player_capture::CapturedAudio;
     use roomfir_core::measure::session::AcousticTransceiver;
 
     let sr = 48_000u32;

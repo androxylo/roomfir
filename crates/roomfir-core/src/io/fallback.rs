@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 androxylo
 
-//! Fallback measurement readers: mono REW IR `.wav` (reusing `ap-dsp`) and REW FR `.txt`.
+//! Fallback measurement readers: mono REW IR `.wav` (reusing `audiophile-player-dsp`) and REW FR `.txt`.
 
 use std::fs;
 use std::path::Path;
 
-use ap_dsp::convolution::load_mono_wav;
+use audiophile_player_dsp::convolution::load_mono_wav;
 
 use crate::analysis::argmax_abs;
 use crate::io::{
@@ -90,7 +90,7 @@ pub fn load_zma(path: &Path) -> Result<ImpedanceCurve, String> {
     parse_zma(&text, &label)
 }
 
-/// Load a mono REW-exported impulse-response WAV file using [`ap_dsp::convolution::load_mono_wav`].
+/// Load a mono REW-exported impulse-response WAV file using [`audiophile_player_dsp::convolution::load_mono_wav`].
 ///
 /// Calibration state defaults to [`CalibrationState::Unknown`] so external mic calibration is
 /// never silently double-applied onto an already-calibrated REW export (M3).

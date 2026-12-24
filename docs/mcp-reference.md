@@ -1,6 +1,6 @@
 # MCP reference
 
-`roomfir mcp` is a Model Context Protocol server: newline-delimited JSON-RPC 2.0 over stdio. It exposes **52 tools** (13 room-correction, 39 crossover `xo_*`), **7 resources** and **3 prompts**, so an AI assistant can run room calibration and end-to-end passive crossover development. The tool definitions live in `crates/roomfir-cli/src/mcp.rs` (room correction) and `mcp_xo.rs` (crossover).
+`roomfir mcp` is a Model Context Protocol server: newline-delimited JSON-RPC 2.0 over stdio. It exposes **52 tools** (13 room-correction, 39 crossover `xo_*`), **7 resources** and **3 prompts**, so an AI assistant can run room calibration and end-to-end passive crossover development. The tool definitions live in `crates/roomfir/src/mcp.rs` (room correction) and `mcp_xo.rs` (crossover).
 
 ## Setup
 
@@ -64,7 +64,7 @@ Parameter names use `_path`/`_dir`/`_db`/`_hz` suffixes; paths should be absolut
 | `capture_room` | Capture calibrated L/R room IRs and H2/H3 distortion | `out_dir`, `confirm_playback` | `config_path`, `dac_filter`, `mic_filter`, cal paths, `mic_angle_deg`, `position_label`, `position_m`, `start_hz` (20), `end_hz` (20000), `level_dbfs` (-10), `duration_s` (3.5), `playback_gain_db` (-3) |
 | `design_filters` | Design 352.8 kHz and 384 kHz FIRs and export an `ap.room_profile` | `inputs`, `out_dir` | `config_path`, cal paths, `force_cal`, `timing_ref`, `format` (`f64`/`f32`), `taps`, `max_boost_db`, `bass_bump_db`, `inter_resonance_bump_db`, `corr_min_hz`, `crossover_phase_linearize`, `crossover_hz_override`, `anchor_mode` (`prefer_cuts`/`midband`), `override_lr_delay_us`, `allow_fail` |
 | `optimize_room` | Recursive closed-loop optimization; publishes the best profile and `experiment_report.md` | `seed_inputs`, `out_dir` | design overrides, sweep overrides, `max_iterations`, `mag_damping`, `phase_damping`, `simulate_seed`, `confirm_playback`, `through_player`, `allow_fail`, `format` |
-| `verify_filter` | Verify a stereo FIR WAV through the ap-dsp UPOLS convolver | `wav_path` | |
+| `verify_filter` | Verify a stereo FIR WAV through the audiophile-player-dsp UPOLS convolver | `wav_path` | |
 | `verify_acoustic` | Closed-loop acoustic verification (T1-T9, C8, acoustic C5/C6, ETC, C9) | `profile_dir` | `seed_inputs`, `config_path`, `out_dir`, `dac_filter`, `mic_filter`, cal paths, `mic_angle_deg`, position, sweep overrides, `simulate_seed`, `confirm_playback`, `through_player`, `timing_ref` |
 | `generate_room_report` | `speakers_room_report.{md,json}` plus 5 SVG charts | `profile_dir` | `seed_inputs`, `out_dir`, `title`, `offline`, plus the `verify_acoustic` live/simulated options |
 | `plan_measurements` | Multi-position microphone plan | none | `config_path`, `geometry`, `goal` (`spatial_average`, `null_localization`, `modal_mapping`, `reflection_check`, `comprehensive`), `flagged_null_hz` |

@@ -103,7 +103,7 @@ impl From<CliPlanGoal> for MeasurementPlanGoal {
     about = "AI-ready measurement-driven room-correction FIR generator, closed-loop acoustic verifier & passive crossover design suite",
     long_about = "Measurement-driven room-correction FIR filter generator, closed-loop acoustic verifier, \
 recursive self-improving optimizer, room report engine, and passive loudspeaker crossover design suite (`roomfir xo`) \
-backed by audiophile_player's WASAPI Exclusive (ap-output-win), UMIK capture (ap-capture), and 8fS UPOLS/AudioPipeline (ap-dsp) libraries.",
+backed by audiophile_player's WASAPI Exclusive (audiophile-player-output-win), UMIK capture (audiophile-player-capture), and 8fS UPOLS/AudioPipeline (audiophile-player-dsp) libraries.",
     after_help = "AI AGENT QUICKSTART:\n  \
   1. Run `roomfir agent-guide` for the complete room-correction & passive crossover workflow playbook.\n  \
   2. Run `roomfir devices --json` to enumerate WASAPI DACs, UMIK mics & player config.\n  \
