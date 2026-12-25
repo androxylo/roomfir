@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use roomfir_core::config::{RoomGeometryConfig, RoomfirConfig};
-use roomfir_core::io::fallback::{load_ir_wav, parse_fr_txt};
+use roomfir_core::io::fallback::{load_ir_wav, parse_fr_txt, parse_frd, parse_zma};
 use roomfir_core::io::java_ser::decode_modified_utf8;
 use roomfir_core::measure::plan::{MeasurementPlanGoal, build_measurement_plan};
 use roomfir_core::report::advisor::TreatmentKind;
@@ -543,6 +543,262 @@ fn review_rew_target_txt_render_parse_roundtrip_generated() {
             "case {case}: byte-stable"
         );
     }
+}
+
+#[test]
+fn review_rew_target_txt_decimal_comma_locales_match_dot() {
+    use std::fmt::Write as _;
+
+    let norm_bits = |v: f64| {
+        if v == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            v.to_bits()
+        }
+    };
+
+    for seed in 0u64..64 {
+        let mut rng = XorShift::new(0xD3C1_0000 ^ seed);
+        let n = 2 + rng.below(199);
+        let decimals = 1 + rng.below(4);
+        let mut freqs = Vec::with_capacity(n);
+        let mut offsets = Vec::with_capacity(n);
+        let log_lo = 10.0_f64.ln();
+        let log_hi = 24_000.0_f64.ln();
+        let mut prev_q = 0.0_f64;
+        for i in 0..n {
+            let t = (i as f64) / ((n - 1) as f64);
+            let f_raw = (log_lo + t * (log_hi - log_lo)).exp();
+            let mut fq = quant(f_raw, decimals);
+            if fq <= prev_q {
+                fq = quant(prev_q + 10.0_f64.powi(-(decimals as i32)) * 2.0, decimals);
+            }
+            prev_q = fq;
+            freqs.push(fq);
+            offsets.push(quant(rng.range(-20.0, 20.0), decimals));
+        }
+
+        let eol = if seed % 2 == 0 { "\n" } else { "\r\n" };
+        let header = format!("* REW house curve seed={seed}{eol}* Freq(Hz) Offset(dB){eol}");
+        let mut dot_tab = header.clone();
+        let mut dot_space = header.clone();
+        let mut comma_tab = header.clone();
+        let mut comma_semi = header.clone();
+
+        for (&f, &db) in freqs.iter().zip(offsets.iter()) {
+            let fs = format!("{f:.decimals$}");
+            let ds = format!("{db:.decimals$}");
+            let fs_c = fs.replace('.', ",");
+            let ds_c = ds.replace('.', ",");
+            let _ = write!(dot_tab, "{fs}\t{ds}{eol}");
+            let _ = write!(dot_space, "{fs} {ds}{eol}");
+            let _ = write!(comma_tab, "{fs_c}\t{ds_c}{eol}");
+            let _ = write!(comma_semi, "{fs_c};{ds_c}{eol}");
+        }
+
+        let (base_f, base_d) = parse_rew_target_txt(&dot_tab)
+            .unwrap_or_else(|e| panic!("seed {seed}: dot+tab parse failed: {e}"));
+        assert_eq!(base_f.len(), n, "seed {seed}: row count changed");
+        for i in 0..n {
+            assert_eq!(
+                norm_bits(base_f[i]),
+                norm_bits(freqs[i]),
+                "seed {seed} f[{i}]"
+            );
+            assert_eq!(
+                norm_bits(base_d[i]),
+                norm_bits(offsets[i]),
+                "seed {seed} db[{i}]"
+            );
+        }
+
+        for (label, txt) in [
+            ("dot+space", &dot_space),
+            ("comma+tab", &comma_tab),
+            ("comma+semi", &comma_semi),
+        ] {
+            let (pf, pd) = parse_rew_target_txt(txt)
+                .unwrap_or_else(|e| panic!("seed {seed} ({label}): parse failed: {e}"));
+            assert_eq!(pf.len(), n, "seed {seed} ({label}): row count");
+            for i in 0..n {
+                assert_eq!(
+                    norm_bits(pf[i]),
+                    norm_bits(base_f[i]),
+                    "seed {seed} ({label}) f[{i}]"
+                );
+                assert_eq!(
+                    norm_bits(pd[i]),
+                    norm_bits(base_d[i]),
+                    "seed {seed} ({label}) db[{i}]"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn review_fr_txt_frd_zma_canonical_render_parse_bit_exact() {
+    use std::fmt::Write as _;
+
+    let norm_bits = |v: f64| {
+        if v == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            v.to_bits()
+        }
+    };
+    let mut rng = XorShift::new(0xF8D2_2A01);
+
+    for case in 0..24 {
+        let n = match case {
+            0 => 2,
+            1 => 2000,
+            _ => 2 + rng.below(200),
+        };
+        let with_phase = case % 2 == 0;
+        let f0 = rng.range(10.0, 25.0);
+        let ratio = (20_000.0 / f0).powf(1.0 / ((n - 1) as f64));
+        let freqs: Vec<f64> = (0..n).map(|i| f0 * ratio.powi(i as i32)).collect();
+
+        let spl_edges = [1e-7, -0.0, 0.0, 1e21, 1e-300, -1e-300, 85.25, -42.125];
+        let z_edges = [1e-3, 1.0, 8.0, 64.5, 1e4];
+
+        let mut spl = Vec::with_capacity(n);
+        let mut zmag = Vec::with_capacity(n);
+        let mut phase = Vec::with_capacity(n);
+        for i in 0..n {
+            spl.push(if i < spl_edges.len() {
+                spl_edges[i]
+            } else {
+                rng.range(-40.0, 120.0)
+            });
+            zmag.push(if i < z_edges.len() {
+                z_edges[i]
+            } else {
+                10.0_f64.powf(rng.range(-3.0, 4.0))
+            });
+            phase.push(if i == 0 {
+                -0.0
+            } else {
+                rng.range(-180.0, 180.0)
+            });
+        }
+
+        let render = |ys: &[f64], sep: &str, comma_dec: bool, with_hdr: bool| -> String {
+            let mut s = String::new();
+            if with_hdr {
+                s.push_str("* synthetic canonical export\n* Freq Val [Phase]\n");
+            }
+            for i in 0..n {
+                let mut f_s = format!("{}", freqs[i]);
+                let mut y_s = format!("{}", ys[i]);
+                if comma_dec {
+                    f_s = f_s.replace('.', ",");
+                    y_s = y_s.replace('.', ",");
+                }
+                if with_phase {
+                    let mut p_s = format!("{}", phase[i]);
+                    if comma_dec {
+                        p_s = p_s.replace('.', ",");
+                    }
+                    let _ = writeln!(s, "{f_s}{sep}{y_s}{sep}{p_s}");
+                } else {
+                    let _ = writeln!(s, "{f_s}{sep}{y_s}");
+                }
+            }
+            s
+        };
+
+        let variants = [
+            ("tab", "\t", false, true),
+            ("space", " ", false, false),
+            ("semi", ";", false, true),
+            ("csv", ",", false, false),
+            ("comma_dec", "\t", true, true),
+        ];
+
+        for (vname, sep, comma_dec, hdr) in variants {
+            let fr_txt = render(&spl, sep, comma_dec, hdr);
+            let fr = parse_fr_txt(&fr_txt, vname)
+                .unwrap_or_else(|e| panic!("case {case} ({vname}) parse_fr_txt: {e}"));
+            let frd = parse_frd(&fr_txt, vname)
+                .unwrap_or_else(|e| panic!("case {case} ({vname}) parse_frd: {e}"));
+            assert_eq!(fr.freqs_hz.len(), n);
+            assert_eq!(fr.phase_deg.is_some(), with_phase);
+            assert_eq!(frd.phase_deg.is_some(), with_phase);
+            for i in 0..n {
+                assert_eq!(
+                    norm_bits(fr.freqs_hz[i]),
+                    norm_bits(freqs[i]),
+                    "case {case} ({vname}) FR f[{i}]"
+                );
+                assert_eq!(
+                    norm_bits(fr.spl_db[i]),
+                    norm_bits(spl[i]),
+                    "case {case} ({vname}) FR spl[{i}]"
+                );
+                assert_eq!(
+                    norm_bits(frd.spl_db[i]),
+                    norm_bits(spl[i]),
+                    "case {case} ({vname}) FRD spl[{i}]"
+                );
+                if let Some(ref ph) = fr.phase_deg {
+                    assert_eq!(
+                        norm_bits(ph[i]),
+                        norm_bits(phase[i]),
+                        "case {case} ({vname}) FR phase[{i}]"
+                    );
+                }
+            }
+
+            let zma_txt = render(&zmag, sep, comma_dec, hdr);
+            let zma = parse_zma(&zma_txt, vname)
+                .unwrap_or_else(|e| panic!("case {case} ({vname}) parse_zma: {e}"));
+            assert_eq!(zma.freqs_hz.len(), n);
+            assert_eq!(zma.phase_deg.is_some(), with_phase);
+            for i in 0..n {
+                assert_eq!(
+                    norm_bits(zma.freqs_hz[i]),
+                    norm_bits(freqs[i]),
+                    "case {case} ({vname}) ZMA f[{i}]"
+                );
+                assert_eq!(
+                    norm_bits(zma.mag_ohm[i]),
+                    norm_bits(zmag[i]),
+                    "case {case} ({vname}) ZMA mag[{i}]"
+                );
+                if let Some(ref ph) = zma.phase_deg {
+                    assert_eq!(
+                        norm_bits(ph[i]),
+                        norm_bits(phase[i]),
+                        "case {case} ({vname}) ZMA phase[{i}]"
+                    );
+                }
+            }
+        }
+    }
+
+    // Negative cases: 4th column, zero/negative frequency, non-positive ZMA |Z|.
+    assert!(
+        parse_fr_txt("20.0 80.0 0.0 1.0\n100.0 81.0 0.0 1.0\n", "4col").is_err(),
+        "4th column must be rejected"
+    );
+    assert!(
+        parse_fr_txt("0.0 80.0\n100.0 81.0\n", "zero_f").is_err(),
+        "zero frequency must be rejected"
+    );
+    assert!(
+        parse_fr_txt("-10.0 80.0\n100.0 81.0\n", "neg_f").is_err(),
+        "negative frequency must be rejected"
+    );
+    assert!(
+        parse_zma("20.0 0.0\n100.0 8.0\n", "zero_z").is_err(),
+        "ZMA |Z| == 0 must be rejected"
+    );
+    assert!(
+        parse_zma("20.0 -4.0\n100.0 8.0\n", "neg_z").is_err(),
+        "ZMA |Z| < 0 must be rejected"
+    );
 }
 
 // ---------------------------------------------------------------- unit strings (canonical_string <-> parse)

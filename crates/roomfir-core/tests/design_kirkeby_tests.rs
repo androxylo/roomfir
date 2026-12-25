@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 androxylo
 
+mod support;
+
 use std::f64::consts::PI;
-use std::path::PathBuf;
 
 use roomfir_core::analysis::decay::{DecayConfig, analyze_decay};
 use roomfir_core::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
@@ -408,11 +409,14 @@ fn review1_d2_d7_deep_min_phase_notch_not_guarded_and_nmp_null_strictly_zero_boo
 }
 
 #[test]
-#[ignore = "local real-data Kirkeby + null-guard test on rs225_2.mdat"]
+#[ignore = "local real-data Kirkeby + null-guard test on rs225_2.mdat (requires ROOMFIR_TEST_CORPUS)"]
 fn local_rs225_2_mdat_kirkeby_respects_c3_and_c4() {
-    let path = PathBuf::from(
-        r"C:\Users\andro\OneDrive\Documents\CalibratedMicophoneiMM6\Oct26rs225\rs225_2.mdat",
-    );
+    let Some(path) = support::corpus::find_named(
+        "local_rs225_2_mdat_kirkeby_respects_c3_and_c4",
+        "rs225_2.mdat",
+    ) else {
+        return;
+    };
     let set = load_mdat(&path).unwrap();
     let grid = LogFreqGrid::standard_audio();
     let cfg = RoomfirConfig::default();

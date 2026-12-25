@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 androxylo
 
+mod support;
+
 use std::f64::consts::PI;
 use std::fs;
-use std::path::PathBuf;
 
 use audiophile_player_dsp::convolution::WavOutputFormat;
 use audiophile_player_verify::reference::fft_convolve_oneshot;
@@ -179,6 +180,167 @@ fn synthetic_multi_position_room_passes_c1_through_c7_and_exports_valid_profile(
         "RC7: f32 WAV hash/G_c must match profile.yaml"
     );
     let _ = fs::remove_dir_all(&out_f32);
+
+    let _ = fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn review_profile_rew_exports_reparse_and_match_design() {
+    use roomfir_core::analysis::smoothing::smooth_fractional_octave;
+    use roomfir_core::report::criteria::realized_response_db_on_grid;
+    use roomfir_core::report::rew_export::load_room_profile_manifest;
+
+    let fs = 48_000u32;
+    let fs_f = f64::from(fs);
+    let ir_l1 = synth_peaking_ir(fs_f, 80.0, 7.0, 4.0, 16_384, 2_060);
+    let ir_l2 = synth_peaking_ir(fs_f, 80.0, 6.5, 4.0, 16_384, 2_060);
+    let ir_r1 = synth_peaking_ir(fs_f, 80.0, 5.0, 4.0, 16_384, 2_048);
+    let ir_r2 = synth_peaking_ir(fs_f, 80.0, 5.5, 4.0, 16_384, 2_048);
+
+    let mut set = MeasurementSet::default();
+    set.push(make_meas("L pos1", Channel::Left, fs, ir_l1, true));
+    set.push(make_meas("L pos2", Channel::Left, fs, ir_l2, true));
+    set.push(make_meas("R pos1", Channel::Right, fs, ir_r1, true));
+    set.push(make_meas("R pos2", Channel::Right, fs, ir_r2, true));
+
+    let mut cfg = RoomfirConfig::default();
+    cfg.design.taps = 32_768;
+    cfg.target.anchor_mode = TargetAnchorMode::PreferCuts;
+
+    let design = design_stereo_filters(&set, &cfg).unwrap();
+
+    let out_dir =
+        std::env::temp_dir().join(format!("roomfir_p6_rew_exports_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_dir);
+
+    let (manifest, _peak_table, paths) = export_room_profile(
+        &out_dir,
+        "p6_synthetic",
+        &design,
+        &cfg,
+        WavOutputFormat::Float64,
+    )
+    .unwrap();
+
+    // Recompute the exact in-memory arrays written to rew/*.txt.
+    let freqs = &design.inspection.grid.freqs_hz;
+    let real_l = realized_response_db_on_grid(
+        &design.filter_384000.left,
+        design.filter_384000.sample_rate_hz,
+        freqs,
+    )
+    .unwrap();
+    let real_r = realized_response_db_on_grid(
+        &design.filter_384000.right,
+        design.filter_384000.sample_rate_hz,
+        freqs,
+    )
+    .unwrap();
+    let raw_pred_l: Vec<f64> = design
+        .inspection
+        .left
+        .spatial
+        .power_avg_db
+        .iter()
+        .zip(real_l.iter())
+        .map(|(&m, &c)| m + c)
+        .collect();
+    let raw_pred_r: Vec<f64> = design
+        .inspection
+        .right
+        .spatial
+        .power_avg_db
+        .iter()
+        .zip(real_r.iter())
+        .map(|(&m, &c)| m + c)
+        .collect();
+    let pred_l_oct6 = smooth_fractional_octave(freqs, &raw_pred_l, 1.0 / 6.0).unwrap();
+    let pred_r_oct6 = smooth_fractional_octave(freqs, &raw_pred_r, 1.0 / 6.0).unwrap();
+
+    let expected_exports: [(&str, &[f64]); 6] = [
+        ("L_target.txt", &design.inspection.left_target.target_db),
+        ("R_target.txt", &design.inspection.right_target.target_db),
+        ("L_predicted.txt", &pred_l_oct6),
+        ("R_predicted.txt", &pred_r_oct6),
+        ("L_correction.txt", &real_l),
+        ("R_correction.txt", &real_r),
+    ];
+
+    for (fname, expected_db) in expected_exports {
+        let text = fs::read_to_string(paths.rew_dir.join(fname))
+            .unwrap_or_else(|e| panic!("missing rew/{fname}: {e}"));
+        let fr = parse_fr_txt(&text, fname)
+            .unwrap_or_else(|e| panic!("rew/{fname} failed parse_fr_txt: {e}"));
+        assert_eq!(fr.freqs_hz.len(), freqs.len(), "{fname}: row count");
+        for i in 0..freqs.len() {
+            if i > 0 {
+                assert!(
+                    fr.freqs_hz[i] > fr.freqs_hz[i - 1],
+                    "{fname}: non-monotonic freq at {i}"
+                );
+            }
+            assert!(
+                (fr.freqs_hz[i] - freqs[i]).abs() <= 5.5e-5,
+                "{fname}[{i}] freq mismatch: {} vs {}",
+                fr.freqs_hz[i],
+                freqs[i]
+            );
+            assert!(
+                (fr.spl_db[i] - expected_db[i]).abs() <= 5.5e-5,
+                "{fname}[{i}] db mismatch: {} vs {}",
+                fr.spl_db[i],
+                expected_db[i]
+            );
+        }
+    }
+
+    // Verify curve.csv: every row finite, freqs start at 0.0 and strictly increase up to Nyquist.
+    let curve_csv = fs::read_to_string(&paths.curve_csv).unwrap();
+    let mut prev_f: Option<f64> = None;
+    let mut row_count = 0usize;
+    for (line_idx, line) in curve_csv.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || line_idx == 0 {
+            continue;
+        }
+        let cols: Vec<f64> = trimmed
+            .split(',')
+            .map(|c| {
+                let v: f64 = c
+                    .trim()
+                    .parse()
+                    .unwrap_or_else(|e| panic!("curve.csv line {line_idx}: bad float {c:?}: {e}"));
+                assert!(v.is_finite(), "curve.csv line {line_idx}: non-finite value");
+                v
+            })
+            .collect();
+        assert!(
+            cols.len() >= 3,
+            "curve.csv line {line_idx}: expected >= 3 cols"
+        );
+        let f = cols[0];
+        if let Some(pf) = prev_f {
+            assert!(f > pf, "curve.csv line {line_idx}: freq {f} <= prev {pf}");
+        } else {
+            assert_eq!(f, 0.0, "curve.csv must start at 0 Hz");
+        }
+        prev_f = Some(f);
+        row_count += 1;
+    }
+    assert!(row_count >= 100, "curve.csv too short: {row_count}");
+    let nyquist = 0.5 * f64::from(design.filter_384000.sample_rate_hz);
+    let last_f = prev_f.unwrap();
+    assert!(
+        last_f <= nyquist + 1e-6 && last_f >= nyquist * 2.0_f64.powf(-1.0 / 24.0) - 1.0,
+        "curve.csv last freq {last_f} not within top 1/24-oct step of Nyquist {nyquist}"
+    );
+
+    // load_room_profile_manifest round-trip equality with in-memory manifest.
+    let loaded = load_room_profile_manifest(&out_dir).expect("load_room_profile_manifest");
+    assert_eq!(
+        loaded, manifest,
+        "profile.yaml manifest round-trip equality"
+    );
 
     let _ = fs::remove_dir_all(&out_dir);
 }
@@ -429,11 +591,14 @@ fn review2_m1_l1_l5_criteria_nan_c6_summary_folded_delay_and_opt_validate() {
 }
 
 #[test]
-#[ignore = "local real-data full profile export and C1-C7 audit on rs225_2.mdat"]
+#[ignore = "local real-data full profile export and C1-C7 audit on rs225_2.mdat (requires ROOMFIR_TEST_CORPUS)"]
 fn local_rs225_2_mdat_full_profile_export_and_verify() {
-    let path = PathBuf::from(
-        r"C:\Users\andro\OneDrive\Documents\CalibratedMicophoneiMM6\Oct26rs225\rs225_2.mdat",
-    );
+    let Some(path) = support::corpus::find_named(
+        "local_rs225_2_mdat_full_profile_export_and_verify",
+        "rs225_2.mdat",
+    ) else {
+        return;
+    };
     let set = load_mdat(&path).unwrap();
     let cfg = RoomfirConfig::default();
 

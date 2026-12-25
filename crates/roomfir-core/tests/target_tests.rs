@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 androxylo
 
+mod support;
+
 use std::f64::consts::PI;
-use std::path::PathBuf;
 
 use roomfir_core::analysis::decay::{DecayAnalysis, DecayConfig, analyze_decay};
 use roomfir_core::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
@@ -515,11 +516,14 @@ fn asymmetric_sub100_never_lifts_room_resonance_and_symmetric_pair_has_zero_comp
 }
 
 #[test]
-#[ignore = "local real-data adaptive target smoke test on rs225_2.mdat"]
+#[ignore = "local real-data adaptive target smoke test on rs225_2.mdat (requires ROOMFIR_TEST_CORPUS)"]
 fn local_rs225_2_mdat_builds_bounded_adaptive_targets() {
-    let path = PathBuf::from(
-        r"C:\Users\andro\OneDrive\Documents\CalibratedMicophoneiMM6\Oct26rs225\rs225_2.mdat",
-    );
+    let Some(path) = support::corpus::find_named(
+        "local_rs225_2_mdat_builds_bounded_adaptive_targets",
+        "rs225_2.mdat",
+    ) else {
+        return;
+    };
     let set = load_mdat(&path).unwrap();
     let grid = LogFreqGrid::standard_audio();
     let cfg = RoomfirConfig::default();

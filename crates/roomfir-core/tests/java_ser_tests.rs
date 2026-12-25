@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 androxylo
 
+mod support;
+
 use roomfir_core::io::java_ser::{JavaArray, JavaStream, JavaValue};
 
 /// Minimal Java ObjectOutputStream binary builder for deterministic unit tests.
@@ -432,10 +434,14 @@ fn review2_h1_cyclic_boxed_numeric_unboxing_returns_none_without_stack_overflow(
 }
 
 #[test]
-#[ignore = "local real-data smoke test against rs225_2.mdat"]
+#[ignore = "local real-data smoke test against rs225_2.mdat (requires ROOMFIR_TEST_CORPUS)"]
 fn local_rs225_2_mdat_parses_cleanly() {
-    let path = r"C:\Users\andro\OneDrive\Documents\CalibratedMicophoneiMM6\Oct26rs225\rs225_2.mdat";
-    let bytes = std::fs::read(path).expect("read rs225_2.mdat");
+    let Some(path) =
+        support::corpus::find_named("local_rs225_2_mdat_parses_cleanly", "rs225_2.mdat")
+    else {
+        return;
+    };
+    let bytes = std::fs::read(&path).expect("read rs225_2.mdat");
     let stream = JavaStream::parse(&bytes).expect("parse rs225_2.mdat");
     let meas = stream.top_level_objects("roomeqwizard.MeasData");
     assert_eq!(meas.len(), 2);

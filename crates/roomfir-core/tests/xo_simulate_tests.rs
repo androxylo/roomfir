@@ -1503,3 +1503,477 @@ fn compute_sensitivity_visits_raw_series_shunt_netlist_and_composite_block_parts
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn review_crossover_textbook_lr2_lr4_constant_r_and_passivity() {
+    let r = 8.0_f64;
+    let r_load = Complex64::new(r, 0.0);
+    let fc = 2_000.0_f64;
+    let wc = 2.0 * PI * fc;
+    let freqs: Vec<f64> = (0..200)
+        .map(|i| 20.0 * (20_000.0 / 20.0_f64).powf(i as f64 / 199.0))
+        .collect();
+
+    let part_l_h = |henries: f64| {
+        ImpedanceExpr::Part(PartSpec {
+            l: Some(UnitField::text(format!("{:.9}mH", henries * 1e3))),
+            ..PartSpec::default()
+        })
+    };
+    let part_c_f = |farads: f64| {
+        ImpedanceExpr::Part(PartSpec {
+            c: Some(UnitField::text(format!("{:.9}uF", farads * 1e6))),
+            ..PartSpec::default()
+        })
+    };
+    let part_r_o = |ohms: f64| {
+        ImpedanceExpr::Part(PartSpec {
+            r: Some(UnitField::text(format!("{ohms:.9}R"))),
+            ..PartSpec::default()
+        })
+    };
+
+    // 1. LR2 (L = R / (pi*fc), C = 1 / (4*pi*fc*R))
+    let l_lr2 = r / (PI * fc);
+    let c_lr2 = 1.0 / (4.0 * PI * fc * r);
+    let lr2_lp = expand_way(
+        "woofer",
+        &WaySpec {
+            driver: "woofer".into(),
+            polarity: Polarity::Normal,
+            alignment_intent: None,
+            network: vec![block(
+                BlockKind::Lowpass,
+                "LR2_LP",
+                Some(2),
+                &[("L1", part_l_h(l_lr2)), ("C1", part_c_f(c_lr2))],
+            )],
+        },
+    )
+    .unwrap();
+    let lr2_hp = expand_way(
+        "tweeter",
+        &WaySpec {
+            driver: "tweeter".into(),
+            polarity: Polarity::Normal,
+            alignment_intent: None,
+            network: vec![block(
+                BlockKind::Highpass,
+                "LR2_HP",
+                Some(2),
+                &[("C1", part_c_f(c_lr2)), ("L1", part_l_h(l_lr2))],
+            )],
+        },
+    )
+    .unwrap();
+
+    // 2. LR4 singly-terminated ladder (g1 = 4*sqrt(2)/3, g2 = 9*sqrt(2)/8, g3 = 2*sqrt(2)/3, g4 = sqrt(2)/4)
+    let sq2 = std::f64::consts::SQRT_2;
+    let (g1, g2, g3, g4) = (4.0 * sq2 / 3.0, 9.0 * sq2 / 8.0, 2.0 * sq2 / 3.0, sq2 / 4.0);
+    let lr4_lp = expand_way(
+        "woofer",
+        &WaySpec {
+            driver: "woofer".into(),
+            polarity: Polarity::Normal,
+            alignment_intent: None,
+            network: vec![block(
+                BlockKind::Lowpass,
+                "LR4_LP",
+                Some(4),
+                &[
+                    ("L1", part_l_h(g1 * r / wc)),
+                    ("C1", part_c_f(g2 / (wc * r))),
+                    ("L2", part_l_h(g3 * r / wc)),
+                    ("C2", part_c_f(g4 / (wc * r))),
+                ],
+            )],
+        },
+    )
+    .unwrap();
+    let lr4_hp = expand_way(
+        "tweeter",
+        &WaySpec {
+            driver: "tweeter".into(),
+            polarity: Polarity::Normal,
+            alignment_intent: None,
+            network: vec![block(
+                BlockKind::Highpass,
+                "LR4_HP",
+                Some(4),
+                &[
+                    ("C1", part_c_f(1.0 / (g1 * wc * r))),
+                    ("L1", part_l_h(r / (g2 * wc))),
+                    ("C2", part_c_f(1.0 / (g3 * wc * r))),
+                    ("L2", part_l_h(r / (g4 * wc))),
+                ],
+            )],
+        },
+    )
+    .unwrap();
+
+    // 3. First-order constant-resistance pair (L = R / (2*pi*fc), C = 1 / (2*pi*fc*R))
+    let l_1 = r / wc;
+    let c_1 = 1.0 / (wc * r);
+    let cr_lp = expand_way(
+        "woofer",
+        &WaySpec {
+            driver: "woofer".into(),
+            polarity: Polarity::Normal,
+            alignment_intent: None,
+            network: vec![block(
+                BlockKind::Lowpass,
+                "CR_LP",
+                Some(1),
+                &[("L1", part_l_h(l_1))],
+            )],
+        },
+    )
+    .unwrap();
+    let cr_hp = expand_way(
+        "tweeter",
+        &WaySpec {
+            driver: "tweeter".into(),
+            polarity: Polarity::Normal,
+            alignment_intent: None,
+            network: vec![block(
+                BlockKind::Highpass,
+                "CR_HP",
+                Some(1),
+                &[("C1", part_c_f(c_1))],
+            )],
+        },
+    )
+    .unwrap();
+
+    // Check exact crossover point fc for LR4 (-6.02 dB each, all-pass sum = 1.0).
+    let (t4_lp_fc, _) = eval_expanded_way_at_freq(&lr4_lp, fc, r_load).unwrap();
+    let (t4_hp_fc, _) = eval_expanded_way_at_freq(&lr4_hp, fc, r_load).unwrap();
+    assert!(
+        (t4_lp_fc.norm() - 0.5).abs() < 1e-6 && (t4_hp_fc.norm() - 0.5).abs() < 1e-6,
+        "LR4 at fc: |T_lp|={} |T_hp|={} (expected 0.5)",
+        t4_lp_fc.norm(),
+        t4_hp_fc.norm()
+    );
+
+    for &f in &freqs {
+        let (t2_lp, z2_lp) = eval_expanded_way_at_freq(&lr2_lp, f, r_load).unwrap();
+        let (t2_hp, z2_hp) = eval_expanded_way_at_freq(&lr2_hp, f, r_load).unwrap();
+        assert!(
+            ((t2_lp - t2_hp).norm() - 1.0).abs() < 1e-6,
+            "LR2 inverted sum at {f:.1} Hz: |T_lp - T_hp| = {}",
+            (t2_lp - t2_hp).norm()
+        );
+        assert!(
+            z2_lp.re >= -1e-12 && z2_hp.re >= -1e-12,
+            "LR2 passivity at {f} Hz"
+        );
+
+        let (t4_lp, z4_lp) = eval_expanded_way_at_freq(&lr4_lp, f, r_load).unwrap();
+        let (t4_hp, z4_hp) = eval_expanded_way_at_freq(&lr4_hp, f, r_load).unwrap();
+        assert!(
+            ((t4_lp + t4_hp).norm() - 1.0).abs() < 1e-6,
+            "LR4 all-pass sum at {f:.1} Hz: |T_lp + T_hp| = {}",
+            (t4_lp + t4_hp).norm()
+        );
+        assert!(
+            z4_lp.re >= -1e-12 && z4_hp.re >= -1e-12,
+            "LR4 passivity at {f} Hz"
+        );
+
+        let (_, z1_lp) = eval_expanded_way_at_freq(&cr_lp, f, r_load).unwrap();
+        let (_, z1_hp) = eval_expanded_way_at_freq(&cr_hp, f, r_load).unwrap();
+        let z_par = Complex64::new(1.0, 0.0)
+            / (Complex64::new(1.0, 0.0) / z1_lp + Complex64::new(1.0, 0.0) / z1_hp);
+        assert!(
+            (z_par - r_load).norm() < 1e-8,
+            "1st-order constant-resistance at {f:.1} Hz: Z_par = {z_par} (expected {r})"
+        );
+        assert!(
+            z1_lp.re >= -1e-12 && z1_hp.re >= -1e-12,
+            "CR1 passivity at {f} Hz"
+        );
+    }
+
+    // 4. Passivity property over seeded random passive ladder networks spanning 3 decades.
+    let mut rng_state = 0x9A55_1717_0001u64;
+    let mut next_decade = |lo_exp: f64, hi_exp: f64| -> f64 {
+        rng_state = rng_state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = rng_state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let u = (((z ^ (z >> 31)) >> 11) as f64) / ((1u64 << 53) as f64);
+        10.0_f64.powf(lo_exp + u * (hi_exp - lo_exp))
+    };
+
+    for trial in 0..16 {
+        let way = WaySpec {
+            driver: "woofer".into(),
+            polarity: Polarity::Normal,
+            alignment_intent: None,
+            network: vec![
+                block(
+                    BlockKind::SeriesResistor,
+                    "R_SER",
+                    None,
+                    &[("R", part_r_o(next_decade(-0.5, 2.5)))],
+                ),
+                block(
+                    BlockKind::Lowpass,
+                    "LP_RAND",
+                    Some(3),
+                    &[
+                        ("L1", part_l_h(next_decade(-4.5, -1.5))),
+                        ("C1", part_c_f(next_decade(-7.0, -4.0))),
+                        ("L2", part_l_h(next_decade(-4.5, -1.5))),
+                    ],
+                ),
+                block(
+                    BlockKind::Lpad,
+                    "PAD_RAND",
+                    None,
+                    &[
+                        ("series", part_r_o(next_decade(-0.5, 2.0))),
+                        ("shunt", part_r_o(next_decade(0.0, 2.5))),
+                    ],
+                ),
+            ],
+        };
+        let exp = expand_way("woofer", &way).unwrap();
+        let z_drv = Complex64::new(next_decade(0.5, 1.5), next_decade(-1.0, 1.0));
+        for &f in freqs.iter().step_by(5) {
+            let (_, zin) = eval_expanded_way_at_freq(&exp, f, z_drv).unwrap();
+            assert!(
+                zin.re >= -1e-9 && zin.re.is_finite() && zin.im.is_finite(),
+                "random ladder trial {trial} violated passivity at {f:.1} Hz: Z_in={zin}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "expensive: 6-tuple seeded impedance fit parameter sweep across woofer and tweeter ranges"]
+fn review_impedance_fit_seeded_parameter_sweep() {
+    // 6 (name, Re, Le_mH, fs_Hz, Qms, Qes) tuples spanning woofer & tweeter parameter space.
+    let tuples: [(&str, f64, f64, f64, f64, f64, bool); 6] = [
+        ("woofer_4ohm", 3.4, 0.45, 38.0, 4.2, 0.42, false),
+        ("woofer_8ohm", 6.2, 0.72, 46.0, 5.1, 0.55, false),
+        ("midwoofer_6ohm", 4.9, 0.35, 62.0, 3.8, 0.48, false),
+        ("midrange_8ohm", 6.5, 0.18, 145.0, 3.2, 0.65, false),
+        ("tweeter_soft_dome", 5.8, 0.06, 780.0, 2.4, 1.05, true),
+        ("tweeter_low_fs", 6.4, 0.08, 620.0, 2.9, 0.90, true),
+    ];
+
+    let freqs: Vec<f64> = (0..480)
+        .map(|i| 20.0 * (20_000.0 / 20.0_f64).powf(i as f64 / 479.0))
+        .collect();
+
+    for (idx, (tag, re_ohm, le_mh, fs_hz, qms, qes, is_tweeter)) in tuples.iter().enumerate() {
+        let qts = (qms * qes) / (qms + qes);
+        let drv = DriverModel {
+            name: (*tag).to_string(),
+            fs_hz: *fs_hz,
+            qts,
+            qms: *qms,
+            qes: *qes,
+            re_ohm: *re_ohm,
+            le_mh: *le_mh,
+            sensitivity_db: 88.0,
+            lp_corner_hz: if *is_tweeter { None } else { Some(4_500.0) },
+            breakup: None,
+            hf_rise: None,
+            is_tweeter: false,
+        };
+
+        let (root, store) = make_x10_project(&format!("sweep_{idx}_{tag}"), &drv);
+        let data_dir = root.join("synth_fr");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let s3 = store
+            .create_state_from_ops(
+                "S0001",
+                vec![ChangeOp::AddBlock {
+                    way: "woofer".into(),
+                    after: "end".into(),
+                    block: block(
+                        BlockKind::Lowpass,
+                        "W_LP",
+                        Some(2),
+                        &[("L1", part_l("1.2mH")), ("C1", part_c("10uF"))],
+                    ),
+                }],
+                "baseline".into(),
+                None,
+                None,
+                Vec::new(),
+                None,
+                true,
+                AuthorKind::Cli,
+            )
+            .unwrap()
+            .value;
+
+        let s4 = store
+            .create_state_from_ops(
+                &s3.id,
+                vec![ChangeOp::SetValue {
+                    target: "woofer.W_LP.L1".into(),
+                    from: None,
+                    to: UnitField::text("2.2mH"),
+                }],
+                "larger L1".into(),
+                None,
+                None,
+                Vec::new(),
+                None,
+                false,
+                AuthorKind::Cli,
+            )
+            .unwrap()
+            .value;
+
+        let naked: Vec<Complex64> = freqs.iter().map(|&f| drv.acoustic_response(f)).collect();
+        let import_one = |fname: &str, resp: &[Complex64], seed: u64, map: ImportMappingItem| {
+            let p = data_dir.join(fname);
+            write_synth_fr_txt(&p, &freqs, resp, seed, 0.10);
+            let m = import_measurements(&store, &p, &[map], AuthorKind::Cli)
+                .unwrap()
+                .value;
+            compute_and_store_digest(&store, &m[0].id, false, AuthorKind::Cli).unwrap();
+        };
+
+        import_one(
+            "naked.txt",
+            &naked,
+            1000 + idx as u64,
+            ImportMappingItem {
+                rew_index: 0,
+                side: Side::Left,
+                state: None,
+                session: Some("SE0001".into()),
+                kind: MeasurementKind::DriverNaked,
+                active_ways: vec!["woofer".into()],
+                inactive_handling: Default::default(),
+                polarity_override: BTreeMap::new(),
+                crossover: None,
+                position: "P1".into(),
+                angle: None,
+                drive: None,
+                timing: None,
+                gating: None,
+                mounting: Some(DriverMounting::InCabinet),
+                probe: None,
+                fir: None,
+                conditions: None,
+                repeat_of: None,
+            },
+        );
+
+        for (p_idx, (r_val, r_str)) in [(6.8_f64, "6.8R"), (22.0_f64, "22R")].iter().enumerate() {
+            let probe_resp: Vec<Complex64> = freqs
+                .iter()
+                .zip(naked.iter())
+                .map(|(&f, &d)| {
+                    let z = drv.impedance(f);
+                    d * (z / (z + Complex64::new(*r_val, 0.0)))
+                })
+                .collect();
+            import_one(
+                &format!("probe_{p_idx}.txt"),
+                &probe_resp,
+                2000 + (idx * 10 + p_idx) as u64,
+                ImportMappingItem {
+                    rew_index: 0,
+                    side: Side::Left,
+                    state: None,
+                    session: Some("SE0001".into()),
+                    kind: MeasurementKind::NakedProbe,
+                    active_ways: vec!["woofer".into()],
+                    inactive_handling: Default::default(),
+                    polarity_override: BTreeMap::new(),
+                    crossover: None,
+                    position: "P1".into(),
+                    angle: None,
+                    drive: None,
+                    timing: None,
+                    gating: None,
+                    mounting: Some(DriverMounting::InCabinet),
+                    probe: Some(ProbeSpec {
+                        r: UnitField::text(*r_str),
+                        measured: Some(UnitField::text(*r_str)),
+                    }),
+                    fir: None,
+                    conditions: None,
+                    repeat_of: None,
+                },
+            );
+        }
+
+        for (s_idx, st) in [&s3, &s4].iter().enumerate() {
+            let exp = expand_state(st).unwrap();
+            let w_exp = &exp.ways["woofer"];
+            let solo_resp: Vec<Complex64> = freqs
+                .iter()
+                .zip(naked.iter())
+                .map(|(&f, &d)| {
+                    let (t, _) = eval_expanded_way_at_freq(w_exp, f, drv.impedance(f)).unwrap();
+                    d * t
+                })
+                .collect();
+            import_one(
+                &format!("solo_{s_idx}.txt"),
+                &solo_resp,
+                3000 + (idx * 10 + s_idx) as u64,
+                ImportMappingItem {
+                    rew_index: 0,
+                    side: Side::Left,
+                    state: Some(st.id.clone()),
+                    session: Some("SE0001".into()),
+                    kind: MeasurementKind::DriverSolo,
+                    active_ways: vec!["woofer".into()],
+                    inactive_handling: Default::default(),
+                    polarity_override: BTreeMap::new(),
+                    crossover: None,
+                    position: "P1".into(),
+                    angle: None,
+                    drive: None,
+                    timing: None,
+                    gating: None,
+                    mounting: None,
+                    probe: None,
+                    fir: None,
+                    conditions: None,
+                    repeat_of: None,
+                },
+            );
+        }
+
+        let est =
+            estimate_driver_impedance(&store, Side::Left, "woofer", Some("P1"), AuthorKind::Cli)
+                .unwrap_or_else(|e| panic!("{tag}: estimate_driver_impedance failed: {e}"))
+                .value;
+
+        let fs_err_pct = ((est.model.fs_hz - drv.fs_hz).abs() / drv.fs_hz) * 100.0;
+        assert!(
+            fs_err_pct < 3.0,
+            "{tag}: fs_fit={:.2} Hz vs true={:.2} Hz (err={fs_err_pct:.2}% >= 3%)",
+            est.model.fs_hz,
+            drv.fs_hz
+        );
+        let mut max_z_err_pct = 0.0_f64;
+        for k in 0..40 {
+            let f = 100.0 * (10_000.0 / 100.0_f64).powf(k as f64 / 39.0);
+            let z_true = drv.impedance(f).norm();
+            let z_est = est.model.eval(f).norm();
+            let err_pct = ((z_est - z_true).abs() / z_true) * 100.0;
+            if err_pct > max_z_err_pct {
+                max_z_err_pct = err_pct;
+            }
+        }
+        assert!(
+            max_z_err_pct < 5.0,
+            "{tag}: max |Z| error {max_z_err_pct:.2}% >= 5%"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 androxylo
 
+mod support;
+
 use std::f64::consts::PI;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use audiophile_player_core::buffer::StereoF64Buffer;
@@ -247,11 +248,13 @@ fn c6_lr_level_matching_and_conditional_8fs_delay_folding_and_ap_verify_cross_ch
 }
 
 #[test]
-#[ignore = "local real-data end-to-end 352.8k/384k synthesis test on rs225_2.mdat"]
+#[ignore = "local real-data end-to-end 352.8k/384k synthesis test on rs225_2.mdat (requires ROOMFIR_TEST_CORPUS)"]
 fn local_rs225_2_mdat_full_8fs_synthesis() {
-    let path = PathBuf::from(
-        r"C:\Users\andro\OneDrive\Documents\CalibratedMicophoneiMM6\Oct26rs225\rs225_2.mdat",
-    );
+    let Some(path) =
+        support::corpus::find_named("local_rs225_2_mdat_full_8fs_synthesis", "rs225_2.mdat")
+    else {
+        return;
+    };
     let set = load_mdat(&path).unwrap();
     let cfg = RoomfirConfig::default(); // default 2^19 = 524,288 taps (~1.36-1.49 s at 8fS)
 
@@ -389,6 +392,175 @@ fn mixed_ir_and_fr_with_crossover_phase_linearize_keeps_lr_peaks_aligned() {
             diff_ms < 0.5,
             "{} Hz: mixed IR/FR L/R peak mismatch = {diff_ms:.3} ms (pk_l={pk_l}, pk_r={pk_r})",
             f.sample_rate_hz
+        );
+    }
+}
+
+#[test]
+fn review_min_phase_synthesis_realizes_magnitude_and_causal_cepstrum() {
+    use audiophile_player_dsp::phase::min_phase_spectrum_from_mag;
+    use realfft::RealFftPlanner;
+    use realfft::num_complex::Complex;
+    use roomfir_core::analysis::LogFreqGrid;
+    use roomfir_core::design::kirkeby::CorrectionCurve;
+    use roomfir_core::design::synthesize::synthesize_channel_min_phase;
+    use roomfir_core::report::criteria::realized_response_db_on_grid;
+
+    let grid = LogFreqGrid::standard_audio();
+    let freqs = &grid.freqs_hz;
+    let taps = 32_768usize;
+    let target_sr = 384_000u32;
+    let meas_sr = 48_000u32;
+
+    // Deterministic SplitMix64 generator for seeded smooth correction curves.
+    let mut rng_state = 0x51A7_C3E5_0001u64;
+    let next_u64 = |state: &mut u64| -> u64 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    let next_range = |state: &mut u64, lo: f64, hi: f64| -> f64 {
+        let u = ((next_u64(state) >> 11) as f64) / ((1u64 << 53) as f64);
+        lo + (hi - lo) * u
+    };
+
+    let n_fft = taps * 4;
+    let mut planner = RealFftPlanner::<f64>::new();
+    let r2c = planner.plan_fft_forward(n_fft);
+    let c2r = planner.plan_fft_inverse(n_fft);
+    let mut fwd_scratch = r2c.make_scratch_vec();
+    let mut inv_scratch = c2r.make_scratch_vec();
+
+    for case in 0..4 {
+        let n_bumps = 1 + (next_u64(&mut rng_state) % 6) as usize;
+        let mut corr_db = vec![0.0_f64; freqs.len()];
+        for _ in 0..n_bumps {
+            let f0 = (60.0_f64.ln()
+                + next_range(&mut rng_state, 0.0, 1.0) * (12_000.0_f64 / 60.0).ln())
+            .exp();
+            let sigma_oct = next_range(&mut rng_state, 0.25, 0.8);
+            let gain = next_range(&mut rng_state, -10.0, 3.0);
+            for (i, &f) in freqs.iter().enumerate() {
+                let d = (f / f0).log2() / sigma_oct;
+                corr_db[i] += gain * (-0.5 * d * d).exp();
+            }
+        }
+        // Taper smoothly to 0 dB at the band edges (matching Kirkeby's C7 envelope).
+        for (i, &f) in freqs.iter().enumerate() {
+            let edge_hi = if f > 16_000.0 {
+                let t = ((f - 16_000.0) / 4_000.0).clamp(0.0, 1.0);
+                0.5 * (1.0 + (PI * t).cos())
+            } else {
+                1.0
+            };
+            let edge_lo = if f < 30.0 {
+                let t = ((30.0 - f) / 10.0).clamp(0.0, 1.0);
+                0.5 * (1.0 + (PI * t).cos())
+            } else {
+                1.0
+            };
+            corr_db[i] = (corr_db[i] * edge_hi * edge_lo).clamp(-15.0, 4.0);
+        }
+        let corr_lin: Vec<f64> = corr_db.iter().map(|&d| 10.0_f64.powf(d / 20.0)).collect();
+        let max_boost = corr_db.iter().copied().fold(0.0_f64, f64::max);
+        let max_cut = corr_db.iter().copied().fold(0.0_f64, f64::min);
+        let corr = CorrectionCurve {
+            freqs_hz: freqs.clone(),
+            correction_db: corr_db.clone(),
+            correction_linear: corr_lin,
+            predicted_db: vec![75.0; freqs.len()],
+            effective_boost_cap_db: vec![4.0; freqs.len()],
+            max_boost_db: max_boost,
+            max_cut_db: max_cut,
+            subsonic_hpf_hz: None,
+            modal_notches: Vec::new(),
+            modal_notches_db: vec![0.0; freqs.len()],
+        };
+
+        let (fir, trunc_err_db, _ultra_dev_db) =
+            synthesize_channel_min_phase(&corr, meas_sr, target_sr, taps, 0.0, 0.0).unwrap();
+
+        // 1. Realized magnitude on 20 Hz..20 kHz matches requested CorrectionCurve.
+        let realized = realized_response_db_on_grid(&fir, target_sr, freqs).unwrap();
+        let trunc_ripple_db = 20.0 * (1.0 + 10.0_f64.powf(trunc_err_db / 20.0)).log10();
+        let mag_tol = 0.10_f64.max(trunc_ripple_db + 0.02);
+        let mut max_err = 0.0_f64;
+        for (i, &f) in freqs.iter().enumerate() {
+            if (20.0..=20_000.0).contains(&f) {
+                let err = (realized[i] - corr_db[i]).abs();
+                if err > max_err {
+                    max_err = err;
+                }
+            }
+        }
+        assert!(
+            max_err <= mag_tol,
+            "case {case}: realized mag err {max_err:.4} dB > tol {mag_tol:.4} dB (trunc={trunc_err_db:.1} dB)"
+        );
+
+        // 2. Minimum-phase verification: reconstructing the causal minimum-phase impulse from
+        //    |FFT(fir)| via Hilbert cepstrum matches `fir` directly (anti-causal / excess-phase
+        //    energy ratio < 1e-6).
+        let mut padded = vec![0.0_f64; n_fft];
+        padded[..taps].copy_from_slice(&fir);
+        let mut spec = r2c.make_output_vec();
+        r2c.process_with_scratch(&mut padded, &mut spec, &mut fwd_scratch)
+            .unwrap();
+        let mags: Vec<f64> = spec.iter().map(|c| c.norm().max(1e-15)).collect();
+        let mut mp_spec = min_phase_spectrum_from_mag(&mags).unwrap();
+        let mut mp_time = vec![0.0_f64; n_fft];
+        c2r.process_with_scratch(&mut mp_spec, &mut mp_time, &mut inv_scratch)
+            .unwrap();
+        let inv_n = 1.0 / (n_fft as f64);
+        for v in &mut mp_time {
+            *v *= inv_n;
+        }
+        let total_e: f64 = fir.iter().map(|v| v * v).sum();
+        let diff_e: f64 = fir
+            .iter()
+            .zip(mp_time[..taps].iter())
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum();
+        let excess_ratio = diff_e / total_e.max(1e-30);
+        assert!(
+            excess_ratio < 1e-6,
+            "case {case}: synthesized FIR deviates from causal minimum-phase (excess_ratio={excess_ratio:.3e})"
+        );
+
+        // 3. Partial-energy dominance: cumulative energy within the first 1 ms of the min-phase
+        //    FIR is >= that of a linear-phase FIR with the identical magnitude spectrum.
+        let mut lin_spec: Vec<Complex<f64>> = mags
+            .iter()
+            .enumerate()
+            .map(|(k, &m)| {
+                let half_shift = -PI * (k as f64) * ((taps as f64) / (n_fft as f64));
+                Complex::new(m * half_shift.cos(), m * half_shift.sin())
+            })
+            .collect();
+        lin_spec[0].im = 0.0;
+        let last = lin_spec.len() - 1;
+        lin_spec[last].im = 0.0;
+        let mut lin_time = vec![0.0_f64; n_fft];
+        c2r.process_with_scratch(&mut lin_spec, &mut lin_time, &mut inv_scratch)
+            .unwrap();
+        for v in &mut lin_time {
+            *v *= inv_n;
+        }
+        let lin_fir = &lin_time[..taps];
+        let one_ms = ((0.001 * f64::from(target_sr)).round() as usize).min(taps);
+        let mp_1ms: f64 = fir[..one_ms].iter().map(|v| v * v).sum::<f64>() / total_e.max(1e-30);
+        let lin_total: f64 = lin_fir.iter().map(|v| v * v).sum();
+        let lin_1ms: f64 =
+            lin_fir[..one_ms].iter().map(|v| v * v).sum::<f64>() / lin_total.max(1e-30);
+        assert!(
+            mp_1ms >= lin_1ms,
+            "case {case}: min-phase 1 ms energy ({mp_1ms:.6}) < linear-phase 1 ms energy ({lin_1ms:.6})"
+        );
+        assert!(
+            mp_1ms > 0.5,
+            "case {case}: min-phase FIR should concentrate most energy within 1 ms, got {mp_1ms:.4}"
         );
     }
 }

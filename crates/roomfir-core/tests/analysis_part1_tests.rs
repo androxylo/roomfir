@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 androxylo
 
-use std::path::PathBuf;
+mod support;
 
 use roomfir_core::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
 use roomfir_core::analysis::smoothing::{
@@ -163,11 +163,13 @@ fn smoothing_preserves_flat_response_and_scales_resolution_psychoacoustically() 
 }
 
 #[test]
-#[ignore = "local real-data smoke test against rs225_2.mdat"]
+#[ignore = "local real-data smoke test against rs225_2.mdat (requires ROOMFIR_TEST_CORPUS)"]
 fn local_rs225_2_mdat_fdw_and_smoothing_smoke() {
-    let path = PathBuf::from(
-        r"C:\Users\andro\OneDrive\Documents\CalibratedMicophoneiMM6\Oct26rs225\rs225_2.mdat",
-    );
+    let Some(path) =
+        support::corpus::find_named("local_rs225_2_mdat_fdw_and_smoothing_smoke", "rs225_2.mdat")
+    else {
+        return;
+    };
     let set = load_mdat(&path).unwrap();
     let grid = LogFreqGrid::standard_audio();
     for m in [&set.left[0], &set.right[0]] {

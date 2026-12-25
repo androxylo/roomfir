@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 androxylo
 
+mod support;
+
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
@@ -563,11 +565,14 @@ fn fallback_mono_wav_and_fr_txt_loaders_work() {
 }
 
 #[test]
-#[ignore = "local real-data smoke test against rs225_2.mdat"]
+#[ignore = "local real-data smoke test against rs225_2.mdat (requires ROOMFIR_TEST_CORPUS)"]
 fn local_rs225_2_mdat_extracts_lr_ir_and_harmonics() {
-    let path = PathBuf::from(
-        r"C:\Users\andro\OneDrive\Documents\CalibratedMicophoneiMM6\Oct26rs225\rs225_2.mdat",
-    );
+    let Some(path) = support::corpus::find_named(
+        "local_rs225_2_mdat_extracts_lr_ir_and_harmonics",
+        "rs225_2.mdat",
+    ) else {
+        return;
+    };
     let set = load_mdat(&path).expect("load rs225_2.mdat");
     assert_eq!(set.left.len(), 1);
     assert_eq!(set.right.len(), 1);

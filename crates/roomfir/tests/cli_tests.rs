@@ -374,14 +374,56 @@ fn cli_config_calibration_paths_resolve_and_apply_in_inspect_and_design() {
 }
 
 #[test]
-#[ignore = "local real-data CLI smoke test on rs225_2.mdat"]
+#[ignore = "local real-data CLI smoke test on rs225_2.mdat (requires ROOMFIR_TEST_CORPUS)"]
 fn local_cli_inspect_rs225_2_mdat_json() {
+    fn find_corpus_file(file_name: &str) -> Option<std::path::PathBuf> {
+        let raw = std::env::var_os("ROOMFIR_TEST_CORPUS").filter(|v| !v.is_empty())?;
+        let ws_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let target_lower = file_name.to_ascii_lowercase();
+        fn walk(dir: &Path, target: &str, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(rd) = fs::read_dir(dir) else {
+                return;
+            };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let Ok(ft) = e.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() || name.starts_with('.') || name == "target" {
+                    continue;
+                }
+                let p = e.path();
+                if ft.is_dir() {
+                    walk(&p, target, out);
+                } else if ft.is_file() && name.to_ascii_lowercase() == target {
+                    out.push(p);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for p in std::env::split_paths(&raw) {
+            let root = if p.is_dir() {
+                p
+            } else if p.is_relative() && ws_root.join(&p).is_dir() {
+                ws_root.join(&p)
+            } else {
+                continue;
+            };
+            walk(&root, &target_lower, &mut found);
+        }
+        found.sort();
+        found.into_iter().next()
+    }
+
+    let Some(path) = find_corpus_file("rs225_2.mdat") else {
+        eprintln!(
+            "skipped: local_cli_inspect_rs225_2_mdat_json: rs225_2.mdat not found under ROOMFIR_TEST_CORPUS"
+        );
+        return;
+    };
+
     let out = Command::new(bin_path())
-        .args([
-            "inspect",
-            "--json",
-            r"C:\Users\andro\OneDrive\Documents\CalibratedMicophoneiMM6\Oct26rs225\rs225_2.mdat",
-        ])
+        .args(["inspect", "--json", &path.to_string_lossy()])
         .output()
         .unwrap();
     assert!(

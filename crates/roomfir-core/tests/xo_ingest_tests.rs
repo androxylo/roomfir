@@ -421,10 +421,17 @@ fn ingest_session_dedup_effective_polarity_d10_d11_and_rejections() {
 
 #[test]
 fn optional_real_mdat_entries_listing_if_present() {
-    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/rs225_2.mdat");
-    if !sample.is_file() {
+    let local_sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/rs225_2.mdat");
+    let sample = if local_sample.is_file() && !support::corpus::is_lfs_pointer(&local_sample) {
+        local_sample
+    } else if let Some(p) = support::corpus::find_named(
+        "optional_real_mdat_entries_listing_if_present",
+        "rs225_2.mdat",
+    ) {
+        p
+    } else {
         return;
-    }
+    };
     let entries = load_mdat_entries(&sample).unwrap();
     assert!(!entries.is_empty());
     for (i, e) in entries.iter().enumerate() {

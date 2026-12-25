@@ -1035,41 +1035,47 @@ fn r3_step4_whittaker_no_snowball_real_neon_curves_sweep_gate_and_digest_v2() {
         );
     }
 
-    // 3. C3-1: Real neon curves (when sibling crossover repo is present) must NEVER explode!
-    let neon_meas = std::path::Path::new(r"c:\Users\andro\work\crossover\neon.xoproj\measurements");
-    if neon_meas.is_dir() {
-        for mid in ["M0001", "M0004", "M0005", "M0011", "M0012"] {
-            let csv_path = neon_meas.join(mid).join("curves.csv");
-            if let Ok(txt) = std::fs::read_to_string(&csv_path) {
-                let mut f_vec = Vec::new();
-                let mut s_vec = Vec::new();
-                let mut v_vec = Vec::new();
-                for line in txt.lines() {
-                    if line.starts_with('#')
-                        || line.starts_with("freq_hz")
-                        || line.trim().is_empty()
-                    {
-                        continue;
+    // 3. C3-1: Real neon curves (when neon.xoproj is present under ROOMFIR_TEST_CORPUS) must NEVER explode!
+    if let Some(neon_proj) = support::corpus::find_named_dir_with_files(
+        "c3_1_neon_curves",
+        "neon.xoproj",
+        &["project.yaml"],
+    ) {
+        let neon_meas = neon_proj.join("measurements");
+        if neon_meas.is_dir() {
+            for mid in ["M0001", "M0004", "M0005", "M0011", "M0012"] {
+                let csv_path = neon_meas.join(mid).join("curves.csv");
+                if let Ok(txt) = std::fs::read_to_string(&csv_path) {
+                    let mut f_vec = Vec::new();
+                    let mut s_vec = Vec::new();
+                    let mut v_vec = Vec::new();
+                    for line in txt.lines() {
+                        if line.starts_with('#')
+                            || line.starts_with("freq_hz")
+                            || line.trim().is_empty()
+                        {
+                            continue;
+                        }
+                        let cols: Vec<&str> = line.split(',').collect();
+                        if cols.len() >= 8
+                            && let (Ok(f), Ok(s24), Ok(v)) = (
+                                cols[0].parse::<f64>(),
+                                cols[3].parse::<f64>(),
+                                cols[7].parse::<u8>(),
+                            )
+                        {
+                            f_vec.push(f);
+                            s_vec.push(s24);
+                            v_vec.push(v != 0);
+                        }
                     }
-                    let cols: Vec<&str> = line.split(',').collect();
-                    if cols.len() >= 8
-                        && let (Ok(f), Ok(s24), Ok(v)) = (
-                            cols[0].parse::<f64>(),
-                            cols[3].parse::<f64>(),
-                            cols[7].parse::<u8>(),
-                        )
-                    {
-                        f_vec.push(f);
-                        s_vec.push(s24);
-                        v_vec.push(v != 0);
+                    let feats = find_spectral_features(&f_vec, &s_vec, &v_vec);
+                    for ft in &feats {
+                        assert!(
+                            ft.magnitude_db.abs() <= 24.0,
+                            "C3-1: real neon {mid} produced runaway feature {ft:?}"
+                        );
                     }
-                }
-                let feats = find_spectral_features(&f_vec, &s_vec, &v_vec);
-                for ft in &feats {
-                    assert!(
-                        ft.magnitude_db.abs() <= 24.0,
-                        "C3-1: real neon {mid} produced runaway feature {ft:?}"
-                    );
                 }
             }
         }

@@ -4,6 +4,8 @@
 //! TDD tests for direct-sound acoustic phase analysis, crossover frequency detection, and smooth
 //! bandwidth-limited crossover all-pass phase linearization.
 
+mod support;
+
 use std::f64::consts::PI;
 
 use roomfir_core::analysis::phase::{
@@ -657,13 +659,16 @@ fn review2_m7_monotonic_excess_gd_returns_no_spurious_band_edge_crossover() {
 }
 
 #[test]
-#[ignore = "local real-data diagnostic on captures/baseline_18hz"]
+#[ignore = "local real-data diagnostic on captures/baseline_18hz (requires ROOMFIR_TEST_CORPUS)"]
 fn local_baseline_18hz_topology_diagnostic() {
-    use std::path::PathBuf;
-    let paths = [
-        PathBuf::from(r"c:\Users\andro\work\roomfir\captures\baseline_18hz\L_umik.wav"),
-        PathBuf::from(r"c:\Users\andro\work\roomfir\captures\baseline_18hz\R_umik.wav"),
-    ];
+    let Some(dir) = support::corpus::find_named_dir_with_files(
+        "local_baseline_18hz_topology_diagnostic",
+        "baseline_18hz",
+        &["L_umik.wav", "R_umik.wav"],
+    ) else {
+        return;
+    };
+    let paths = [dir.join("L_umik.wav"), dir.join("R_umik.wav")];
     let set = roomfir_core::io::load_input_paths(&paths, None, false, true).unwrap();
     let grid = LogFreqGrid::standard_audio();
     let cfg = RoomfirConfig::default();

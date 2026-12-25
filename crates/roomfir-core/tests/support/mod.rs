@@ -3,4 +3,5 @@
 
 //! Shared test support utilities for `roomfir-core` integration tests.
 
+pub mod corpus;
 pub mod xo_synth;

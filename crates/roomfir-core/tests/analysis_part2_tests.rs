@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 androxylo
 
+mod support;
+
 use std::f64::consts::PI;
-use std::path::PathBuf;
 
 use roomfir_core::analysis::decay::{DecayConfig, analyze_decay};
 use roomfir_core::analysis::fdw::{FdwConfig, compute_fdw_spectrum};
@@ -352,11 +353,14 @@ fn dual_sub100_resonances_penalize_50hz_find_sub50_and_bump_valley_between_them(
 }
 
 #[test]
-#[ignore = "local real-data diagnostic test against rs225_2.mdat"]
+#[ignore = "local real-data diagnostic test against rs225_2.mdat (requires ROOMFIR_TEST_CORPUS)"]
 fn local_rs225_2_mdat_detects_bass_resonance_decays_and_harmonics() {
-    let path = PathBuf::from(
-        r"C:\Users\andro\OneDrive\Documents\CalibratedMicophoneiMM6\Oct26rs225\rs225_2.mdat",
-    );
+    let Some(path) = support::corpus::find_named(
+        "local_rs225_2_mdat_detects_bass_resonance_decays_and_harmonics",
+        "rs225_2.mdat",
+    ) else {
+        return;
+    };
     let set = load_mdat(&path).unwrap();
     let grid = LogFreqGrid::standard_audio();
 
