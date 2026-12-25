@@ -42,8 +42,8 @@ use roomfir_core::report::panel_experiment::{
 };
 use roomfir_core::report::peak_expansion::PeakExpansionTable;
 use roomfir_core::report::rew_export::{
-    ExportOptions, RoomProfileManifest, export_room_profile_with_options,
-    load_room_profile_manifest, stereo_ir_fingerprint,
+    ExportOptions, RoomProfileManifest, SeedFileProvenance, export_room_profile_with_seeds,
+    load_room_profile_manifest, sha256_file_hex, stereo_ir_fingerprint,
 };
 use roomfir_core::report::room_report::{
     RoomReportData, RoomReportInput, default_report_dir, generate_room_report,
@@ -257,6 +257,8 @@ pub struct CaptureArgs {
     pub duration_s: f64,
     pub playback_gain_db: f64,
     pub confirm_playback: bool,
+    /// Overwrite existing `L_umik.wav`/`R_umik.wav` in `out_dir`.
+    pub force: bool,
 }
 
 /// JSON-serializable output emitted by `roomfir capture --json`.
@@ -514,6 +516,74 @@ fn load_inputs_with_dual_cal(
     }
 }
 
+fn compute_seed_provenance(paths: &[PathBuf]) -> Result<Vec<SeedFileProvenance>, String> {
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        let canonical = fs::canonicalize(p).unwrap_or_else(|_| {
+            if p.is_absolute() {
+                p.clone()
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(p))
+                    .unwrap_or_else(|_| p.clone())
+            }
+        });
+        let sha256 = sha256_file_hex(p)?;
+        out.push(SeedFileProvenance {
+            path: canonical.display().to_string(),
+            sha256,
+        });
+    }
+    Ok(out)
+}
+
+fn resolve_verified_seed_paths(
+    explicit_seeds: &[PathBuf],
+    manifest: &RoomProfileManifest,
+) -> Result<Vec<PathBuf>, String> {
+    if !explicit_seeds.is_empty() {
+        return Ok(explicit_seeds.to_vec());
+    }
+    if !manifest.seed_files.is_empty() {
+        let mut paths = Vec::with_capacity(manifest.seed_files.len());
+        for sf in &manifest.seed_files {
+            let p = PathBuf::from(&sf.path);
+            if !p.is_file() {
+                return Err(format!(
+                    "recorded seed measurement '{}' no longer exists; pass --seed <path> explicitly",
+                    p.display()
+                ));
+            }
+            let actual_sha = sha256_file_hex(&p)?;
+            if actual_sha != sf.sha256 {
+                return Err(format!(
+                    "seed measurement '{}' was modified since profile design (expected sha256 {}, found {}); \
+                     pass --seed <path> explicitly if you intend to compare against a different seed",
+                    p.display(),
+                    sf.sha256,
+                    actual_sha
+                ));
+            }
+            paths.push(p);
+        }
+        return Ok(paths);
+    }
+    let parsed: Vec<PathBuf> = manifest
+        .input_source
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    if parsed.is_empty() || !parsed.iter().all(|p| p.is_file()) {
+        return Err(format!(
+            "cannot resolve seed measurements from profile input_source '{}'; pass --seed <path>",
+            manifest.input_source
+        ));
+    }
+    Ok(parsed)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_inspect(
     inputs: &[PathBuf],
@@ -718,9 +788,11 @@ pub fn run_design(args: &DesignArgs) -> Result<DesignOutput, String> {
         .map(|p| p.display().to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    let (manifest, peak_expansion, paths, published) = export_room_profile_with_options(
+    let seed_files = compute_seed_provenance(&args.inputs)?;
+    let (manifest, peak_expansion, paths, published) = export_room_profile_with_seeds(
         &args.out_dir,
         &source_label,
+        &seed_files,
         &design,
         &cfg,
         args.wav_format,
@@ -924,28 +996,19 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
         ));
     }
 
-    // Resolve seed measurement inputs (explicit --seed or fallback to manifest.input_source).
-    let seed_paths: Vec<PathBuf> = if !args.seed_inputs.is_empty() {
-        args.seed_inputs.clone()
-    } else {
-        let parsed: Vec<PathBuf> = manifest
-            .input_source
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .collect();
-        if parsed.is_empty() || !parsed.iter().all(|p| p.is_file()) {
-            return Err(format!(
-                "cannot resolve seed measurements from profile input_source '{}'; pass --seed <path>",
-                manifest.input_source
-            ));
-        }
-        parsed
-    };
+    // Resolve seed measurement inputs (explicit --seed or SHA-256-verified manifest provenance).
+    let seed_paths = resolve_verified_seed_paths(&args.seed_inputs, &manifest)?;
     let inferred_timing_ref =
         args.timing_ref || manifest.criteria.c6_delay_source == "timing_reference";
-    let seed_set = load_input_paths(&seed_paths, None, false, inferred_timing_ref)?;
+    let seed_set = load_inputs_with_dual_cal(
+        &seed_paths,
+        None,
+        args.cal_direct_path.as_deref(),
+        args.cal_vertical_path.as_deref(),
+        &cfg,
+        false,
+        inferred_timing_ref,
+    )?;
     let inspection = inspect_measurement_set(&seed_set, &cfg)?;
 
     let reference = AcousticReference::from_inspection_and_fir(
@@ -1131,6 +1194,15 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
              re-run with --confirm-playback"
                 .to_string(),
         );
+    }
+    let left_existing = args.out_dir.join("L_umik.wav");
+    let right_existing = args.out_dir.join("R_umik.wav");
+    if !args.force && (left_existing.exists() || right_existing.exists()) {
+        return Err(format!(
+            "capture output directory '{}' already contains L_umik.wav or R_umik.wav; \
+             pass --force to overwrite or choose a new --out directory",
+            args.out_dir.display()
+        ));
     }
     let mut cfg = load_or_default_config(args.config_path.as_deref())?;
     if let Some(ang) = args.mic_angle_deg {
@@ -1347,66 +1419,116 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
     })?;
     let left_wav = args.out_dir.join("L_umik.wav");
     let right_wav = args.out_dir.join("R_umik.wav");
-    write_mono_f32_wav(&left_wav, capture_rate_hz, &ir_l)?;
-    write_mono_f32_wav(&right_wav, capture_rate_hz, &ir_r)?;
+    let report_path = args.out_dir.join("capture_report.json");
 
-    // Inspect the freshly captured & calibrated measurement set (with timing_ref = true).
-    let set = load_input_paths(&[left_wav.clone(), right_wav.clone()], None, false, true)?;
-    let insp = inspect_measurement_set(&set, &cfg)?;
-    let delay_source = match insp.alignment.delay_source {
-        DelaySource::TimingReference => "timing_reference",
-        DelaySource::UserOverride => "user_override",
-        DelaySource::UnreferencedSkipped => "unreferenced_skipped",
-    }
-    .to_string();
-    let inspect = InspectOutput {
-        inputs: vec![
-            left_wav.display().to_string(),
-            right_wav.display().to_string(),
-        ],
-        lr_level_mismatch_db: insp.alignment.lr_level_mismatch_db,
-        headroom_shift_db: insp.alignment.headroom_shift_db,
-        delay_source,
-        left_delay_us: insp.alignment.left_delay_s * 1e6,
-        right_delay_us: insp.alignment.right_delay_s * 1e6,
-        detected_crossover_hz: insp.detected_crossover_hz,
-        detected_crossover_gd_ms: insp.detected_crossover_gd_ms,
-        left: summarize_channel(&insp.left),
-        right: summarize_channel(&insp.right),
-    };
+    // Stage WAVs + inspection + report in a sibling temp directory before publishing so any
+    // inspection or write failure leaves any previous capture & capture_report.json untouched.
+    let stage_dir = args.out_dir.join(
+        format!(
+            ".capture_staging_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )
+        .replace(['(', ')', ' '], "_"),
+    );
+    fs::create_dir_all(&stage_dir).map_err(|e| {
+        format!(
+            "failed to create capture staging dir '{}': {e}",
+            stage_dir.display()
+        )
+    })?;
+    let stage_left = stage_dir.join("L_umik.wav");
+    let stage_right = stage_dir.join("R_umik.wav");
+    let stage_report = stage_dir.join("capture_report.json");
 
-    let abs_out = fs::canonicalize(&args.out_dir).unwrap_or_else(|_| args.out_dir.clone());
-    let output = CaptureOutput {
-        out_dir: abs_out.display().to_string(),
-        left_wav: left_wav.display().to_string(),
-        right_wav: right_wav.display().to_string(),
-        dac_name,
-        mic_name,
-        render_rate_hz,
-        capture_rate_hz,
-        mic_angle_deg: mic_angle,
-        position_label: args
-            .position_label
-            .clone()
-            .unwrap_or_else(|| "listening_position".to_string()),
-        position_m: args.position_m,
-        cal_source_name,
-        cal_content_hash,
-        sweep_start_hz: args.start_hz,
-        sweep_end_hz: args.end_hz,
-        sweep_level_dbfs: args.level_dbfs,
-        capture_peak_dbfs_left: 20.0 * peak_l.max(1e-15).log10(),
-        capture_peak_dbfs_right: 20.0 * peak_r.max(1e-15).log10(),
-        capture_clipped_samples: clip_l + clip_r,
-        snr_db_left: dec_l.distortion.snr_db,
-        snr_db_right: dec_r.distortion.snr_db,
-        lr_arrival_diff_us,
-        inspect,
+    let staged_output: Result<CaptureOutput, String> = (|| {
+        write_mono_f32_wav(&stage_left, capture_rate_hz, &ir_l)?;
+        write_mono_f32_wav(&stage_right, capture_rate_hz, &ir_r)?;
+
+        // Inspect the freshly captured & calibrated measurement set (with timing_ref = true).
+        let set = load_input_paths(
+            &[stage_left.clone(), stage_right.clone()],
+            None,
+            false,
+            true,
+        )?;
+        let insp = inspect_measurement_set(&set, &cfg)?;
+        let delay_source = match insp.alignment.delay_source {
+            DelaySource::TimingReference => "timing_reference",
+            DelaySource::UserOverride => "user_override",
+            DelaySource::UnreferencedSkipped => "unreferenced_skipped",
+        }
+        .to_string();
+        let inspect = InspectOutput {
+            inputs: vec![
+                left_wav.display().to_string(),
+                right_wav.display().to_string(),
+            ],
+            lr_level_mismatch_db: insp.alignment.lr_level_mismatch_db,
+            headroom_shift_db: insp.alignment.headroom_shift_db,
+            delay_source,
+            left_delay_us: insp.alignment.left_delay_s * 1e6,
+            right_delay_us: insp.alignment.right_delay_s * 1e6,
+            detected_crossover_hz: insp.detected_crossover_hz,
+            detected_crossover_gd_ms: insp.detected_crossover_gd_ms,
+            left: summarize_channel(&insp.left),
+            right: summarize_channel(&insp.right),
+        };
+
+        let abs_out = fs::canonicalize(&args.out_dir).unwrap_or_else(|_| args.out_dir.clone());
+        let output = CaptureOutput {
+            out_dir: abs_out.display().to_string(),
+            left_wav: left_wav.display().to_string(),
+            right_wav: right_wav.display().to_string(),
+            dac_name,
+            mic_name,
+            render_rate_hz,
+            capture_rate_hz,
+            mic_angle_deg: mic_angle,
+            position_label: args
+                .position_label
+                .clone()
+                .unwrap_or_else(|| "listening_position".to_string()),
+            position_m: args.position_m,
+            cal_source_name,
+            cal_content_hash,
+            sweep_start_hz: args.start_hz,
+            sweep_end_hz: args.end_hz,
+            sweep_level_dbfs: args.level_dbfs,
+            capture_peak_dbfs_left: 20.0 * peak_l.max(1e-15).log10(),
+            capture_peak_dbfs_right: 20.0 * peak_r.max(1e-15).log10(),
+            capture_clipped_samples: clip_l + clip_r,
+            snr_db_left: dec_l.distortion.snr_db,
+            snr_db_right: dec_r.distortion.snr_db,
+            lr_arrival_diff_us,
+            inspect,
+        };
+        let meta_json = serde_json::to_string_pretty(&output)
+            .map_err(|e| format!("failed to serialize capture_report.json: {e}"))?;
+        {
+            use std::io::Write as _;
+            let mut rf = fs::File::create(&stage_report)
+                .map_err(|e| format!("failed to create staged capture_report.json: {e}"))?;
+            rf.write_all(meta_json.as_bytes())
+                .map_err(|e| format!("failed to write staged capture_report.json: {e}"))?;
+            rf.sync_all()
+                .map_err(|e| format!("failed to fsync staged capture_report.json: {e}"))?;
+        }
+        Ok(output)
+    })();
+
+    let output = match staged_output {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(e);
+        }
     };
-    let meta_json = serde_json::to_string_pretty(&output)
-        .map_err(|e| format!("failed to serialize capture_report.json: {e}"))?;
-    fs::write(args.out_dir.join("capture_report.json"), meta_json)
-        .map_err(|e| format!("failed to write capture_report.json: {e}"))?;
+    let rename_res = fs::rename(&stage_left, &left_wav)
+        .and_then(|()| fs::rename(&stage_right, &right_wav))
+        .and_then(|()| fs::rename(&stage_report, &report_path));
+    let _ = fs::remove_dir_all(&stage_dir);
+    rename_res.map_err(|e| format!("failed to publish staged capture artifacts: {e}"))?;
     Ok(output)
 }
 
@@ -1531,8 +1653,16 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
     };
     opt_cfg.validate()?;
 
-    // Seed inputs (already calibrated if captured via `roomfir capture`, otherwise raw .mdat/WAV).
-    let seed_set = load_input_paths(&args.seed_inputs, None, false, args.timing_ref)?;
+    // Seed inputs: apply configured dual mic calibration to uncalibrated seeds (matching `design`).
+    let seed_set = load_inputs_with_dual_cal(
+        &args.seed_inputs,
+        None,
+        args.cal_direct_path.as_deref(),
+        args.cal_vertical_path.as_deref(),
+        &cfg,
+        false,
+        args.timing_ref,
+    )?;
     let dual_cal = resolve_dual_calibration(
         args.cal_direct_path.as_deref(),
         args.cal_vertical_path.as_deref(),
@@ -1627,9 +1757,11 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
             "Recursive Self-Improving",
         )?;
     }
-    let (_manifest, _peak_exp, paths, published) = export_room_profile_with_options(
+    let seed_files = compute_seed_provenance(&args.seed_inputs)?;
+    let (_manifest, _peak_exp, paths, published) = export_room_profile_with_seeds(
         &args.out_dir,
         &source_label,
+        &seed_files,
         &exp.best_design,
         &cfg,
         args.wav_format,
@@ -1814,27 +1946,18 @@ pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> 
         ));
     }
 
-    let seed_paths: Vec<PathBuf> = if !args.seed_inputs.is_empty() {
-        args.seed_inputs.clone()
-    } else {
-        let parsed: Vec<PathBuf> = manifest
-            .input_source
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .collect();
-        if parsed.is_empty() || !parsed.iter().all(|p| p.is_file()) {
-            return Err(format!(
-                "cannot resolve seed measurements from profile input_source '{}'; pass --seed <path>",
-                manifest.input_source
-            ));
-        }
-        parsed
-    };
+    let seed_paths = resolve_verified_seed_paths(&args.seed_inputs, &manifest)?;
     let inferred_timing_ref =
         args.timing_ref || manifest.criteria.c6_delay_source == "timing_reference";
-    let seed_set = load_input_paths(&seed_paths, None, false, inferred_timing_ref)?;
+    let seed_set = load_inputs_with_dual_cal(
+        &seed_paths,
+        None,
+        args.cal_direct_path.as_deref(),
+        args.cal_vertical_path.as_deref(),
+        &cfg,
+        false,
+        inferred_timing_ref,
+    )?;
     let inspection = inspect_measurement_set(&seed_set, &cfg)?;
 
     let dual_cal = resolve_dual_calibration(

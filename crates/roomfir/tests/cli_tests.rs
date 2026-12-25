@@ -397,10 +397,7 @@ fn local_cli_inspect_rs225_2_mdat_json() {
 
 #[test]
 fn cli_panel_experiment_plan_round2_carries_over_placed_panels_and_guards_overwrite() {
-    let tmp = std::env::temp_dir().join(format!(
-        "roomfir_cli_panel_round2_{}",
-        std::process::id()
-    ));
+    let tmp = std::env::temp_dir().join(format!("roomfir_cli_panel_round2_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
 
@@ -527,11 +524,19 @@ fn cli_panel_experiment_plan_round2_carries_over_placed_panels_and_guards_overwr
     let r2_json: Value = serde_json::from_slice(&r2_out.stdout).unwrap();
     assert_eq!(r2_json["panel_round"], 2);
     let placed = r2_json["placed_panels"].as_array().unwrap();
-    assert_eq!(placed.len(), 1, "expected round 1 winner carried into placed_panels");
+    assert_eq!(
+        placed.len(),
+        1,
+        "expected round 1 winner carried into placed_panels"
+    );
     assert_eq!(placed[0]["candidate_id"], winner_id);
 
     let completed = r2_json["completed_rounds"].as_array().unwrap();
-    assert_eq!(completed.len(), 1, "expected round 1 archived in completed_rounds");
+    assert_eq!(
+        completed.len(),
+        1,
+        "expected round 1 archived in completed_rounds"
+    );
     assert_eq!(completed[0]["panel_round"], 1);
     assert_eq!(completed[0]["winner_candidate_id"], winner_id);
     assert_eq!(completed[0]["results"].as_array().unwrap().len(), 1);
@@ -567,6 +572,139 @@ fn cli_panel_experiment_plan_round2_carries_over_placed_panels_and_guards_overwr
     let force_json: Value = serde_json::from_slice(&force_out.stdout).unwrap();
     assert_eq!(force_json["panel_round"], 1);
     assert!(force_json["placed_panels"].as_array().unwrap().is_empty());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_seed_provenance_cal_parity_and_capture_overwrite_guard() {
+    let tmp =
+        std::env::temp_dir().join(format!("roomfir_cli_seed_prov_cap_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Write a mic cal file (+8 dB below 45 Hz, 0 dB above 60 Hz) and config referencing it.
+    //    Applying cal subtracts +8 dB below 45 Hz from a flat 80 dB uncalibrated FR, shifting
+    //    `lf_rolloff_hz` from ~20 Hz (uncalibrated) up to ~50 Hz (calibrated).
+    let cal_path = tmp.join("mic_90deg.txt");
+    fs::write(
+        &cal_path,
+        "* LF-boosted test mic cal\n20.0 8.0\n45.0 8.0\n60.0 0.0\n1000.0 0.0\n20000.0 0.0\n",
+    )
+    .unwrap();
+    let cfg_path = tmp.join("roomfir.toml");
+    fs::write(
+        &cfg_path,
+        "[calibration]\nvertical_path = \"mic_90deg.txt\"\ndefault_mic_angle_deg = 90.0\n",
+    )
+    .unwrap();
+
+    // 2. Write uncalibrated FR .txt files (* Calibration: none) so design applies the mic cal.
+    let l_txt = tmp.join("L_uncal.txt");
+    let r_txt = tmp.join("R_uncal.txt");
+    let fr_body = "* Calibration: none\n20.0 80.0\n35.0 80.0\n50.0 80.0\n100.0 80.0\n500.0 80.0\n1000.0 80.0\n4000.0 80.0\n20000.0 80.0\n";
+    fs::write(&l_txt, fr_body).unwrap();
+    fs::write(&r_txt, fr_body).unwrap();
+
+    let prof_dir = tmp.join("profile");
+    let design_out = Command::new(bin_path())
+        .args(["design", "--config"])
+        .arg(&cfg_path)
+        .args(["--out"])
+        .arg(&prof_dir)
+        .args(["--taps", "65536", "--allow-fail", "--json"])
+        .arg(&l_txt)
+        .arg(&r_txt)
+        .output()
+        .unwrap();
+    assert!(
+        design_out.status.success(),
+        "design failed: {}",
+        String::from_utf8_lossy(&design_out.stderr)
+    );
+    let design_json: Value = serde_json::from_slice(&design_out.stdout).unwrap();
+    let seed_files = design_json["manifest"]["seed_files"]
+        .as_array()
+        .expect("seed_files provenance array in manifest");
+    assert_eq!(seed_files.len(), 2);
+    for sf in seed_files {
+        let sha = sf["sha256"].as_str().unwrap();
+        assert_eq!(sha.len(), 64, "expected 64-hex SHA-256, got {sha}");
+    }
+    let design_lf = design_json["manifest"]["left"]["lf_rolloff_hz"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        design_lf > 40.0,
+        "design should apply LF mic cal to uncalibrated seed (expected lf_rolloff_hz > 40 Hz, got {design_lf:.2})"
+    );
+
+    // 3. `room-report --offline` (without --seed) resolves seed_files AND applies the config cal!
+    let rep_dir = tmp.join("report_ok");
+    let rep_out = Command::new(bin_path())
+        .args(["room-report", "--profile"])
+        .arg(&prof_dir)
+        .args(["--out"])
+        .arg(&rep_dir)
+        .args(["--offline", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        rep_out.status.success(),
+        "room-report offline failed: {}",
+        String::from_utf8_lossy(&rep_out.stderr)
+    );
+    let rep_json: Value = serde_json::from_slice(&rep_out.stdout).unwrap();
+    let rep_lf = rep_json["left_lf_rolloff_hz"].as_f64().unwrap();
+    assert!(
+        (rep_lf - design_lf).abs() < 1.0 && rep_lf > 40.0,
+        "room-report must reload seeds with config cal (design_lf={design_lf:.2}, report_lf={rep_lf:.2})"
+    );
+
+    // 4. Modifying L_uncal.txt on disk causes default-seed `room-report` to fail SHA-256 check!
+    fs::write(
+        &l_txt,
+        "* Calibration: none\n20.0 82.0\n100.0 82.0\n500.0 82.0\n1000.0 82.0\n4000.0 82.0\n20000.0 82.0\n",
+    )
+    .unwrap();
+    let rep_bad = Command::new(bin_path())
+        .args(["room-report", "--profile"])
+        .arg(&prof_dir)
+        .args(["--out"])
+        .arg(tmp.join("report_bad"))
+        .args(["--offline", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        !rep_bad.status.success(),
+        "room-report must fail when default seed file changed since profile design"
+    );
+    let stderr = String::from_utf8_lossy(&rep_bad.stderr);
+    assert!(
+        stderr.contains("modified since profile design") && stderr.contains("sha256"),
+        "expected sha256 mismatch message, got: {stderr}"
+    );
+
+    // 5. `capture` refuses to overwrite existing L_umik.wav without --force (before opening DAC).
+    let cap_dir = tmp.join("existing_cap");
+    fs::create_dir_all(&cap_dir).unwrap();
+    fs::write(cap_dir.join("L_umik.wav"), b"existing").unwrap();
+    let cap_out = Command::new(bin_path())
+        .args(["capture", "--out"])
+        .arg(&cap_dir)
+        .args(["--confirm-playback", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        !cap_out.status.success(),
+        "capture must refuse overwriting existing L_umik.wav without --force"
+    );
+    let cap_err = String::from_utf8_lossy(&cap_out.stderr);
+    assert!(
+        cap_err.contains("already contains L_umik.wav or R_umik.wav")
+            && cap_err.contains("--force"),
+        "unexpected capture overwrite error: {cap_err}"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

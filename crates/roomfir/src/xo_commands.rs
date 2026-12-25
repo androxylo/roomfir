@@ -802,8 +802,7 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            let proj =
-                build_quick_init_project(&slug, name.as_deref(), None, way_list, xo_hz);
+            let proj = build_quick_init_project(&slug, name.as_deref(), None, way_list, xo_hz);
 
             let res =
                 XoProjectStore::init(&resolved.path, &slug, proj, None, None, AuthorKind::Cli)?;

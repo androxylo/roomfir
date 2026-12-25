@@ -82,6 +82,7 @@ Inspects REW measurements (`.mdat`, mono IR `.wav`, FR `.txt`): resonances, deca
 | `--level-dbfs` | -10 | Sweep level |
 | `--duration <s>` | 3.5 | Sweep duration |
 | `--playback-gain-db` | -3 | Headroom gain, must be ≤ 0 |
+| `--force` | off | Overwrite existing `L_umik.wav`/`R_umik.wav` in `--out` |
 | plus | | `--dac`, `--mic`, calibration, `--mic-angle`, `--position-label`, `--position`, geometry, `--confirm-playback`, `--json` |
 
 ### `verify`

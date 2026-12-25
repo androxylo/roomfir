@@ -1922,7 +1922,11 @@ fn validate_project_rejects_explicit_non_tweeter_role_on_tweeter_name() {
     // 2. Strictly-HF names ("hf", "cd", "top", "high") also reject Midrange role.
     for way_name in ["hf", "cd", "top", "high"] {
         let mut p = base_proj.clone();
-        p.speaker.ways = vec!["woofer".to_string(), way_name.to_string(), "tweeter".to_string()];
+        p.speaker.ways = vec![
+            "woofer".to_string(),
+            way_name.to_string(),
+            "tweeter".to_string(),
+        ];
         p.drivers.insert(
             way_name.to_string(),
             DriverSpec {
@@ -1969,7 +1973,11 @@ fn validate_project_rejects_explicit_non_tweeter_role_on_tweeter_name() {
     // 3. Explicit Midrange on a 3-way dome or horn midrange remains valid.
     for way_name in ["dome", "horn"] {
         let mut p = base_proj.clone();
-        p.speaker.ways = vec!["woofer".to_string(), way_name.to_string(), "tweeter".to_string()];
+        p.speaker.ways = vec![
+            "woofer".to_string(),
+            way_name.to_string(),
+            "tweeter".to_string(),
+        ];
         p.drivers.insert(
             way_name.to_string(),
             DriverSpec {

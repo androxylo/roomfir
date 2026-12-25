@@ -319,7 +319,8 @@ pub fn ensure_render_rate_is_8fs(render_rate_hz: u32) -> Result<(), String> {
     if !crate::TARGET_RATES_HZ.contains(&render_rate_hz) {
         return Err(format!(
             "negotiated DAC exclusive rate ({render_rate_hz} Hz) is not a supported 8fS FIR rate ({} or {} Hz)",
-            crate::TARGET_RATES_HZ[0], crate::TARGET_RATES_HZ[1]
+            crate::TARGET_RATES_HZ[0],
+            crate::TARGET_RATES_HZ[1]
         ));
     }
     Ok(())

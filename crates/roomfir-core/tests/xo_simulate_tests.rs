@@ -1340,3 +1340,166 @@ fn r7_epdr_open_series_per_leaf_power_lr2_impedance_cross_session_and_tweeter_pr
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn compute_sensitivity_visits_raw_series_shunt_netlist_and_composite_block_parts() {
+    use roomfir_core::xover::schema::state::{
+        NetlistPart, NetlistSpec, NetlistWrapper, ParallelComposite, SeriesElement, ShuntElement,
+    };
+
+    let woofer_true = DriverModel::default_woofer();
+    let (root, store) = make_x10_project("sens_all_items", &woofer_true);
+    let mut parts_block = BTreeMap::new();
+    parts_block.insert(
+        "C1".into(),
+        ImpedanceExpr::Parallel(ParallelComposite {
+            parallel: vec![
+                ImpedanceExpr::Part(PartSpec {
+                    c: Some(UnitField::text("6.8uF")),
+                    ..PartSpec::default()
+                }),
+                ImpedanceExpr::Part(PartSpec {
+                    c: Some(UnitField::text("0.47uF")),
+                    ..PartSpec::default()
+                }),
+            ],
+        }),
+    );
+
+    let s = store
+        .create_state_from_ops(
+            "S0001",
+            vec![
+                // 1. Raw series coil on woofer
+                ChangeOp::AddBlock {
+                    way: "woofer".into(),
+                    after: "end".into(),
+                    block: NetworkItem::Series(SeriesElement {
+                        id: Some("RAW_L".into()),
+                        series: ImpedanceExpr::Part(PartSpec {
+                            l: Some(UnitField::text("1.5mH")),
+                            ..PartSpec::default()
+                        }),
+                        intent: None,
+                        bypassed: None,
+                    }),
+                },
+                // 2. Raw shunt cap on woofer
+                ChangeOp::AddBlock {
+                    way: "woofer".into(),
+                    after: "end".into(),
+                    block: NetworkItem::Shunt(ShuntElement {
+                        id: Some("RAW_C".into()),
+                        shunt: ImpedanceExpr::Part(PartSpec {
+                            c: Some(UnitField::text("12uF")),
+                            ..PartSpec::default()
+                        }),
+                        intent: None,
+                        bypassed: None,
+                    }),
+                },
+                // 3. Composite block part (parallel cap pair) on tweeter
+                ChangeOp::AddBlock {
+                    way: "tweeter".into(),
+                    after: "end".into(),
+                    block: NetworkItem::Block(BlockSpec {
+                        block: BlockKind::Highpass,
+                        id: "T_HP_COMP".into(),
+                        order: Some(1),
+                        topology: None,
+                        role: None,
+                        kind: None,
+                        target: None,
+                        target_hz: None,
+                        target_db: None,
+                        mode: None,
+                        alignment_intent: None,
+                        intent: None,
+                        bypassed: None,
+                        parts: parts_block,
+                    }),
+                },
+                // 4. Netlist part on tweeter
+                ChangeOp::AddBlock {
+                    way: "tweeter".into(),
+                    after: "end".into(),
+                    block: NetworkItem::Netlist(NetlistWrapper {
+                        netlist: NetlistSpec {
+                            id: "T_NL".into(),
+                            nodes: vec!["in".into(), "out".into(), "gnd".into()],
+                            parts: vec![
+                                NetlistPart {
+                                    id: "R_SER".into(),
+                                    between: ["in".into(), "out".into()],
+                                    spec: PartSpec {
+                                        r: Some(UnitField::text("3.3R")),
+                                        ..PartSpec::default()
+                                    },
+                                },
+                                NetlistPart {
+                                    id: "R_SHUNT".into(),
+                                    between: ["out".into(), "gnd".into()],
+                                    spec: PartSpec {
+                                        r: Some(UnitField::text("15R")),
+                                        ..PartSpec::default()
+                                    },
+                                },
+                            ],
+                            intent: None,
+                            bypassed: None,
+                        },
+                    }),
+                },
+            ],
+            "Mixed raw series/shunt, composite block, and netlist".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            false,
+            AuthorKind::Cli,
+        )
+        .unwrap()
+        .value;
+
+    let sens = compute_sensitivity(&store, &s.id, "band_mean_db", Some("B3"), Some("P1"))
+        .expect("compute_sensitivity across all network item kinds");
+
+    let keys: Vec<(String, String, String)> = sens
+        .ranked
+        .iter()
+        .map(|e| (e.way.clone(), e.block_id.clone(), e.part_name.clone()))
+        .collect();
+    assert!(
+        keys.iter()
+            .any(|(w, b, p)| w == "woofer" && b == "RAW_L" && p == "series"),
+        "missing raw series part in sensitivity: {keys:?}"
+    );
+    assert!(
+        keys.iter()
+            .any(|(w, b, p)| w == "woofer" && b == "RAW_C" && p == "shunt"),
+        "missing raw shunt part in sensitivity: {keys:?}"
+    );
+    assert!(
+        keys.iter()
+            .any(|(w, b, p)| w == "tweeter" && b == "T_HP_COMP" && p == "C1.parallel[0]"),
+        "missing composite block leaf 0 in sensitivity: {keys:?}"
+    );
+    assert!(
+        keys.iter()
+            .any(|(w, b, p)| w == "tweeter" && b == "T_HP_COMP" && p == "C1.parallel[1]"),
+        "missing composite block leaf 1 in sensitivity: {keys:?}"
+    );
+    assert!(
+        keys.iter()
+            .any(|(w, b, p)| w == "tweeter" && b == "T_NL" && p == "R_SER"),
+        "missing netlist R_SER in sensitivity: {keys:?}"
+    );
+    assert!(
+        keys.iter()
+            .any(|(w, b, p)| w == "tweeter" && b == "T_NL" && p == "R_SHUNT"),
+        "missing netlist R_SHUNT in sensitivity: {keys:?}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -9,7 +9,7 @@ Commands: `xo simulate`, `xo what-if`, `xo sensitivity`, `xo impedance-estimate`
 - **Engine.** Frequency-domain and complex. Ladders use ABCD chain matrices per element; `netlist` blocks use modified nodal analysis (a small dense complex solve per frequency, up to about 10 nodes). The load is the driver unit's impedance estimate; measured `.zma` or `impedance` data are only weak priors.
 - **Outputs.** Per-way electrical transfer `T_w(f)` (V_driver / V_amp), whole-speaker input impedance `Z_in(f)` (minimum, phase extremes, EPDR) and per-part voltage, current and power at the reference drive, flagging resistors that exceed their `power_w` rating.
 - **Drive.** `roomfir xo simulate --state S0003 [--drive-vrms V]`; the default is the project's `measurement.reference_drive_vrms` (2.83 V).
-- **Acoustic prediction.** If a `driver_solo` measurement exists for state S, the raw driver response is de-embedded as `D_w = M_w / T_w(S)` (preferably from `driver_naked`), and any candidate state S' predicts `M'_w = D_w · T_w(S')`. The summed prediction is `Σ M'_w` with effective polarities, with way-to-way timing from the fitted delay. Without solo measurements, a driver `response_file` (`.frd`) can be used.
+- **Acoustic prediction.** If a `driver_solo` measurement exists for state S, the raw driver response is de-embedded as `D_w = M_w / T_w(S)` (preferably from `driver_naked`), and any candidate state S' predicts `M'_w = D_w · T_w(S')`. The summed prediction is `Σ M'_w` with effective polarities, with way-to-way timing from the fitted delay. If neither `driver_naked` nor `driver_solo` measurements exist yet for a way, the simulator falls back to a flat 85 dB zero-phase reference driver and emits an explicit warning (capture `driver_naked` or `driver_solo` before trusting summed acoustic predictions).
 
 ### What-if
 
@@ -55,7 +55,7 @@ Cross-session pairs are used only after session-control level alignment, with lo
 
 **Guidance.** A series element only informs the fit where its impedance is comparable to |Z|, so `xo plan` / `xo_measurement_plan` ranks candidate next measurements by expected uncertainty reduction ("naked plus a 10 ohm probe would halve the uncertainty around fs"). With states only (no probes), roomfir reports which bands are unconstrained.
 
-**Priors from part data.** LCR-measured values enter as near-fixed (σ about 1% or the meter's accuracy); nominal-only parts get σ equal to their tolerance (default 5% for capacitors, 10% for inductors).
+**Part values in the fit.** Component values from the YAML state (`measured` preferred over nominal, along with `dcr`/`esr` parasitics) enter the circuit transfer model `T_w(S; Z)` as fixed known quantities while the solver estimates the 7 driver impedance parameters (`Re`, `Le`, loss exponent, `fs`, `Qms`, `Qes`, plus per-session level offsets). Recording LCR-measured values and DMM-measured `Re` improves accuracy by reducing systematic error in `T_w(S; Z)`.
 
 **Tweeter caveat.** Tweeter observations start at 800 Hz ([D11](measurements.md#tweeter-safety-d11)), so `fs` and `Qms` rely on the datasheet prior plus the resonance skirt; the estimate reports `fs: prior_dominated` when the data cannot move it, and results sensitive to tweeter `fs` have lower confidence.
 

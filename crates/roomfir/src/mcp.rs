@@ -395,6 +395,7 @@ fn call_capture(args: &Value) -> Result<String, String> {
         playback_gain_db: opt_f64_strict(args, "playback_gain_db")?
             .unwrap_or(DEFAULT_CAPTURE_PLAYBACK_GAIN_DB),
         confirm_playback: opt_bool_strict(args, "confirm_playback")?.unwrap_or(false),
+        force: opt_bool_strict(args, "force")?.unwrap_or(false),
     })?;
     serde_json::to_string_pretty(&out).map_err(|e| format!("JSON serialize error: {e}"))
 }
@@ -945,7 +946,8 @@ fn tool_definitions() -> Value {
                     "level_dbfs": { "type": "number", "default": DEFAULT_CAPTURE_LEVEL_DBFS },
                     "duration_s": { "type": "number", "default": DEFAULT_CAPTURE_DURATION_S },
                     "playback_gain_db": { "type": "number", "minimum": -40.0, "maximum": 0.0, "default": DEFAULT_CAPTURE_PLAYBACK_GAIN_DB },
-                    "confirm_playback": { "type": "boolean" }
+                    "confirm_playback": { "type": "boolean" },
+                    "force": { "type": "boolean", "description": "Overwrite existing L_umik.wav / R_umik.wav in out_dir." }
                 },
                 "required": ["out_dir", "confirm_playback"]
             }

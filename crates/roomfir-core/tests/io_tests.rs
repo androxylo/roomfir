@@ -96,6 +96,25 @@ impl MockMdatBuilder {
         used_timing_ref: bool,
         embedded_cal: bool,
     ) {
+        self.push_meas_full(
+            desc,
+            output,
+            sample_rate_hz,
+            used_timing_ref,
+            embedded_cal,
+            true,
+        );
+    }
+
+    fn push_meas_full(
+        &mut self,
+        desc: &str,
+        output: &str,
+        sample_rate_hz: i32,
+        used_timing_ref: bool,
+        embedded_cal: bool,
+        include_noise_floor: bool,
+    ) {
         self.u8(0x73); // TC_OBJECT
         self.tc_classdesc(
             "roomeqwizard.MeasData",
@@ -168,7 +187,11 @@ impl MockMdatBuilder {
             ],
         );
         self.f32_array(&[100.0, 1000.0]);
-        self.f32_array(&[10.0, 5.0]);
+        if include_noise_floor {
+            self.f32_array(&[10.0, 5.0]);
+        } else {
+            self.u8(0x70); // TC_NULL
+        }
         // harmData = float[4][2] -> [0]=residual, [1]=H1 fundamental, [2]=H2, [3]=H3
         self.u8(0x75);
         self.tc_classdesc("[[F", 0x02, &[]);
@@ -572,4 +595,32 @@ fn local_rs225_2_mdat_extracts_lr_ir_and_harmonics() {
         let thd = dist.thd_percent(idx_1k).unwrap();
         assert!(thd > 0.0 && thd < 5.0, "{expected_label} 1kHz THD={thd}%");
     }
+}
+
+#[test]
+fn mdat_missing_noise_floor_yields_nan_and_zero_harmonic_annoyance() {
+    use roomfir_core::analysis::harmonics::{HarmonicConfig, analyze_harmonics};
+
+    let mut b = MockMdatBuilder::new();
+    b.push_meas_full("L no_nf", "DAC, L, Vol", 48_000, false, true, false);
+    b.push_meas_full("R no_nf", "DAC, R, Vol", 48_000, false, true, false);
+    let set = parse_mdat_bytes(&b.finish()).expect("parse mdat without noiseFloorSPL");
+
+    let dist = set.left[0].distortion.as_ref().expect("distortion present");
+    assert!(
+        dist.noise_floor_spl_db.iter().all(|v| v.is_nan()),
+        "M6: missing noiseFloorSPL must produce NaN, not finite -200 dB, got {:?}",
+        dist.noise_floor_spl_db
+    );
+
+    let grid = LogFreqGrid::standard_audio();
+    let ha = analyze_harmonics(dist, &grid, &HarmonicConfig::default()).expect("analyze_harmonics");
+    assert!(
+        ha.annoyance_score_01.iter().all(|&s| s == 0.0),
+        "M6: missing noiseFloorSPL must yield 0.0 harmonic annoyance everywhere, got max={:.3}",
+        ha.annoyance_score_01
+            .iter()
+            .copied()
+            .fold(0.0_f64, f64::max)
+    );
 }

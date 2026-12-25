@@ -7,6 +7,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,6 +16,7 @@ use audiophile_player_dsp::convolution::{
 };
 use realfft::RealFftPlanner;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::analysis::resonance::{LfCornerSource, detect_room_resonances_with_geometry};
 use crate::analysis::smoothing::smooth_fractional_octave;
@@ -68,12 +70,45 @@ pub struct ProfileChannelSummary {
     pub guarded_null_bins: usize,
 }
 
+/// Canonical path and SHA-256 content hash for a seed measurement file used to build a profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeedFileProvenance {
+    pub path: String,
+    pub sha256: String,
+}
+
+/// Compute lowercase hex SHA-256 of an on-disk file (used for seed measurement provenance).
+pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    let mut f = fs::File::open(path)
+        .map_err(|e| format!("failed to open '{}' for hashing: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("failed reading '{}' for hashing: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
 /// Top-level `profile.yaml` manifest (`schema: ap.room_profile/1`, ULTIMATE §2 & §12.3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomProfileManifest {
     pub schema: String,
     pub evidence_step: u8,
     pub input_source: String,
+    /// Canonical paths + SHA-256 hashes of seed measurement files recorded at design/optimize time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seed_files: Vec<SeedFileProvenance>,
     pub parent_profile: Option<String>,
     pub config: RoomfirConfig,
     pub lr_level_mismatch_db: f64,
@@ -227,6 +262,28 @@ pub fn export_room_profile_with_options(
     ),
     String,
 > {
+    export_room_profile_with_seeds(out_dir, input_source, &[], design, cfg, wav_format, opts)
+}
+
+/// Export a complete versioned `ap.room_profile/2` directory while persisting canonical seed file
+/// paths and SHA-256 hashes in `profile.yaml` for verification provenance.
+pub fn export_room_profile_with_seeds(
+    out_dir: &Path,
+    input_source: &str,
+    seed_files: &[SeedFileProvenance],
+    design: &DesignResult,
+    cfg: &RoomfirConfig,
+    wav_format: WavOutputFormat,
+    opts: ExportOptions,
+) -> Result<
+    (
+        RoomProfileManifest,
+        PeakExpansionTable,
+        ExportedProfilePaths,
+        bool,
+    ),
+    String,
+> {
     // RC10: optionally refuse to clobber a directory containing unrelated non-roomfir files.
     if opts.guard_existing_dir && out_dir.exists() {
         let existing_yaml = out_dir.join("profile.yaml");
@@ -358,6 +415,7 @@ pub fn export_room_profile_with_options(
         schema: ROOM_PROFILE_SCHEMA.to_string(),
         evidence_step,
         input_source: input_source.to_string(),
+        seed_files: seed_files.to_vec(),
         parent_profile: None,
         config: cfg.clone(),
         lr_level_mismatch_db: effective_design.inspection.alignment.lr_level_mismatch_db,

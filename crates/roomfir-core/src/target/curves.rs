@@ -59,37 +59,14 @@ pub fn base_psychoacoustic_curve(
 }
 
 /// Parse a REW house-curve `.txt` file (`freq_hz offset_db`, ignoring `*`/`#`/`;` comments).
+///
+/// Uses [`crate::io::parse_numeric_columns`] so European decimal-comma files (`20,0 6,5`) parse
+/// accurately and malformed numeric rows fail cleanly instead of being silently truncated.
 pub fn parse_rew_target_txt(text: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
-    let mut rows: Vec<(f64, f64)> = Vec::new();
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty()
-            || line.starts_with('*')
-            || line.starts_with('#')
-            || line.starts_with(';')
-        {
-            continue;
-        }
-        let tokens: Vec<&str> = line
-            .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
-            .filter(|s| !s.is_empty())
-            .collect();
-        if tokens.len() < 2 {
-            continue;
-        }
-        let Ok(freq) = tokens[0].parse::<f64>() else {
-            continue;
-        };
-        let Ok(offset_db) = tokens[1].parse::<f64>() else {
-            continue;
-        };
-        if freq.is_finite() && freq > 0.0 && offset_db.is_finite() {
-            rows.push((freq, offset_db));
-        }
-    }
-    if rows.len() < 2 {
-        return Err("REW target curve must contain at least 2 valid frequency points".to_string());
-    }
+    let mut rows: Vec<(f64, f64)> = crate::io::parse_numeric_columns(text, "REW target curve")?
+        .into_iter()
+        .map(|(freq, offset_db, _)| (freq, offset_db))
+        .collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     let freqs = rows.iter().map(|r| r.0).collect();
     let offsets = rows.iter().map(|r| r.1).collect();

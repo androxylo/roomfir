@@ -29,11 +29,13 @@ Needs Rust 1.88+ (on Windows, the MSVC build tools). No checkout required:
 ```bash
 cargo install roomfir --locked
 roomfir config-init --out roomfir.toml                 # optional: editable config with all defaults
-roomfir inspect path/to/measurement.mdat               # what does the room look like?
-roomfir design path/to/measurement.mdat                # writes ./filters/ir_352800.f64.wav and ir_384000.f64.wav
-roomfir verify-acoustic --profile ./filters --simulate-seed --json   # hardware-free closed-loop check
+roomfir inspect --config roomfir.toml path/to/measurement.mdat         # what does the room look like?
+roomfir design --config roomfir.toml path/to/measurement.mdat          # writes ./filters/ir_352800.f64.wav and ir_384000.f64.wav
+roomfir verify-acoustic --profile ./filters --simulate-seed --json     # hardware-free closed-loop check
 roomfir xo --help                                      # passive crossover suite
 ```
+
+Pass `--config roomfir.toml` to any room-correction command whenever you customize `roomfir.toml` (for example under `[calibration]`); commands do not auto-load `./roomfir.toml` silently.
 
 Building from a clone, live capture, the Audiophile Player hookup and AI-agent setup are covered in [Getting started](docs/getting-started.md) and the [MCP reference](docs/mcp-reference.md). Quick MCP registration: `claude mcp add roomfir -- roomfir mcp`.
 

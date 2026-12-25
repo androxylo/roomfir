@@ -274,6 +274,9 @@ enum Commands {
         /// Explicit safety confirmation required before seizing the DAC in WASAPI Exclusive mode.
         #[arg(long)]
         confirm_playback: bool,
+        /// Overwrite existing L_umik.wav / R_umik.wav in --out directory.
+        #[arg(long)]
+        force: bool,
         /// Emit machine-readable JSON to stdout.
         #[arg(long)]
         json: bool,
@@ -765,6 +768,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             duration,
             playback_gain_db,
             confirm_playback,
+            force,
             json,
         } => {
             let res = run_capture(&CaptureArgs {
@@ -787,6 +791,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 duration_s: duration,
                 playback_gain_db,
                 confirm_playback,
+                force,
             })?;
             if json {
                 let s = serde_json::to_string_pretty(&res)

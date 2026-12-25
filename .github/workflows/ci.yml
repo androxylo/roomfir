@@ -11,8 +11,12 @@ permissions:
 
 jobs:
   build-and-test:
-    name: Build, Format, Clippy & Test (hardware-free)
-    runs-on: windows-latest
+    name: Build, Format, Clippy & Test (${{ matrix.os }}, hardware-free)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - name: Checkout roomfir

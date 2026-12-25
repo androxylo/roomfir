@@ -1739,3 +1739,58 @@ fn r3_step5_null_search_band_tolerance_gate_auto_eval_and_ledger_wiring() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn timing_fits_history_is_capped_at_100_entries() {
+    use roomfir_core::xover::timing_fit::{
+        TimingFitResult, load_stored_timing_fits, record_timing_fit_with_opts,
+    };
+
+    let root = temp_dir("timing_fit_cap");
+    let store = XoProjectStore::init(
+        &root,
+        "tf-cap",
+        project_2way("LR4", 20.0, 20.0),
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .unwrap()
+    .value;
+
+    for i in 0..125usize {
+        let mut fit = TimingFitResult {
+            tau_ms: 0.10 + (i as f64) * 0.0001,
+            acoustic_offset_mm: 34.3 + (i as f64) * 0.0343,
+            level_drift_db: 0.0,
+            residual_rms_db: 0.2,
+            confidence_curvature: 10.0,
+            geometric_prior_ms: Some(0.10),
+            ambiguous: false,
+            position_drift_detected: false,
+            previous_tau_ms: None,
+        };
+        record_timing_fit_with_opts(
+            &store,
+            Side::Left,
+            "X1",
+            "P1",
+            &format!("S{:04}", i + 1),
+            &mut fit,
+            false,
+        )
+        .unwrap();
+    }
+
+    let table = load_stored_timing_fits(&store).unwrap();
+    assert_eq!(
+        table.history.len(),
+        100,
+        "timing_fits.yaml history must be capped at 100 entries, got {}",
+        table.history.len()
+    );
+    assert_eq!(table.history.first().unwrap().state_id, "S0026");
+    assert_eq!(table.history.last().unwrap().state_id, "S0125");
+
+    let _ = std::fs::remove_dir_all(&root);
+}

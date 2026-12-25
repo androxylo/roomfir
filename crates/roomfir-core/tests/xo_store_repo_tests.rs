@@ -1804,3 +1804,94 @@ fn review_xov1_git_config_allowlist_blocks_lfs_ext_gpg_and_local_remotes() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn path_scoped_auto_commits_include_ids_yaml_and_leave_clean_tree() {
+    let tmp = temp_test_dir("ids_yaml_clean_tree");
+    let repo_root = tmp.join("xo-projects");
+    let cfg = XoRepoConfig {
+        git: RepoGitConfig {
+            auto_commit: true,
+            lfs: LfsPolicy::Off,
+            ..RepoGitConfig::default()
+        },
+        ..XoRepoConfig::default()
+    };
+    init_projects_repo(&repo_root, Some(cfg)).expect("init_projects_repo");
+
+    let store = XoProjectStore::init(
+        &repo_root,
+        "clean-ids",
+        sample_project(),
+        None,
+        None,
+        AuthorKind::Cli,
+    )
+    .expect("project init")
+    .value;
+
+    let assert_clean = |stage: &str| {
+        let (ok, out, err) =
+            run_git_with_timeout(&repo_root, &["status", "--porcelain"], 10).unwrap();
+        assert!(ok, "git status failed at {stage}: {err}");
+        assert!(
+            out.trim().is_empty(),
+            "working tree must be clean after {stage} (no dirty ids.yaml!), got:\n{out}"
+        );
+    };
+    assert_clean("init");
+
+    // 1. create_state_from_ops allocates S0003 and bumps ids.yaml
+    let s3 = store
+        .create_state_from_ops(
+            "S0001",
+            vec![ChangeOp::SetPolarity {
+                way: "tweeter".into(),
+                to: Polarity::Inverted,
+            }],
+            "invert tweeter".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            false,
+            AuthorKind::Cli,
+        )
+        .expect("create S0003")
+        .value;
+    assert_eq!(s3.id, "S0003");
+    assert_clean("create_state_from_ops");
+
+    // 2. mirror_state allocates S0004 and bumps ids.yaml
+    let s4 = store
+        .mirror_state(
+            "S0003",
+            Side::Right,
+            false,
+            None,
+            None,
+            true,
+            AuthorKind::Cli,
+        )
+        .expect("mirror to right")
+        .value;
+    assert_eq!(s4.id, "S0004");
+    assert_clean("mirror_state");
+
+    // 3. add_note allocates N0001 and bumps ids.yaml
+    let _ = store
+        .add_note(
+            "Clean working tree check".into(),
+            Some(Side::Left),
+            Some("S0003".into()),
+            None,
+            Some(4),
+            None,
+            None,
+            AuthorKind::Cli,
+        )
+        .expect("add_note");
+    assert_clean("add_note");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

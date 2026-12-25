@@ -33,14 +33,14 @@ cargo install roomfir --locked
 ## First run
 
 ```sh
-roomfir config-init --out roomfir.toml                 # editable config with all defaults
-roomfir inspect path/to/measurement.mdat               # what does the room look like?
-roomfir design path/to/measurement.mdat                # writes ./filters/ir_352800.f64.wav, ir_384000.f64.wav, profile.yaml, report.md
-roomfir verify ./filters/ir_384000.f64.wav             # gain parity, L1 norm, peak expansion
-roomfir verify-acoustic --profile ./filters --simulate-seed --json   # hardware-free closed-loop check
+roomfir config-init --out roomfir.toml                                 # editable config with all defaults
+roomfir inspect --config roomfir.toml path/to/measurement.mdat         # what does the room look like?
+roomfir design --config roomfir.toml path/to/measurement.mdat          # writes ./filters/ir_352800.f64.wav, ir_384000.f64.wav, profile.yaml, report.md
+roomfir verify ./filters/ir_384000.f64.wav                             # gain parity, L1 norm, peak expansion
+roomfir verify-acoustic --profile ./filters --simulate-seed --json     # hardware-free closed-loop check
 ```
 
-`design` exits with code 3 and leaves existing filters untouched if a criterion fails (override with `--allow-fail`). Add your own microphone calibration files in `roomfir.toml` under `[calibration]`.
+`design` exits with code 3 and leaves existing filters untouched if a criterion fails (override with `--allow-fail`). Add your own microphone calibration files in `roomfir.toml` under `[calibration]` and pass `--config roomfir.toml` (room commands do not auto-load `./roomfir.toml` unless `--config` is given).
 
 ## AI agent fast track
 

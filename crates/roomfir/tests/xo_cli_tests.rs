@@ -367,10 +367,8 @@ fn r8_cli_capture_options_and_project_defaults() {
 
 #[test]
 fn xo_init_high_to_low_ways_preserves_tweeter_d11_safety() {
-    let xo_root = std::env::temp_dir().join(format!(
-        "roomfir_xo_cli_d11_order_{}",
-        std::process::id()
-    ));
+    let xo_root =
+        std::env::temp_dir().join(format!("roomfir_xo_cli_d11_order_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&xo_root);
     std::fs::create_dir_all(&xo_root).unwrap();
 

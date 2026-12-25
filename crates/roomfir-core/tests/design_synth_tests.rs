@@ -271,3 +271,124 @@ fn local_rs225_2_mdat_full_8fs_synthesis() {
         assert!(f.truncation_error_db < -95.0);
     }
 }
+
+#[test]
+fn mixed_ir_and_fr_with_crossover_phase_linearize_keeps_lr_peaks_aligned() {
+    use roomfir_core::analysis::argmax_abs;
+    use roomfir_core::io::FrequencyResponse;
+
+    let sr = 48_000u32;
+    let len = 16_384usize;
+    let peak = 512usize;
+    // Left has a real time-domain IR with an LR4 crossover all-pass at 2.4 kHz (so phase analysis runs).
+    let mut imp = vec![0.0_f64; len];
+    imp[peak] = 1.0;
+    let w0 = 2.0 * std::f64::consts::PI * 2_400.0 / f64::from(sr);
+    let alpha = w0.sin() / std::f64::consts::SQRT_2;
+    let a0 = 1.0 + alpha;
+    let b0 = (1.0 - alpha) / a0;
+    let b1 = (-2.0 * w0.cos()) / a0;
+    let b2 = 1.0;
+    let mut ir_l = vec![0.0_f64; len];
+    let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+    for (i, &x0) in imp.iter().enumerate() {
+        let y0 = b0 * x0 + b1 * x1 + b2 * x2 - b1 * y1 - b0 * y2;
+        ir_l[i] = y0;
+        x2 = x1;
+        x1 = x0;
+        y2 = y1;
+        y1 = y0;
+    }
+
+    let left_meas = Measurement {
+        label: "L_ir".into(),
+        channel: Some(Channel::Left),
+        sample_rate_hz: Some(sr),
+        ir: Some(ir_l),
+        ir_peak_index: Some(peak),
+        ir_start_time_s: 0.0,
+        used_timing_ref: false,
+        timing_offset_s: 0.0,
+        uses_embedded_cal: true,
+        cal_state: CalibrationState::Embedded,
+        applied_cal: None,
+        spl_offset_db: 75.0,
+        output_name: None,
+        input_source_name: None,
+        active_profile_hash: None,
+        mic_angle_deg: Some(90.0),
+        position_label: Some("main".into()),
+        position_m: None,
+        fr: None,
+        distortion: None,
+    };
+
+    // Right is an FR-only text measurement (no IR -> `inspection.right.phase` is `None`).
+    let right_meas = Measurement {
+        label: "R_fr_only".into(),
+        channel: Some(Channel::Right),
+        sample_rate_hz: None,
+        ir: None,
+        ir_peak_index: None,
+        ir_start_time_s: 0.0,
+        used_timing_ref: false,
+        timing_offset_s: 0.0,
+        uses_embedded_cal: true,
+        cal_state: CalibrationState::Embedded,
+        applied_cal: None,
+        spl_offset_db: 75.0,
+        output_name: None,
+        input_source_name: None,
+        active_profile_hash: None,
+        mic_angle_deg: Some(90.0),
+        position_label: Some("main".into()),
+        position_m: None,
+        fr: Some(FrequencyResponse {
+            freqs_hz: vec![20.0, 100.0, 500.0, 1000.0, 5000.0, 20000.0],
+            spl_db: vec![75.0; 6],
+            phase_deg: None,
+        }),
+        distortion: None,
+    };
+
+    let set = MeasurementSet {
+        left: vec![left_meas],
+        right: vec![right_meas],
+        unassigned: vec![],
+    };
+
+    let mut cfg = RoomfirConfig::default();
+    cfg.design.taps = 65_536;
+    cfg.design.crossover_phase_linearize = true;
+    cfg.design.crossover_hz_override = Some(2_400.0);
+    cfg.design.crossover_phase_bulk_delay_ms = 8.0;
+
+    let design = design_stereo_filters(&set, &cfg).expect("mixed IR/FR design");
+    assert!(design.inspection.left.phase.is_some());
+    assert!(design.inspection.right.phase.is_none());
+
+    for f in [&design.filter_352800, &design.filter_384000] {
+        let expected_bulk = (0.008 * f64::from(f.sample_rate_hz)).round();
+        assert!(
+            (f.folded_delay_samples.0 - expected_bulk).abs() <= 1.0,
+            "{} Hz: left folded_delay={} expected ~{expected_bulk}",
+            f.sample_rate_hz,
+            f.folded_delay_samples.0
+        );
+        assert!(
+            (f.folded_delay_samples.1 - expected_bulk).abs() <= 1.0,
+            "{} Hz: right folded_delay={} expected ~{expected_bulk} (must NOT be 0!)",
+            f.sample_rate_hz,
+            f.folded_delay_samples.1
+        );
+        let pk_l = argmax_abs(&f.left).expect("left peak");
+        let pk_r = argmax_abs(&f.right).expect("right peak");
+        let diff_ms = ((pk_l as isize - pk_r as isize).unsigned_abs() as f64) * 1000.0
+            / f64::from(f.sample_rate_hz);
+        assert!(
+            diff_ms < 0.5,
+            "{} Hz: mixed IR/FR L/R peak mismatch = {diff_ms:.3} ms (pk_l={pk_l}, pk_r={pk_r})",
+            f.sample_rate_hz
+        );
+    }
+}

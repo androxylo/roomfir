@@ -959,85 +959,347 @@ pub fn compute_sensitivity(
     let mut entries = Vec::new();
     let eps = 0.05_f64; // +-5% perturbation
 
+    #[derive(Clone)]
+    enum ExprStep {
+        Series(usize),
+        Parallel(usize),
+    }
+
+    enum SensitivityLoc {
+        BlockPart {
+            way_id: String,
+            item_idx: usize,
+            pname: String,
+            steps: Vec<ExprStep>,
+        },
+        SeriesElem {
+            way_id: String,
+            item_idx: usize,
+            steps: Vec<ExprStep>,
+        },
+        ShuntElem {
+            way_id: String,
+            item_idx: usize,
+            steps: Vec<ExprStep>,
+        },
+        NetlistPart {
+            way_id: String,
+            item_idx: usize,
+            part_idx: usize,
+        },
+    }
+
+    struct TunablePart {
+        way: String,
+        block_id: String,
+        part_name: String,
+        qty: QuantityKind,
+        v0: f64,
+        cur_str: String,
+        loc: SensitivityLoc,
+    }
+
+    fn extract_primary(
+        spec: &crate::xover::schema::PartSpec,
+    ) -> Option<(QuantityKind, f64, String)> {
+        if spec.bypassed.is_some() {
+            return None;
+        }
+        let (qty, cur_val, cur_str) = if let Some(ref f) = spec.r {
+            (
+                QuantityKind::Resistance,
+                f.parse(QuantityKind::Resistance).ok(),
+                f.as_str().to_string(),
+            )
+        } else if let Some(ref f) = spec.l {
+            (
+                QuantityKind::Inductance,
+                f.parse(QuantityKind::Inductance).ok(),
+                f.as_str().to_string(),
+            )
+        } else {
+            let f = spec.c.as_ref()?;
+            (
+                QuantityKind::Capacitance,
+                f.parse(QuantityKind::Capacitance).ok(),
+                f.as_str().to_string(),
+            )
+        };
+        let v0 = cur_val.filter(|v| *v > 0.0)?;
+        Some((qty, v0, cur_str))
+    }
+
+    fn collect_expr_leaves(
+        expr: &crate::xover::schema::ImpedanceExpr,
+        prefix: &str,
+        steps: &mut Vec<ExprStep>,
+        out: &mut Vec<(String, Vec<ExprStep>, QuantityKind, f64, String)>,
+    ) {
+        match expr {
+            crate::xover::schema::ImpedanceExpr::Part(spec) => {
+                if let Some((qty, v0, cur_str)) = extract_primary(spec) {
+                    out.push((prefix.to_string(), steps.clone(), qty, v0, cur_str));
+                }
+            }
+            crate::xover::schema::ImpedanceExpr::Series(comp) => {
+                for (i, sub) in comp.series.iter().enumerate() {
+                    steps.push(ExprStep::Series(i));
+                    let name = if prefix.is_empty() {
+                        format!("series[{i}]")
+                    } else {
+                        format!("{prefix}.series[{i}]")
+                    };
+                    collect_expr_leaves(sub, &name, steps, out);
+                    steps.pop();
+                }
+            }
+            crate::xover::schema::ImpedanceExpr::Parallel(comp) => {
+                for (i, sub) in comp.parallel.iter().enumerate() {
+                    steps.push(ExprStep::Parallel(i));
+                    let name = if prefix.is_empty() {
+                        format!("parallel[{i}]")
+                    } else {
+                        format!("{prefix}.parallel[{i}]")
+                    };
+                    collect_expr_leaves(sub, &name, steps, out);
+                    steps.pop();
+                }
+            }
+        }
+    }
+
+    fn part_mut_at_steps<'a>(
+        mut expr: &'a mut crate::xover::schema::ImpedanceExpr,
+        steps: &[ExprStep],
+    ) -> Option<&'a mut crate::xover::schema::PartSpec> {
+        for step in steps {
+            expr = match (expr, step) {
+                (crate::xover::schema::ImpedanceExpr::Series(comp), ExprStep::Series(i)) => {
+                    comp.series.get_mut(*i)?
+                }
+                (crate::xover::schema::ImpedanceExpr::Parallel(comp), ExprStep::Parallel(i)) => {
+                    comp.parallel.get_mut(*i)?
+                }
+                _ => return None,
+            };
+        }
+        match expr {
+            crate::xover::schema::ImpedanceExpr::Part(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn scale_part_spec(
+        p: &mut crate::xover::schema::PartSpec,
+        qty: QuantityKind,
+        v0: f64,
+        scale: f64,
+    ) {
+        let scaled = crate::xover::units::UnitField::text(crate::xover::units::canonical_string(
+            qty,
+            v0 * scale,
+        ));
+        match qty {
+            QuantityKind::Resistance => p.r = Some(scaled),
+            QuantityKind::Inductance => p.l = Some(scaled),
+            QuantityKind::Capacitance => p.c = Some(scaled),
+            _ => {}
+        }
+        if let Some(ref m) = p.measured
+            && let Ok(m0) = m.parse(qty)
+            && m0 > 0.0
+        {
+            p.measured = Some(crate::xover::units::UnitField::text(
+                crate::xover::units::canonical_string(qty, m0 * scale),
+            ));
+        }
+    }
+
+    let mut targets: Vec<TunablePart> = Vec::new();
     for (way_id, way) in &state.ways {
         for (item_idx, item) in way.network.iter().enumerate() {
-            if let crate::xover::schema::NetworkItem::Block(block) = item {
-                for (pname, expr) in &block.parts {
-                    if let crate::xover::schema::ImpedanceExpr::Part(spec) = expr {
-                        let (qty, cur_val, cur_str) = if let Some(ref f) = spec.r {
-                            (
-                                QuantityKind::Resistance,
-                                f.parse(QuantityKind::Resistance).ok(),
-                                f.as_str().to_string(),
-                            )
-                        } else if let Some(ref f) = spec.l {
-                            (
-                                QuantityKind::Inductance,
-                                f.parse(QuantityKind::Inductance).ok(),
-                                f.as_str().to_string(),
-                            )
-                        } else if let Some(ref f) = spec.c {
-                            (
-                                QuantityKind::Capacitance,
-                                f.parse(QuantityKind::Capacitance).ok(),
-                                f.as_str().to_string(),
-                            )
-                        } else {
-                            continue;
-                        };
-                        let Some(v0) = cur_val.filter(|v| *v > 0.0) else {
-                            continue;
-                        };
-                        // A3-2: Perturb the primary value (and any LCR `measured` value
-                        // proportionally) directly on a cloned state, preserving `dcr`, `esr`,
-                        // and all other parasitics so d(metric)/d(ln X) is evaluated at the exact
-                        // operating point of `state`.
-                        let perturb_state = |scale: f64| -> XoState {
-                            let mut st = state.clone();
-                            if let Some(w) = st.ways.get_mut(way_id)
-                                && let Some(crate::xover::schema::NetworkItem::Block(b)) =
-                                    w.network.get_mut(item_idx)
-                                && let Some(crate::xover::schema::ImpedanceExpr::Part(p)) =
-                                    b.parts.get_mut(pname)
-                            {
-                                let scaled = crate::xover::units::UnitField::text(
-                                    crate::xover::units::canonical_string(qty, v0 * scale),
-                                );
-                                match qty {
-                                    QuantityKind::Resistance => p.r = Some(scaled),
-                                    QuantityKind::Inductance => p.l = Some(scaled),
-                                    QuantityKind::Capacitance => p.c = Some(scaled),
-                                    _ => {}
-                                }
-                                if let Some(ref m) = p.measured
-                                    && let Ok(m0) = m.parse(qty)
-                                    && m0 > 0.0
-                                {
-                                    p.measured = Some(crate::xover::units::UnitField::text(
-                                        crate::xover::units::canonical_string(qty, m0 * scale),
-                                    ));
-                                }
-                            }
-                            st
-                        };
-                        let st_hi = perturb_state(1.0 + eps);
-                        let st_lo = perturb_state(1.0 - eps);
-                        if let (Ok(m_hi), Ok(m_lo)) = (eval_metric(&st_hi), eval_metric(&st_lo)) {
-                            let d_ln = ((1.0 + eps) / (1.0 - eps)).ln();
-                            let sens = (m_hi - m_lo) / d_ln;
-                            entries.push(SensitivityEntry {
-                                rank: 0,
+            match item {
+                crate::xover::schema::NetworkItem::Block(block) => {
+                    if block.bypassed.is_some() {
+                        continue;
+                    }
+                    for (pname, expr) in &block.parts {
+                        let mut leaves = Vec::new();
+                        let mut steps = Vec::new();
+                        collect_expr_leaves(expr, pname, &mut steps, &mut leaves);
+                        for (leaf_name, leaf_steps, qty, v0, cur_str) in leaves {
+                            targets.push(TunablePart {
                                 way: way_id.clone(),
                                 block_id: block.id.clone(),
-                                part_name: pname.clone(),
-                                current_value: cur_str,
-                                sensitivity_per_ln: round2(sens),
-                                delta_for_plus_10pct: round2(sens * 1.1_f64.ln()),
+                                part_name: leaf_name,
+                                qty,
+                                v0,
+                                cur_str,
+                                loc: SensitivityLoc::BlockPart {
+                                    way_id: way_id.clone(),
+                                    item_idx,
+                                    pname: pname.clone(),
+                                    steps: leaf_steps,
+                                },
+                            });
+                        }
+                    }
+                }
+                crate::xover::schema::NetworkItem::Series(el) => {
+                    if el.bypassed.is_some() {
+                        continue;
+                    }
+                    let elem_id = el
+                        .id
+                        .clone()
+                        .unwrap_or_else(|| format!("series_{item_idx}"));
+                    let mut leaves = Vec::new();
+                    let mut steps = Vec::new();
+                    collect_expr_leaves(&el.series, "series", &mut steps, &mut leaves);
+                    for (leaf_name, leaf_steps, qty, v0, cur_str) in leaves {
+                        targets.push(TunablePart {
+                            way: way_id.clone(),
+                            block_id: elem_id.clone(),
+                            part_name: leaf_name,
+                            qty,
+                            v0,
+                            cur_str,
+                            loc: SensitivityLoc::SeriesElem {
+                                way_id: way_id.clone(),
+                                item_idx,
+                                steps: leaf_steps,
+                            },
+                        });
+                    }
+                }
+                crate::xover::schema::NetworkItem::Shunt(el) => {
+                    if el.bypassed.is_some() {
+                        continue;
+                    }
+                    let elem_id = el.id.clone().unwrap_or_else(|| format!("shunt_{item_idx}"));
+                    let mut leaves = Vec::new();
+                    let mut steps = Vec::new();
+                    collect_expr_leaves(&el.shunt, "shunt", &mut steps, &mut leaves);
+                    for (leaf_name, leaf_steps, qty, v0, cur_str) in leaves {
+                        targets.push(TunablePart {
+                            way: way_id.clone(),
+                            block_id: elem_id.clone(),
+                            part_name: leaf_name,
+                            qty,
+                            v0,
+                            cur_str,
+                            loc: SensitivityLoc::ShuntElem {
+                                way_id: way_id.clone(),
+                                item_idx,
+                                steps: leaf_steps,
+                            },
+                        });
+                    }
+                }
+                crate::xover::schema::NetworkItem::Netlist(wrapper) => {
+                    if wrapper.netlist.bypassed.is_some() {
+                        continue;
+                    }
+                    for (part_idx, np) in wrapper.netlist.parts.iter().enumerate() {
+                        if let Some((qty, v0, cur_str)) = extract_primary(&np.spec) {
+                            targets.push(TunablePart {
+                                way: way_id.clone(),
+                                block_id: wrapper.netlist.id.clone(),
+                                part_name: np.id.clone(),
+                                qty,
+                                v0,
+                                cur_str,
+                                loc: SensitivityLoc::NetlistPart {
+                                    way_id: way_id.clone(),
+                                    item_idx,
+                                    part_idx,
+                                },
                             });
                         }
                     }
                 }
             }
+        }
+    }
+
+    for target in targets {
+        // A3-2: Perturb the primary value (and any LCR `measured` value proportionally) directly
+        // on a cloned state, preserving `dcr`, `esr`, and all other parasitics so d(metric)/d(ln X)
+        // is evaluated at the exact operating point of `state`.
+        let perturb_state = |scale: f64| -> XoState {
+            let mut st = state.clone();
+            match &target.loc {
+                SensitivityLoc::BlockPart {
+                    way_id,
+                    item_idx,
+                    pname,
+                    steps,
+                } => {
+                    if let Some(w) = st.ways.get_mut(way_id)
+                        && let Some(crate::xover::schema::NetworkItem::Block(b)) =
+                            w.network.get_mut(*item_idx)
+                        && let Some(expr) = b.parts.get_mut(pname)
+                        && let Some(p) = part_mut_at_steps(expr, steps)
+                    {
+                        scale_part_spec(p, target.qty, target.v0, scale);
+                    }
+                }
+                SensitivityLoc::SeriesElem {
+                    way_id,
+                    item_idx,
+                    steps,
+                } => {
+                    if let Some(w) = st.ways.get_mut(way_id)
+                        && let Some(crate::xover::schema::NetworkItem::Series(el)) =
+                            w.network.get_mut(*item_idx)
+                        && let Some(p) = part_mut_at_steps(&mut el.series, steps)
+                    {
+                        scale_part_spec(p, target.qty, target.v0, scale);
+                    }
+                }
+                SensitivityLoc::ShuntElem {
+                    way_id,
+                    item_idx,
+                    steps,
+                } => {
+                    if let Some(w) = st.ways.get_mut(way_id)
+                        && let Some(crate::xover::schema::NetworkItem::Shunt(el)) =
+                            w.network.get_mut(*item_idx)
+                        && let Some(p) = part_mut_at_steps(&mut el.shunt, steps)
+                    {
+                        scale_part_spec(p, target.qty, target.v0, scale);
+                    }
+                }
+                SensitivityLoc::NetlistPart {
+                    way_id,
+                    item_idx,
+                    part_idx,
+                } => {
+                    if let Some(w) = st.ways.get_mut(way_id)
+                        && let Some(crate::xover::schema::NetworkItem::Netlist(wrapper)) =
+                            w.network.get_mut(*item_idx)
+                        && let Some(np) = wrapper.netlist.parts.get_mut(*part_idx)
+                    {
+                        scale_part_spec(&mut np.spec, target.qty, target.v0, scale);
+                    }
+                }
+            }
+            st
+        };
+        let st_hi = perturb_state(1.0 + eps);
+        let st_lo = perturb_state(1.0 - eps);
+        if let (Ok(m_hi), Ok(m_lo)) = (eval_metric(&st_hi), eval_metric(&st_lo)) {
+            let d_ln = ((1.0 + eps) / (1.0 - eps)).ln();
+            let sens = (m_hi - m_lo) / d_ln;
+            entries.push(SensitivityEntry {
+                rank: 0,
+                way: target.way,
+                block_id: target.block_id,
+                part_name: target.part_name,
+                current_value: target.cur_str,
+                sensitivity_per_ln: round2(sens),
+                delta_for_plus_10pct: round2(sens * 1.1_f64.ln()),
+            });
         }
     }
 
@@ -1058,7 +1320,7 @@ pub fn compute_sensitivity(
                 e.way, e.block_id, e.part_name, e.delta_for_plus_10pct
             )
         })
-        .unwrap_or_else(|| "no tunable block parts".to_string());
+        .unwrap_or_else(|| "no tunable passive parts".to_string());
     let summary = format!(
         "Sensitivity of {target_metric} on {state_id} (baseline={:.2}): {top_note} ({} part(s) ranked).",
         baseline_metric_value,

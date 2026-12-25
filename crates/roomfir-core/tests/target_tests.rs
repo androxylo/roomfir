@@ -213,6 +213,20 @@ fn rew_custom_target_txt_parser_handles_comments_and_sorts() {
     assert_eq!(offsets, vec![3.0, 0.0, -1.5]);
 }
 
+#[test]
+fn rew_custom_target_txt_parses_decimal_comma_european_locale() {
+    let txt = "* European house curve\n20,0 6,5\n31,5 5,8\n1000,0 0,0\n20000,0 -2,5\n";
+    let (freqs, offsets) = parse_rew_target_txt(txt).expect("decimal-comma target curve");
+    assert_eq!(freqs, vec![20.0, 31.5, 1000.0, 20000.0]);
+    assert_eq!(offsets, vec![6.5, 5.8, 0.0, -2.5]);
+
+    // Semicolon-separated European decimal-comma format also works.
+    let semi = "20,5;4,25\n1000,0;0,0\n10000,0;-1,75\n";
+    let (fs, os) = parse_rew_target_txt(semi).expect("semicolon decimal-comma target curve");
+    assert_eq!(fs, vec![20.5, 1000.0, 10000.0]);
+    assert_eq!(os, vec![4.25, 0.0, -1.75]);
+}
+
 fn synthetic_hp2_ir(sr: u32, len: usize, peak_idx: usize, f_hp_hz: f64, gain_db: f64) -> Vec<f64> {
     let g = 10.0_f64.powf(gain_db / 20.0);
     let mut x = vec![0.0_f64; len];

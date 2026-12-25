@@ -416,12 +416,14 @@ fn extract_distortion(stream: &JavaStream, obj: &JavaObject) -> Option<HarmonicD
         }
     }
 
+    // M6: When `noiseFloorSPL` is absent or mismatched, emit `NaN` (not a finite `-200 dB`) so
+    // `analyze_harmonics` treats those bins as untrusted rather than fabricating > 190 dB SNR.
     let noise_floor_spl_db = stream
         .field(dd, "noiseFloorSPL")
         .and_then(|v| stream.as_f32_slice(v))
         .filter(|nf| nf.len() == n)
         .map(|nf| nf.iter().map(|&v| f64::from(v)).collect())
-        .unwrap_or_else(|| vec![-200.0; n]);
+        .unwrap_or_else(|| vec![f64::NAN; n]);
 
     Some(HarmonicDistortion {
         freqs_hz,

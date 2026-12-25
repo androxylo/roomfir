@@ -587,11 +587,12 @@ pub fn import_measurements_with_commit(
 
     let commit = if do_commit {
         let id_summary: Vec<String> = imported_metas.iter().map(|m| m.id.clone()).collect();
-        let mut commit_paths: Vec<String> = Vec::with_capacity(imported_metas.len() * 2 + 1);
+        let mut commit_paths: Vec<String> = Vec::with_capacity(imported_metas.len() * 2 + 2);
         for m in &imported_metas {
             commit_paths.push(format!("measurements/{}", m.id));
             commit_paths.push(m.source.file.clone());
         }
+        commit_paths.push("ids.yaml".to_string());
         commit_paths.push("journal.yaml".to_string());
         let refs: Vec<&str> = commit_paths.iter().map(String::as_str).collect();
         auto_commit_project_paths(

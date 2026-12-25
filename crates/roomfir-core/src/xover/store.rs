@@ -1002,7 +1002,7 @@ impl XoProjectStore {
             &self.slug,
             &format!("{new_id} {} — {summary}", side.as_str()),
             actor,
-            &[st_rel.as_str(), "project.yaml", "journal.yaml"],
+            &[st_rel.as_str(), "ids.yaml", "project.yaml", "journal.yaml"],
         );
         let mut warnings: Vec<String> = report.warnings.into_iter().map(|w| w.message).collect();
         if let Some(w) = &commit.warning {
@@ -1100,7 +1100,7 @@ impl XoProjectStore {
             &self.slug,
             &format!("{new_id} {} — {}", side.as_str(), diff.summary),
             actor,
-            &[st_rel.as_str(), "project.yaml", "journal.yaml"],
+            &[st_rel.as_str(), "ids.yaml", "project.yaml", "journal.yaml"],
         );
         let mut warnings: Vec<String> = report.warnings.into_iter().map(|w| w.message).collect();
         if let Some(w) = &commit.warning {
@@ -1222,7 +1222,7 @@ impl XoProjectStore {
             &self.slug,
             &format!("{new_id} {} — mirror {from_state_id}", to_side.as_str()),
             actor,
-            &[st_rel.as_str(), "project.yaml", "journal.yaml"],
+            &[st_rel.as_str(), "ids.yaml", "project.yaml", "journal.yaml"],
         );
         let mut warnings: Vec<String> = report.warnings.into_iter().map(|w| w.message).collect();
         if let Some(w) = &commit.warning {
@@ -1562,7 +1562,7 @@ impl XoProjectStore {
             &self.slug,
             &format!("note {id}"),
             actor,
-            &[note_rel.as_str(), "journal.yaml"],
+            &[note_rel.as_str(), "ids.yaml", "journal.yaml"],
         );
         let warnings = commit.warning.clone().into_iter().collect();
         Ok(StoreMutation {
@@ -1717,6 +1717,7 @@ impl XoProjectStore {
             &[
                 "attachments/attachments.yaml",
                 rec.rel_path.as_str(),
+                "ids.yaml",
                 "journal.yaml",
             ],
         );

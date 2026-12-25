@@ -343,7 +343,10 @@ pub fn synthesize_channel_with_phase_cycles(
 
     // 2b. Optional smooth all-pass crossover phase linearization with DRC-style frequency-dependent
     //     pre-response windowing (exact 0.0000 dB ultrasonic unity C7).
-    let bulk_int = if phase_corr_rad.is_some() {
+    //     Apply `bulk_int` whenever `bulk_delay_s > 0.0` (even if `phase_corr_rad` is `None` on
+    //     one channel of a mixed IR/FR stereo pair) so L and R never ship with an asymmetric bulk
+    //     delay offset!
+    let bulk_int = if bulk_delay_s > 0.0 {
         (bulk_delay_s * fs_out).round() as usize
     } else {
         0usize
@@ -413,20 +416,26 @@ pub fn synthesize_channel_with_phase_cycles(
         *v *= inv_k;
     }
 
-    // 5. Assemble final `taps`-length FIR with `d_int` leading zeros and gentle 2% tail cosine taper
-    //    (plus 0.5 ms leading-edge cosine fade when all-pass phase correction is active to keep tap 0 at exact 0).
-    let keep = taps - d_int;
+    // 5. Assemble final `taps`-length FIR with leading zeros (`d_int` when `phase_corr_rad` already
+    //    folded `bulk_int` in frequency domain, or `d_int + bulk_int` for a pure integer bulk shift
+    //    on a channel without phase data in a mixed IR/FR stereo pair) and gentle 2% tail cosine taper.
+    let lead_zeros = if phase_corr_rad.is_some() {
+        d_int
+    } else {
+        d_int + bulk_int
+    };
+    let keep = taps - lead_zeros;
     let total_energy: f64 = time_full.iter().map(|v| v * v).sum();
     let dropped_energy: f64 = time_full[keep..].iter().map(|v| v * v).sum();
 
     let mut ir = vec![0.0_f64; taps];
-    ir[d_int..].copy_from_slice(&time_full[..keep]);
-    if bulk_int > 64 {
+    ir[lead_zeros..].copy_from_slice(&time_full[..keep]);
+    if phase_corr_rad.is_some() && bulk_int > 64 {
         let lead_taper = (bulk_int / 6).clamp(32, 256).min(keep);
         for i in 0..lead_taper {
             let t = (i as f64) / ((lead_taper - 1).max(1) as f64);
             let w = 0.5 * (1.0 - (PI * t).cos());
-            ir[d_int + i] *= w;
+            ir[lead_zeros + i] *= w;
         }
     }
     let mut taper_len = (keep / 50).clamp(64, 4_096).min(keep);
@@ -582,13 +591,9 @@ pub fn synthesize_stereo_filter_with_phase_cycles(
         let realized_gains = measure_stereo_ir_gains(&left, &right)?;
         let overshoot = realized_gains.max_boost_db - max_boost_cap_db;
         // L1: report exact applied integer tap shift `round(delay*fs) + round(bulk*fs)` matching
-        // `synthesize_channel_with_phase` so C5/C6 never see a ±1 sample rounding discrepancy.
-        let bulk_l = if left_phase_corr_rad.is_some() {
-            (eff_bulk_s * fs).round()
-        } else {
-            0.0
-        };
-        let bulk_r = if right_phase_corr_rad.is_some() {
+        // `synthesize_channel_with_phase_cycles` so C5/C6 never see a ±1 sample rounding discrepancy.
+        // Both channels receive `bulk_samples` whenever `eff_bulk_s > 0.0` (mixed IR/FR symmetry).
+        let bulk_samples = if eff_bulk_s > 0.0 {
             (eff_bulk_s * fs).round()
         } else {
             0.0
@@ -602,8 +607,8 @@ pub fn synthesize_stereo_filter_with_phase_cycles(
             truncation_error_db: trunc_l.max(trunc_r),
             ultrasonic_max_dev_db: ultra_l.max(ultra_r),
             folded_delay_samples: (
-                (left_delay_s * fs).round() + bulk_l,
-                (right_delay_s * fs).round() + bulk_r,
+                (left_delay_s * fs).round() + bulk_samples,
+                (right_delay_s * fs).round() + bulk_samples,
             ),
             ultrasonic_ref_db: 0.0,
         });

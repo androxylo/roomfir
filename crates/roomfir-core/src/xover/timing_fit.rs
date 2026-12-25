@@ -774,8 +774,13 @@ pub fn record_timing_fit_with_opts(
             table.entries.insert(key, entry.clone());
             dirty = true;
         }
+        const MAX_TIMING_HISTORY_ENTRIES: usize = 100;
         if table.history.last() != Some(&entry) {
             table.history.push(entry);
+            if table.history.len() > MAX_TIMING_HISTORY_ENTRIES {
+                let excess = table.history.len() - MAX_TIMING_HISTORY_ENTRIES;
+                table.history.drain(0..excess);
+            }
             dirty = true;
         }
         if dirty {

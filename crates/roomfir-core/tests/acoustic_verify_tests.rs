@@ -860,8 +860,8 @@ fn non_8fs_or_mismatched_negotiated_dac_rate_is_rejected() {
     );
 
     // 3. run_recursive_optimization must refuse a non-8fS DAC rate BEFORE iteration 0.
-    let mut sim_opt_192 = SimulatedRoomTransceiver::new(sr, ir_l, ir_r)
-        .with_negotiated_render_rate(192_000);
+    let mut sim_opt_192 =
+        SimulatedRoomTransceiver::new(sr, ir_l, ir_r).with_negotiated_render_rate(192_000);
     let err_opt = run_recursive_optimization(
         &set,
         &mut sim_opt_192,

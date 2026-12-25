@@ -479,7 +479,8 @@ fn lf_hp2_fit_returns_minus6_db_corner_not_minus3_db() {
         respect_lf_rolloff: true,
         ..AdaptiveTargetConfig::default()
     };
-    let target = base_psychoacoustic_curve(&grid.freqs_hz, midband_ref_db, lf_rolloff_hz, &target_cfg);
+    let target =
+        base_psychoacoustic_curve(&grid.freqs_hz, midband_ref_db, lf_rolloff_hz, &target_cfg);
     let idx_fc = grid
         .freqs_hz
         .partition_point(|&f| f < true_fc_hz)

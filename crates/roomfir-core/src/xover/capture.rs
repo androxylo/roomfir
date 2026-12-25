@@ -781,6 +781,7 @@ pub fn capture_xo_measurement<T: AcousticTransceiver>(
         meas_rel,
         meta.source.file.clone(),
         raw_rec_rel,
+        "ids.yaml".to_string(),
         "problems.yaml".to_string(),
         "journal.yaml".to_string(),
     ];

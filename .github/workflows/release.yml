@@ -156,8 +156,30 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  verify-linux:
+    name: Verify Linux Build, Tests & Crates Packaging
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout roomfir
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Test roomfir workspace on Linux
+        run: cargo test --workspace --locked
+
+      - name: Package crates on Linux (dry run)
+        run: cargo package --workspace --locked
+
   publish-release:
-    needs: build-and-test
+    needs: [build-and-test, verify-linux]
     runs-on: windows-latest
     timeout-minutes: 15
     permissions:

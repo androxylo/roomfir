@@ -673,7 +673,12 @@ pub fn compare_measurements(
         store.slug(),
         &format!("{cid} {} ({:?})", meta_a.side.as_str(), comp.verdict),
         actor,
-        &[cmp_rel.as_str(), "problems.yaml", "journal.yaml"],
+        &[
+            cmp_rel.as_str(),
+            "ids.yaml",
+            "problems.yaml",
+            "journal.yaml",
+        ],
     );
     drop(_lock);
     let warnings = commit.warning.clone().into_iter().collect();
@@ -1116,7 +1121,7 @@ fn build_not_comparable(
         store.slug(),
         &format!("{cid} not_comparable"),
         actor,
-        &[cmp_rel.as_str(), "journal.yaml"],
+        &[cmp_rel.as_str(), "ids.yaml", "journal.yaml"],
     );
     drop(_lock);
     Ok(StoreMutation {
