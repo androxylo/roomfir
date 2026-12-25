@@ -58,8 +58,4 @@ GPL-3.0-or-later (see [LICENSE](LICENSE)).
 
 ## Community and discussion
 
-Audiophile and DIY speaker threads covering **roomfir**, passive crossover design, and **[Audiophile Player](https://github.com/androxylo/audiophile_player)**:
-
-- **DIYaudio (coaxial crossover build with `roomfir xo`):** [TB new line of coax drivers - `roomfir xo` build post](https://www.diyaudio.com/community/threads/tb-new-line-of-coax-drivers.324159/post-8441076)
-- **Super Best Audio Friends (SBAF):** [Opensource Audiophile Player](https://www.superbestaudiofriends.org/index.php?threads/opensource-audiophile-player.15837/)
-- **Head-Fi:** [Free Audiophile Player - Headless Windows WDM-KS Player, Pure f64 8fS, Up to 4M Taps, UPnP](https://www.head-fi.org/threads/free-audiophile-player-%E2%80%94-headless-windows-wdm-ks-player-pure-f64-8fs-up-to-4m-taps-upnp.982084/)
+Official support forum: [diyAudio — roomfir Open-Source Crossover and Convolution Filter MCP AI Companion](https://www.diyaudio.com/community/threads/roomfir-open-source-crossover-and-convolution-filter-mcp-ai-companion.446986/)
