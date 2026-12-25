@@ -16,9 +16,9 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "audiophile-player-capture"
-version = "0.5.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25da17495a13a59011ddf39fd4a9d5e235342e93fdc1d37098d85c68f0029a5c"
+checksum = "4027272da405ccf190687015a847e3c8672ab7b01606a56f0c4bbf2c3391570e"
 dependencies = [
  "audiophile-player-core",
  "audiophile-player-output-win",
@@ -27,15 +27,15 @@ dependencies = [
 
 [[package]]
 name = "audiophile-player-core"
-version = "0.5.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8af7bd32d0eab38ec0eec27be2c390a60b46024ae5334a92be1e94a1addb427e"
+checksum = "d0010a49e3d841fb289bc2b501c83ffdcb00658835e578a6bd3b8653104ca37a"
 
 [[package]]
 name = "audiophile-player-dsp"
-version = "0.5.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3be6a3701d8f3e3badc34557cf7192a811a0b734600b823b7a887cad3726eb54"
+checksum = "06bf7c040e5c183d9d1c90282bad563a4171a1bc1dd6c4e4e5917427ec6a8314"
 dependencies = [
  "audiophile-player-core",
  "realfft",
@@ -43,9 +43,9 @@ dependencies = [
 
 [[package]]
 name = "audiophile-player-output-win"
-version = "0.5.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d15fe3f67653fdec286e89fb8a19765c8a2f8ead6191876ab454da6a4a165a78"
+checksum = "815491a95e5b3106d67712ce538630db33074ad877825392150da38f810b54e2"
 dependencies = [
  "audiophile-player-core",
  "windows-sys",
@@ -53,27 +53,28 @@ dependencies = [
 
 [[package]]
 name = "audiophile-player-source"
-version = "0.5.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fa36efba31e876595fc0db342a5aa3061434e0b999386dbf314107a87335c7b"
+checksum = "844a2d98fa36d0253d6d0b36587f4bf641d5b6bb42300311c8fbd1a7138105d0"
 dependencies = [
  "audiophile-player-core",
  "audiophile-player-stream-protocol",
  "flac-codec",
+ "schannel",
  "windows-sys",
 ]
 
 [[package]]
 name = "audiophile-player-stream-protocol"
-version = "0.5.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "902b3fe4b6041d8a01a7ca98024efccf4391c7641dd50ce1d795e3102437894e"
+checksum = "9901d1d10ee2ed4537b1891be64061154f5eeb013569f6be450c0e89908878cd"
 
 [[package]]
 name = "audiophile-player-verify"
-version = "0.5.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00f4764c698768ecd1a3004fa8b05d69353078b2305443bced27ec0ff7cfb51e"
+checksum = "999431461ab35c9a98a19603edb5fd6e496cf13132ced56f01aac62c8da66799"
 dependencies = [
  "audiophile-player-core",
  "audiophile-player-dsp",
@@ -326,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "roomfir"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "clap",
  "roomfir-core",
@@ -336,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "roomfir-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "audiophile-player-capture",
  "audiophile-player-core",
@@ -370,6 +371,12 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
+name = "schannel"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "serde"

@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 rust-version = "1.88"
 authors = ["androxylo"]
@@ -22,12 +22,12 @@ homepage = "https://www.diyaudio.com/community/threads/roomfir-open-source-cross
 [workspace.dependencies]
 # audiophile-player-* come from crates.io. To co-develop against a sibling checkout, copy
 # .cargo/config.toml.example to .cargo/config.toml (git-ignored), which adds [patch.crates-io].
-audiophile-player-core = "0.5.0"
-audiophile-player-dsp = "0.5.0"
-audiophile-player-output-win = "0.5.0"
-audiophile-player-capture = "0.5.0"
-audiophile-player-verify = "0.5.0"
-roomfir-core = { version = "0.3.2", path = "crates/roomfir-core" }
+audiophile-player-core = "0.6.1"
+audiophile-player-dsp = "0.6.1"
+audiophile-player-output-win = "0.6.1"
+audiophile-player-capture = "0.6.1"
+audiophile-player-verify = "0.6.1"
+roomfir-core = { version = "0.3.3", path = "crates/roomfir-core" }
 realfft = "3.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
