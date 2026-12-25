@@ -1818,6 +1818,21 @@ fn path_scoped_auto_commits_include_ids_yaml_and_leave_clean_tree() {
         ..XoRepoConfig::default()
     };
     init_projects_repo(&repo_root, Some(cfg)).expect("init_projects_repo");
+    run_git_with_timeout(&repo_root, &["config", "user.name", "Test Bot"], 10).unwrap();
+    run_git_with_timeout(
+        &repo_root,
+        &["config", "user.email", "test@local.invalid"],
+        10,
+    )
+    .unwrap();
+    // On CI runners without a global git user.name/email, `init_projects_repo` stages the initial
+    // scaffold but cannot commit it yet; commit the scaffold once local identity is configured.
+    let (_, pre_st, _) = run_git_with_timeout(&repo_root, &["status", "--porcelain"], 10).unwrap();
+    if !pre_st.trim().is_empty() {
+        let (ok, _, err) =
+            run_git_with_timeout(&repo_root, &["commit", "-m", "initial scaffold"], 10).unwrap();
+        assert!(ok, "scaffold commit failed: {err}");
+    }
 
     let store = XoProjectStore::init(
         &repo_root,
