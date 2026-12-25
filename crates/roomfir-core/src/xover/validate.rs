@@ -215,6 +215,27 @@ pub fn validate_project(project: &XoProject) -> ValidationReport {
                         "driver '{drv_id}' has role 'tweeter' contradicting non-tweeter name '{drv_id}'"
                     ),
                 );
+            } else if role != WayRole::Tweeter && is_tweeter_name(&way_lower) {
+                // Allow physical transducer descriptors ("dome", "horn", "ribbon", "planar", "amt",
+                // "esl") to be explicitly declared `role: midrange` in 3-way builds (A3-4), while
+                // rejecting `woofer`/`fullrange` on any tweeter-like name and rejecting `midrange`
+                // on strictly-HF tokens such as "hf", "high", "top", "tw", or "cd".
+                let midrange_compatible_transducer = role == WayRole::Midrange
+                    && (way_lower.contains("dome")
+                        || way_lower.contains("horn")
+                        || way_lower.contains("ribbon")
+                        || way_lower.contains("planar")
+                        || way_lower.contains("amt")
+                        || way_lower.contains("esl"));
+                if !midrange_compatible_transducer {
+                    r.error(
+                        "role_name_contradiction",
+                        format!("drivers.{drv_id}.role"),
+                        format!(
+                            "driver '{drv_id}' has non-tweeter role '{role:?}' contradicting tweeter-like name '{drv_id}'; set role: tweeter or rename the way"
+                        ),
+                    );
+                }
             }
         }
         for (side, unit) in &drv.units {

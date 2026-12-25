@@ -26,8 +26,8 @@ use roomfir_core::measure::deconv::deconvolve_sweep;
 use roomfir_core::measure::plan::{MeasurementPlan, MeasurementPlanGoal, build_measurement_plan};
 use roomfir_core::measure::session::{
     AcousticTransceiver, PlaybackTier, SessionConfig, SimulatedRoomTransceiver,
-    WasapiHardwareTransceiver, list_capture_devices, list_render_devices, resample_fft_exact,
-    run_verification_session,
+    WasapiHardwareTransceiver, ensure_render_rate_is_8fs, ensure_render_rate_matches_fir,
+    list_capture_devices, list_render_devices, resample_fft_exact, run_verification_session,
 };
 use roomfir_core::measure::sweep::{SweepConfig, generate_exponential_sweep};
 use roomfir_core::report::acoustic_verify::{
@@ -36,8 +36,9 @@ use roomfir_core::report::acoustic_verify::{
 };
 use roomfir_core::report::advisor::{MoveBoundsConfig, build_room_advice};
 use roomfir_core::report::panel_experiment::{
-    PanelCandidate, PanelExperiment, evaluate_panel_candidate_from_irs, load_panel_experiment,
-    plan_panel_experiment, record_panel_candidate_result, save_panel_experiment,
+    CompletedPanelRound, PanelCandidate, PanelExperiment, evaluate_panel_candidate_from_irs,
+    load_panel_experiment, plan_panel_experiment, record_panel_candidate_result,
+    save_panel_experiment,
 };
 use roomfir_core::report::peak_expansion::PeakExpansionTable;
 use roomfir_core::report::rew_export::{
@@ -1023,17 +1024,12 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
             wav.sample_rate_hz,
         )?;
         let render_rate = hw.render_rate_hz();
-        if render_rate != wav.sample_rate_hz {
-            return Err(format!(
-                "negotiated DAC exclusive rate ({render_rate} Hz) does not match profile FIR rate ({} Hz)",
-                wav.sample_rate_hz
-            ));
-        }
+        ensure_render_rate_matches_fir(render_rate, wav.sample_rate_hz)?;
         run_verification_session(
             &mut hw,
             &wav.left,
             &wav.right,
-            render_rate,
+            wav.sample_rate_hz,
             &dual_cal,
             &sess_cfg,
             &stop,
@@ -1600,6 +1596,7 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
             384_000,
         )?;
         let render_rate_hz = hw.render_rate_hz();
+        ensure_render_rate_is_8fs(render_rate_hz)?;
         run_recursive_optimization(
             &seed_set,
             &mut hw,
@@ -1920,11 +1917,12 @@ pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> 
                 wav.sample_rate_hz,
             )?;
             let render_rate = hw.render_rate_hz();
+            ensure_render_rate_matches_fir(render_rate, wav.sample_rate_hz)?;
             run_verification_session(
                 &mut hw,
                 &wav.left,
                 &wav.right,
-                render_rate,
+                wav.sample_rate_hz,
                 &dual_cal,
                 &sess_cfg,
                 &stop,
@@ -2263,9 +2261,14 @@ pub struct PanelExperimentPlanArgs {
     pub max_candidates: usize,
     pub timing_ref: bool,
     pub placed_panels: Vec<PanelCandidate>,
+    pub force: bool,
 }
 
 /// Generate and persist a greedy [`PanelExperiment`] candidate plan from room geometry + seed IRs.
+///
+/// When `state_path` already exists and `force` is false, loads the existing state, requires
+/// `panel_round == previous.panel_round + 1`, carries over `placed_panels` plus the previous
+/// round's winning candidate, and archives the previous round's results in `completed_rounds`.
 pub fn run_panel_experiment_plan(
     args: &PanelExperimentPlanArgs,
 ) -> Result<PanelExperiment, String> {
@@ -2275,6 +2278,65 @@ pub fn run_panel_experiment_plan(
     let geom = cfg.geometry.as_ref().ok_or_else(|| {
         "panel-experiment-plan requires room geometry (pass --room-dims/--speaker-l/--speaker-r/--listener or [geometry] in config)".to_string()
     })?;
+
+    let is_same_panel = |a: &PanelCandidate, b: &PanelCandidate| -> bool {
+        if a.candidate_id == b.candidate_id {
+            return true;
+        }
+        let dx = a.location_m[0] - b.location_m[0];
+        let dy = a.location_m[1] - b.location_m[1];
+        let dz = a.location_m[2] - b.location_m[2];
+        (dx * dx + dy * dy + dz * dz).sqrt() < 0.05
+    };
+
+    let mut effective_placed_panels: Vec<PanelCandidate> = Vec::new();
+    let mut completed_rounds: Vec<CompletedPanelRound> = Vec::new();
+    if args.state_path.exists() && !args.force {
+        let prev = load_panel_experiment(&args.state_path)?;
+        let expected_next = prev.panel_round.saturating_add(1);
+        if args.panel_round != expected_next {
+            return Err(format!(
+                "panel experiment state '{}' already exists at round {}; pass --round {expected_next} to advance sequentially (preserving placed panels and prior results) or pass --force to overwrite",
+                args.state_path.display(),
+                prev.panel_round
+            ));
+        }
+        for p in &prev.placed_panels {
+            if !effective_placed_panels.iter().any(|e| is_same_panel(e, p)) {
+                effective_placed_panels.push(p.clone());
+            }
+        }
+        if let Some(ref winner_id) = prev.winner_candidate_id {
+            let winner = prev
+                .results
+                .iter()
+                .find(|r| r.candidate.candidate_id == *winner_id)
+                .map(|r| r.candidate.clone())
+                .or_else(|| {
+                    prev.candidates
+                        .iter()
+                        .find(|c| c.candidate_id == *winner_id)
+                        .cloned()
+                });
+            if let Some(w) = winner
+                && !effective_placed_panels.iter().any(|e| is_same_panel(e, &w))
+            {
+                effective_placed_panels.push(w);
+            }
+        }
+        completed_rounds = prev.completed_rounds;
+        completed_rounds.push(CompletedPanelRound {
+            panel_round: prev.panel_round,
+            experiment_id: prev.experiment_id,
+            winner_candidate_id: prev.winner_candidate_id,
+            results: prev.results,
+        });
+    }
+    for p in &args.placed_panels {
+        if !effective_placed_panels.iter().any(|e| is_same_panel(e, p)) {
+            effective_placed_panels.push(p.clone());
+        }
+    }
 
     let set = load_input_paths(&args.seed_inputs, None, false, args.timing_ref)?;
     let insp = inspect_measurement_set(&set, &cfg)?;
@@ -2312,13 +2374,14 @@ pub fn run_panel_experiment_plan(
         &[],
         &MoveBoundsConfig::default(),
     )?;
-    let exp = plan_panel_experiment(
+    let mut exp = plan_panel_experiment(
         geom,
         &advice,
         args.panel_round,
         args.max_candidates,
-        &args.placed_panels,
+        &effective_placed_panels,
     )?;
+    exp.completed_rounds = completed_rounds;
     save_panel_experiment(&args.state_path, &exp)?;
     Ok(exp)
 }

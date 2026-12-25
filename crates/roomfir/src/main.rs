@@ -559,6 +559,9 @@ enum Commands {
         /// Mark mono WAV seed inputs as having a shared timing reference.
         #[arg(long)]
         timing_ref: bool,
+        /// Overwrite an existing state file even if --round is not previous_round + 1.
+        #[arg(long)]
+        force: bool,
         /// Emit machine-readable JSON to stdout.
         #[arg(long)]
         json: bool,
@@ -1059,6 +1062,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             round,
             max_candidates,
             timing_ref,
+            force,
             json,
         } => {
             let exp = run_panel_experiment_plan(&PanelExperimentPlanArgs {
@@ -1070,6 +1074,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
                 max_candidates,
                 timing_ref,
                 placed_panels: Vec::new(),
+                force,
             })?;
             if json {
                 let s = serde_json::to_string_pretty(&exp)

@@ -791,3 +791,90 @@ fn review2_m1_m3_nan_and_excess_gd_fail_acoustic_gates() {
         rep_gd.t4_excess_gd_median_ms
     );
 }
+
+#[test]
+fn non_8fs_or_mismatched_negotiated_dac_rate_is_rejected() {
+    use roomfir_core::design::optimize::{OptimizeConfig, run_recursive_optimization};
+    use roomfir_core::measure::session::{
+        ensure_render_rate_is_8fs, ensure_render_rate_matches_fir,
+    };
+
+    assert!(ensure_render_rate_matches_fir(384_000, 384_000).is_ok());
+    assert!(ensure_render_rate_matches_fir(192_000, 384_000).is_err());
+    assert!(ensure_render_rate_matches_fir(352_800, 384_000).is_err());
+    assert!(ensure_render_rate_is_8fs(352_800).is_ok());
+    assert!(ensure_render_rate_is_8fs(384_000).is_ok());
+    assert!(ensure_render_rate_is_8fs(192_000).is_err());
+    assert!(ensure_render_rate_is_8fs(48_000).is_err());
+
+    let sr = 48_000u32;
+    let ir_l = peaking_biquad_ir(sr, 63.0, 6.0, 5.0, 4096);
+    let ir_r = peaking_biquad_ir(sr, 63.0, 6.0, 5.0, 4096);
+    let set = MeasurementSet {
+        left: vec![make_seed_measurement("L", Channel::Left, sr, ir_l.clone())],
+        right: vec![make_seed_measurement("R", Channel::Right, sr, ir_r.clone())],
+        unassigned: Vec::new(),
+    };
+    let stop = AtomicBool::new(false);
+    let cfg = RoomfirConfig::default();
+    let sess_cfg = SessionConfig {
+        verify: cfg.verify.clone(),
+        ..SessionConfig::default()
+    };
+
+    // 1. Simulated DAC locked to 192 kHz must be rejected by run_verification_session against 384 kHz FIR.
+    let mut sim_192 = SimulatedRoomTransceiver::new(sr, ir_l.clone(), ir_r.clone())
+        .with_negotiated_render_rate(192_000);
+    let fir = vec![0.0_f64; 1024];
+    let err = run_verification_session(
+        &mut sim_192,
+        &fir,
+        &fir,
+        384_000,
+        &DualMicCalibration::default(),
+        &sess_cfg,
+        &stop,
+    )
+    .expect_err("192 kHz negotiated DAC must fail against 384 kHz FIR");
+    assert!(
+        err.contains("192000") && err.contains("384000"),
+        "unexpected error: {err}"
+    );
+
+    // 2. Simulated DAC locked to 352.8 kHz must also fail against a 384 kHz FIR.
+    let mut sim_352 = SimulatedRoomTransceiver::new(sr, ir_l.clone(), ir_r.clone())
+        .with_negotiated_render_rate(352_800);
+    let err352 = run_verification_session(
+        &mut sim_352,
+        &fir,
+        &fir,
+        384_000,
+        &DualMicCalibration::default(),
+        &sess_cfg,
+        &stop,
+    )
+    .expect_err("352.8 kHz negotiated DAC must fail against 384 kHz FIR");
+    assert!(
+        err352.contains("352800") && err352.contains("384000"),
+        "unexpected error: {err352}"
+    );
+
+    // 3. run_recursive_optimization must refuse a non-8fS DAC rate BEFORE iteration 0.
+    let mut sim_opt_192 = SimulatedRoomTransceiver::new(sr, ir_l, ir_r)
+        .with_negotiated_render_rate(192_000);
+    let err_opt = run_recursive_optimization(
+        &set,
+        &mut sim_opt_192,
+        192_000,
+        &DualMicCalibration::default(),
+        &cfg,
+        &OptimizeConfig::default(),
+        &sess_cfg,
+        &stop,
+    )
+    .expect_err("optimize must reject non-8fS 192 kHz render rate before iteration 0");
+    assert!(
+        err_opt.contains("192000") && err_opt.contains("8fS"),
+        "unexpected optimize error: {err_opt}"
+    );
+}

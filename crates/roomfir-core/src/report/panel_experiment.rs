@@ -72,6 +72,15 @@ pub struct PanelCandidateResult {
     pub rank: usize,
 }
 
+/// Archived summary of a completed earlier greedy panel-experiment round.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompletedPanelRound {
+    pub panel_round: usize,
+    pub experiment_id: String,
+    pub winner_candidate_id: Option<String>,
+    pub results: Vec<PanelCandidateResult>,
+}
+
 /// Persistent state of a greedy, human-paced multi-round acoustic-panel placement experiment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PanelExperiment {
@@ -90,6 +99,9 @@ pub struct PanelExperiment {
     /// Panels already permanently placed in earlier greedy rounds (excluded from new candidate spots).
     #[serde(default)]
     pub placed_panels: Vec<PanelCandidate>,
+    /// Completed earlier greedy rounds preserved across sequential `--round N` transitions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_rounds: Vec<CompletedPanelRound>,
     pub protocol_guidance: String,
 }
 
@@ -169,6 +181,7 @@ pub fn plan_panel_experiment(
         results: Vec::new(),
         winner_candidate_id: None,
         placed_panels: placed_panels.to_vec(),
+        completed_rounds: Vec::new(),
         protocol_guidance: format!(
             "Round {round} greedy panel experiment: (1) capture baseline with panel parked ({pass_budget_per_candidate} sweeps), \
              (2) place panel at each candidate spot and re-measure ({pass_budget_per_candidate} sweeps each; confirm playback every step, stop anytime), \
@@ -354,17 +367,46 @@ pub fn record_panel_candidate_result<'a>(
         .ok_or_else(|| "internal error locating recorded candidate result".to_string())
 }
 
-/// Persist [`PanelExperiment`] state to JSON so an AI agent can orchestrate across turns.
+/// Persist [`PanelExperiment`] state atomically to JSON (tmp + fsync + rename) so an AI agent
+/// can orchestrate across turns without risking torn or half-written state files.
 pub fn save_panel_experiment(path: &Path, exp: &PanelExperiment) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
-    }
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => {
+            fs::create_dir_all(p)
+                .map_err(|e| format!("failed to create '{}': {e}", p.display()))?;
+            p
+        }
+        _ => Path::new("."),
+    };
     let json = serde_json::to_string_pretty(exp)
         .map_err(|e| format!("failed to serialize panel experiment: {e}"))?;
-    fs::write(path, json).map_err(|e| format!("failed to write '{}': {e}", path.display()))
+    let fname = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "panel_experiment.json".to_string());
+    let tmp_name = format!(
+        ".{fname}.{}.{:?}.tmp",
+        std::process::id(),
+        std::thread::current().id()
+    )
+    .replace(['(', ')', ' '], "_");
+    let tmp_path = dir.join(tmp_name);
+    {
+        let mut f = fs::File::create(&tmp_path)
+            .map_err(|e| format!("failed to create tmp '{}': {e}", tmp_path.display()))?;
+        std::io::Write::write_all(&mut f, json.as_bytes())
+            .map_err(|e| format!("failed to write tmp '{}': {e}", tmp_path.display()))?;
+        f.sync_all()
+            .map_err(|e| format!("failed to fsync tmp '{}': {e}", tmp_path.display()))?;
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "failed to atomically replace '{}': {e}",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Load a persisted [`PanelExperiment`] JSON state file.

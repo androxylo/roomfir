@@ -1858,3 +1858,156 @@ ways:
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn validate_project_rejects_explicit_non_tweeter_role_on_tweeter_name() {
+    use roomfir_core::xover::validate::validate_project;
+
+    let (root, store) = make_temp_project("role_name_contradiction");
+    let base_proj = store.load_project().unwrap();
+
+    // 1. Explicit Woofer or Fullrange on any is_tweeter_name() way must error with role_name_contradiction.
+    for way_name in ["horn", "hf", "dome", "amt", "ribbon", "cd", "top", "high"] {
+        for bad_role in [WayRole::Woofer, WayRole::Fullrange] {
+            let mut p = base_proj.clone();
+            p.speaker.ways = vec![way_name.to_string(), "tweeter".to_string()];
+            p.drivers.clear();
+            p.drivers.insert(
+                way_name.to_string(),
+                DriverSpec {
+                    model: format!("{way_name} driver"),
+                    role: Some(bad_role),
+                    library: None,
+                    nominal_impedance_ohm: Some(8.0),
+                    datasheet: None,
+                    baffle_position_mm: None,
+                    acoustic_depth_mm: None,
+                    units: BTreeMap::new(),
+                },
+            );
+            p.drivers.insert(
+                "tweeter".to_string(),
+                DriverSpec {
+                    model: "tweeter".to_string(),
+                    role: Some(WayRole::Tweeter),
+                    library: None,
+                    nominal_impedance_ohm: Some(8.0),
+                    datasheet: None,
+                    baffle_position_mm: None,
+                    acoustic_depth_mm: None,
+                    units: BTreeMap::new(),
+                },
+            );
+            p.crossovers = vec![CrossoverPoint {
+                id: "X1".into(),
+                between: [way_name.to_string(), "tweeter".to_string()],
+                target_hz: 2200.0,
+                tolerance_oct: 0.2,
+                alignment_intent: None,
+                min_null_depth_db: 20.0,
+            }];
+            let vr = validate_project(&p);
+            assert!(
+                !vr.valid
+                    && vr
+                        .errors
+                        .iter()
+                        .any(|e| e.code == "role_name_contradiction"),
+                "expected role_name_contradiction for '{way_name}' with role {bad_role:?}, got {:?}",
+                vr.errors
+            );
+        }
+    }
+
+    // 2. Strictly-HF names ("hf", "cd", "top", "high") also reject Midrange role.
+    for way_name in ["hf", "cd", "top", "high"] {
+        let mut p = base_proj.clone();
+        p.speaker.ways = vec!["woofer".to_string(), way_name.to_string(), "tweeter".to_string()];
+        p.drivers.insert(
+            way_name.to_string(),
+            DriverSpec {
+                model: format!("{way_name} driver"),
+                role: Some(WayRole::Midrange),
+                library: None,
+                nominal_impedance_ohm: Some(8.0),
+                datasheet: None,
+                baffle_position_mm: None,
+                acoustic_depth_mm: None,
+                units: BTreeMap::new(),
+            },
+        );
+        p.crossovers = vec![
+            CrossoverPoint {
+                id: "X1".into(),
+                between: ["woofer".to_string(), way_name.to_string()],
+                target_hz: 600.0,
+                tolerance_oct: 0.2,
+                alignment_intent: None,
+                min_null_depth_db: 20.0,
+            },
+            CrossoverPoint {
+                id: "X2".into(),
+                between: [way_name.to_string(), "tweeter".to_string()],
+                target_hz: 3200.0,
+                tolerance_oct: 0.2,
+                alignment_intent: None,
+                min_null_depth_db: 20.0,
+            },
+        ];
+        let vr = validate_project(&p);
+        assert!(
+            !vr.valid
+                && vr
+                    .errors
+                    .iter()
+                    .any(|e| e.code == "role_name_contradiction"),
+            "expected role_name_contradiction for strictly-HF '{way_name}' with role Midrange, got {:?}",
+            vr.errors
+        );
+    }
+
+    // 3. Explicit Midrange on a 3-way dome or horn midrange remains valid.
+    for way_name in ["dome", "horn"] {
+        let mut p = base_proj.clone();
+        p.speaker.ways = vec!["woofer".to_string(), way_name.to_string(), "tweeter".to_string()];
+        p.drivers.insert(
+            way_name.to_string(),
+            DriverSpec {
+                model: format!("{way_name} midrange"),
+                role: Some(WayRole::Midrange),
+                library: None,
+                nominal_impedance_ohm: Some(8.0),
+                datasheet: None,
+                baffle_position_mm: None,
+                acoustic_depth_mm: None,
+                units: BTreeMap::new(),
+            },
+        );
+        p.crossovers = vec![
+            CrossoverPoint {
+                id: "X1".into(),
+                between: ["woofer".to_string(), way_name.to_string()],
+                target_hz: 600.0,
+                tolerance_oct: 0.2,
+                alignment_intent: None,
+                min_null_depth_db: 20.0,
+            },
+            CrossoverPoint {
+                id: "X2".into(),
+                between: [way_name.to_string(), "tweeter".to_string()],
+                target_hz: 3200.0,
+                tolerance_oct: 0.2,
+                alignment_intent: None,
+                min_null_depth_db: 20.0,
+            },
+        ];
+        let vr = validate_project(&p);
+        assert!(
+            vr.valid,
+            "3-way {way_name} midrange with explicit role: Midrange must stay valid, got {:?}",
+            vr.errors
+        );
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

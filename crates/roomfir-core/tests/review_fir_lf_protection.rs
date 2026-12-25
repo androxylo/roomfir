@@ -229,8 +229,8 @@ fn lf_room_gain_hp_fit_fallback_blocks_23hz_boost_without_config() {
             "{side} expected FittedHpModel when room gain hides -6 dB crossing"
         );
         assert!(
-            target.lf_rolloff_hz > 30.0,
-            "{side} expected fitted corner > 30 Hz, got {:.1} Hz",
+            target.lf_rolloff_hz > 25.0 && target.lf_rolloff_hz < 35.0,
+            "{side} expected fitted -6 dB corner in (25, 35) Hz, got {:.1} Hz",
             target.lf_rolloff_hz
         );
         for (&f, &g) in design
@@ -240,10 +240,10 @@ fn lf_room_gain_hp_fit_fallback_blocks_23hz_boost_without_config() {
             .iter()
             .zip(corr.correction_db.iter())
         {
-            if f <= 30.0 {
+            if f <= 25.0 {
                 assert!(
                     g <= 1e-9,
-                    "{side} unexpected sub-30 Hz boost at {f:.1} Hz: {g:+.3} dB"
+                    "{side} unexpected sub-25 Hz boost at {f:.1} Hz: {g:+.3} dB"
                 );
             }
         }
@@ -427,4 +427,66 @@ fn config_validates_lf_corner_and_subsonic_bounds() {
 
     // Ensure Grid helper stays linked/used cleanly.
     let _ = LogFreqGrid::standard_audio();
+}
+
+#[test]
+fn lf_hp2_fit_returns_minus6_db_corner_not_minus3_db() {
+    use roomfir_core::analysis::resonance::{ResonanceConfig, estimate_lf_corner_with_source};
+    use roomfir_core::target::curves::base_psychoacoustic_curve;
+
+    let grid = LogFreqGrid::standard_audio();
+    let midband_ref_db = 80.0_f64;
+    let room_gain_db = 3.5_f64;
+    let true_fc_hz = 45.0_f64; // 2nd-order Butterworth -3.01 dB point
+    let expected_f6_hz = true_fc_hz / 3.0_f64.powf(0.25); // ~34.19 Hz (-6.02 dB point)
+
+    // Synthesize exact HP2(fc=45 Hz) + smooth +3.5 dB room gain below 180 Hz so `room_gain_masked`
+    // activates `LfCornerSource::FittedHpModel` and the bottom edge follows `ref - 10*log10(1+(fc/f)^4)`.
+    let mag_db: Vec<f64> = grid
+        .freqs_hz
+        .iter()
+        .map(|&f| {
+            let hp2_db = -10.0 * (1.0 + (true_fc_hz / f).powi(4)).log10();
+            let shelf_u = ((f.log2() - 180.0_f64.log2()) / (260.0_f64.log2() - 180.0_f64.log2()))
+                .clamp(0.0, 1.0);
+            let gain = room_gain_db * 0.5 * (1.0 + (PI * shelf_u).cos());
+            midband_ref_db + gain + hp2_db
+        })
+        .collect();
+
+    let (lf_rolloff_hz, source) = estimate_lf_corner_with_source(
+        &grid.freqs_hz,
+        &mag_db,
+        midband_ref_db,
+        &ResonanceConfig::default(),
+    )
+    .expect("estimate_lf_corner_with_source");
+
+    assert_eq!(
+        source,
+        LfCornerSource::FittedHpModel,
+        "expected FittedHpModel under +3.5 dB room gain"
+    );
+    assert!(
+        (lf_rolloff_hz - expected_f6_hz).abs() <= 1.5,
+        "FittedHpModel must return -6 dB corner (~{expected_f6_hz:.2} Hz), not -3 dB fc ({true_fc_hz:.1} Hz); got {lf_rolloff_hz:.2} Hz"
+    );
+
+    // Downstream target curve multiplies `lf_rolloff_hz` by 3^(1/4), so at `true_fc_hz`
+    // (with bass_bump_db = 0) the target must sit near -3.01 dB, NOT -6.02 dB.
+    let target_cfg = AdaptiveTargetConfig {
+        bass_bump_db: 0.0,
+        respect_lf_rolloff: true,
+        ..AdaptiveTargetConfig::default()
+    };
+    let target = base_psychoacoustic_curve(&grid.freqs_hz, midband_ref_db, lf_rolloff_hz, &target_cfg);
+    let idx_fc = grid
+        .freqs_hz
+        .partition_point(|&f| f < true_fc_hz)
+        .min(grid.freqs_hz.len() - 1);
+    let drop_at_fc = target[idx_fc] - midband_ref_db;
+    assert!(
+        (drop_at_fc - (-3.01)).abs() <= 0.6,
+        "target drop at true F3 ({true_fc_hz:.1} Hz) should be ~-3.0 dB, got {drop_at_fc:+.2} dB"
+    );
 }

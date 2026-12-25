@@ -364,3 +364,149 @@ fn r8_cli_capture_options_and_project_defaults() {
 
     let _ = std::fs::remove_dir_all(&xo_root);
 }
+
+#[test]
+fn xo_init_high_to_low_ways_preserves_tweeter_d11_safety() {
+    let xo_root = std::env::temp_dir().join(format!(
+        "roomfir_xo_cli_d11_order_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&xo_root);
+    std::fs::create_dir_all(&xo_root).unwrap();
+
+    // 1. High-to-low --ways horn,woofer and hf,lf must NOT invent positional roles that strip D11.
+    for (slug, ways, hf_way, lf_way) in [
+        ("horn-2way", "horn,woofer", "horn", "woofer"),
+        ("hf-lf-2way", "hf,lf", "hf", "lf"),
+    ] {
+        let init_out = Command::new(roomfir_bin())
+            .args([
+                "xo",
+                "init",
+                slug,
+                "--xo-root",
+                xo_root.to_str().unwrap(),
+                "--ways",
+                ways,
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            init_out.status.success(),
+            "xo init --ways {ways} failed: {}",
+            String::from_utf8_lossy(&init_out.stderr)
+        );
+
+        // Naked capture on the HF way must enforce the D11 800 Hz safety floor!
+        let hf_cap = Command::new(roomfir_bin())
+            .args([
+                "xo",
+                "capture",
+                "--project",
+                slug,
+                "--xo-root",
+                xo_root.to_str().unwrap(),
+                "--side",
+                "left",
+                "--kind",
+                "driver_naked",
+                "--ways",
+                hf_way,
+                "--start-hz",
+                "20",
+                "--plan-only",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            hf_cap.status.success(),
+            "hf capture plan failed for {slug}: {}",
+            String::from_utf8_lossy(&hf_cap.stderr)
+        );
+        let hf_json: serde_json::Value = serde_json::from_slice(&hf_cap.stdout).unwrap();
+        assert_eq!(
+            hf_json["effective_start_hz"], 800.0,
+            "{slug}: '{hf_way}' must be D11-clamped to 800 Hz even when listed first in --ways {ways}"
+        );
+        assert_eq!(hf_json["tweeter_floor_clamped"], true);
+
+        // Naked capture on the LF way must NOT be mistakenly clamped as a tweeter!
+        let lf_cap = Command::new(roomfir_bin())
+            .args([
+                "xo",
+                "capture",
+                "--project",
+                slug,
+                "--xo-root",
+                xo_root.to_str().unwrap(),
+                "--side",
+                "left",
+                "--kind",
+                "driver_naked",
+                "--ways",
+                lf_way,
+                "--start-hz",
+                "20",
+                "--plan-only",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            lf_cap.status.success(),
+            "lf capture plan failed for {slug}: {}",
+            String::from_utf8_lossy(&lf_cap.stderr)
+        );
+        let lf_json: serde_json::Value = serde_json::from_slice(&lf_cap.stdout).unwrap();
+        assert_eq!(
+            lf_json["effective_start_hz"], 20.0,
+            "{slug}: '{lf_way}' must NOT be tweeter-clamped when listed second in --ways {ways}"
+        );
+        assert_eq!(lf_json["tweeter_floor_clamped"], false);
+    }
+
+    // 2. Standard low-to-high 3-way with "dome" midrange still validates cleanly with zero warnings.
+    let init_3way = Command::new(roomfir_bin())
+        .args([
+            "xo",
+            "init",
+            "dome-3way",
+            "--xo-root",
+            xo_root.to_str().unwrap(),
+            "--ways",
+            "woofer,dome,tweeter",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        init_3way.status.success(),
+        "3-way dome init failed: {}",
+        String::from_utf8_lossy(&init_3way.stderr)
+    );
+    let val_out = Command::new(roomfir_bin())
+        .args([
+            "xo",
+            "validate",
+            xo_root
+                .join("dome-3way.xoproj")
+                .join("project.yaml")
+                .to_str()
+                .unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(val_out.status.success());
+    let val_json: serde_json::Value = serde_json::from_slice(&val_out.stdout).unwrap();
+    assert_eq!(val_json["valid"], true);
+    assert!(
+        val_json["warnings"].as_array().unwrap().is_empty(),
+        "expected 0 warnings for low-to-high 3-way with dome midrange, got: {}",
+        val_json["warnings"]
+    );
+
+    let _ = std::fs::remove_dir_all(&xo_root);
+}

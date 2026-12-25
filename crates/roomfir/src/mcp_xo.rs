@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use roomfir_core::io::cal::MicCalibration;
-use roomfir_core::xover::XO_PROJECT_SCHEMA;
 use roomfir_core::xover::bands::derive_band_plan;
 use roomfir_core::xover::blocks::expand_state;
 use roomfir_core::xover::capture::{
@@ -36,16 +35,14 @@ use roomfir_core::xover::problems::{
     load_problems_ledger, rebuild_problems_ledger, reconcile_problems_for_digest,
     update_problem_status,
 };
-use roomfir_core::xover::provenance::now_utc_iso8601;
 use roomfir_core::xover::repo::{
     LfsPolicy, RepoGitConfig, XoRepoConfig, init_projects_repo, resolve_xo_root, sync_projects_repo,
 };
 use roomfir_core::xover::report::generate_xo_report;
 use roomfir_core::xover::schema::{
-    AuthorKind, BandPlanSpec, ChangeOp, CrossoverPoint, DetailLevel, DriverSpec, ExpectedOutcome,
-    MeasurementDefaults, MeasurementKind, MicPosition, ProblemSide, ProblemStatus, ProjectGoals,
-    Side, SpeakerSpec, TargetGoal, TargetGoalKind, TimingBasis, VerdictPriority, XoProject,
-    xo_measurement_json_schema, xo_project_json_schema, xo_state_json_schema,
+    AuthorKind, ChangeOp, DetailLevel, ExpectedOutcome, MeasurementKind, ProblemSide,
+    ProblemStatus, Side, XoProject, xo_measurement_json_schema, xo_project_json_schema,
+    xo_state_json_schema,
 };
 use roomfir_core::xover::session::start_session;
 use roomfir_core::xover::simulate::{compute_sensitivity, predict_what_if, simulate_state};
@@ -516,7 +513,7 @@ fn call_xo_project_init(args: &Value, default_xo_root: Option<&Path>) -> Result<
     let proj = if let Some(yaml) = opt_str(args, "project_yaml")? {
         parse_project_yaml(yaml)?
     } else {
-        let name = opt_str(args, "name")?.unwrap_or(slug).to_string();
+        let name = opt_str(args, "name")?.unwrap_or(slug);
         let ways: Vec<String> = match args.get("ways") {
             Some(Value::Array(arr)) => arr
                 .iter()
@@ -530,100 +527,13 @@ fn call_xo_project_init(args: &Value, default_xo_root: Option<&Path>) -> Result<
             Some(_) => return Err("'ways' must be an array of way names".to_string()),
         };
         let xo_hz = opt_f64(args, "xo_hz")?.unwrap_or(2200.0);
-        let mut drivers = BTreeMap::new();
-        for (idx, w) in ways.iter().enumerate() {
-            // A3-4: assign positional WayRole so 3-ways with "dome"/"horn" midranges validate cleanly.
-            let role = if ways.len() == 1 {
-                Some(roomfir_core::xover::schema::WayRole::Fullrange)
-            } else if idx == 0 {
-                Some(roomfir_core::xover::schema::WayRole::Woofer)
-            } else if idx + 1 == ways.len() {
-                Some(roomfir_core::xover::schema::WayRole::Tweeter)
-            } else {
-                Some(roomfir_core::xover::schema::WayRole::Midrange)
-            };
-            drivers.insert(
-                w.clone(),
-                DriverSpec {
-                    model: format!("{w} driver"),
-                    role,
-                    library: None,
-                    nominal_impedance_ohm: Some(8.0),
-                    datasheet: None,
-                    baffle_position_mm: None,
-                    acoustic_depth_mm: None,
-                    units: BTreeMap::new(),
-                },
-            );
-        }
-        let mut crossovers = Vec::new();
-        for i in 0..ways.len().saturating_sub(1) {
-            crossovers.push(CrossoverPoint {
-                id: format!("X{}", i + 1),
-                between: [ways[i].clone(), ways[i + 1].clone()],
-                target_hz: xo_hz,
-                tolerance_oct: 0.2,
-                alignment_intent: Some("LR4".to_string()),
-                min_null_depth_db: 20.0,
-            });
-        }
-        let mut positions = BTreeMap::new();
-        positions.insert(
-            "P1".to_string(),
-            MicPosition {
-                description: Some("on-axis reference, 1.0 m".to_string()),
-                distance_m: Some(1.0),
-                axis: Some(
-                    ways.last()
-                        .cloned()
-                        .unwrap_or_else(|| "tweeter".to_string()),
-                ),
-                h_deg: Some(0.0),
-                v_deg: Some(0.0),
-                nearfield: false,
-            },
-        );
-        XoProject {
-            schema: XO_PROJECT_SCHEMA.to_string(),
-            name,
-            created: now_utc_iso8601(),
-            description: opt_str(args, "description")?.map(str::to_string),
-            sides: vec![Side::Left, Side::Right],
-            active_state: BTreeMap::new(),
-            champion_state: BTreeMap::new(),
-            speaker: SpeakerSpec {
-                ways,
-                cabinet: None,
-            },
-            drivers,
-            crossovers,
-            goals: ProjectGoals {
-                target: TargetGoal {
-                    kind: TargetGoalKind::Flat,
-                    tilt_db_per_oct: None,
-                    curve_file: None,
-                    ref_band_hz: [300.0, 3000.0],
-                },
-                tolerance_db: 1.5,
-                priorities: vec![
-                    VerdictPriority::NullDepth,
-                    VerdictPriority::OnAxisFlatness,
-                    VerdictPriority::Distortion,
-                    VerdictPriority::PhaseTracking,
-                ],
-                distortion_limits: None,
-                pair_match: None,
-            },
-            band_plan: BandPlanSpec::Auto,
-            measurement: MeasurementDefaults {
-                reference_drive_vrms: 2.83,
-                timing_default: TimingBasis::None,
-                mic: None,
-                default_position: Some("P1".to_string()),
-                positions,
-                repeatability: BTreeMap::new(),
-            },
-        }
+        crate::xo_commands::build_quick_init_project(
+            slug,
+            Some(name),
+            opt_str(args, "description")?,
+            ways,
+            xo_hz,
+        )
     };
 
     let baseline_left = opt_str(args, "baseline_left_yaml")?
@@ -2527,7 +2437,7 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                     "xo_root": { "type": "string" },
                     "name": { "type": "string" },
                     "description": { "type": "string" },
-                    "ways": { "type": "array", "items": { "type": "string" }, "default": ["woofer", "tweeter"] },
+                    "ways": { "type": "array", "items": { "type": "string" }, "default": ["woofer", "tweeter"], "description": "Speaker ways ordered low-to-high (1..=3, e.g. ['woofer', 'tweeter'] or ['woofer', 'mid', 'tweeter'])." },
                     "xo_hz": { "type": "number", "default": 2200.0 },
                     "project_yaml": { "type": "string", "description": "Optional full roomfir.xo_project/1 YAML." },
                     "baseline_left_yaml": { "type": "string" },

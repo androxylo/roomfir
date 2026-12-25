@@ -641,8 +641,12 @@ fn estimate_hp2_lf_corner_hz(
         }
     }
     let rmse = best_mse.sqrt();
-    if rmse <= 3.5 && best_fc > freqs_hz[0] + 1.0 {
-        Some(best_fc)
+    // `best_fc` is the 2nd-order Butterworth -3.01 dB corner (`1 + (fc/f)^4 = 2`).
+    // Convert to the -6.02 dB point (`f_-6 = fc / 3^(1/4)`) because `BassAnalysis::lf_rolloff_hz`
+    // and all downstream consumers (`base_psychoacoustic_curve`, pass-2 detrending) treat it as F6.
+    let f_minus6 = best_fc / 3.0_f64.powf(0.25);
+    if rmse <= 3.5 && f_minus6 > freqs_hz[0] + 1.0 {
+        Some(f_minus6)
     } else {
         None
     }

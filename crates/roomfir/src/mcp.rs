@@ -650,6 +650,7 @@ fn call_panel_experiment_plan(args: &Value) -> Result<String, String> {
         max_candidates: opt_usize_strict(args, "max_candidates")?.unwrap_or(4),
         timing_ref: opt_bool_strict(args, "timing_ref")?.unwrap_or(false),
         placed_panels: Vec::new(),
+        force: opt_bool_strict(args, "force")?.unwrap_or(false),
     })?;
     serde_json::to_string_pretty(&exp).map_err(|e| format!("JSON serialize error: {e}"))
 }
@@ -1116,7 +1117,8 @@ fn tool_definitions() -> Value {
                     "geometry": geometry_schema(),
                     "panel_round": { "type": "integer" },
                     "max_candidates": { "type": "integer" },
-                    "timing_ref": { "type": "boolean" }
+                    "timing_ref": { "type": "boolean" },
+                    "force": { "type": "boolean", "description": "Overwrite an existing state file even if panel_round != previous.panel_round + 1." }
                 },
                 "required": ["seed_inputs", "state_path"]
             }

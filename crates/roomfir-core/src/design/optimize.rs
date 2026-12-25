@@ -40,7 +40,8 @@ use crate::design::{DesignResult, design_stereo_filters};
 use crate::io::MeasurementSet;
 use crate::io::cal::DualMicCalibration;
 use crate::measure::session::{
-    AcousticTransceiver, CapturedSession, SessionConfig, run_verification_session,
+    AcousticTransceiver, CapturedSession, SessionConfig, ensure_render_rate_is_8fs,
+    ensure_render_rate_matches_fir, run_verification_session,
 };
 use crate::report::acoustic_verify::{
     AcousticReference, AcousticVerificationReport, evaluate_acoustic_verification,
@@ -253,6 +254,10 @@ pub fn run_recursive_optimization<T: AcousticTransceiver>(
 ) -> Result<ExperimentResult, String> {
     cfg.validate()?;
     opt_cfg.validate()?;
+    if let Some(neg_rate) = transceiver.negotiated_render_rate_hz() {
+        ensure_render_rate_matches_fir(neg_rate, render_rate_hz)?;
+    }
+    ensure_render_rate_is_8fs(render_rate_hz)?;
 
     // Iteration 0 baseline design from seed measurement.
     let mut current_design = design_stereo_filters(seed_set, cfg)?;

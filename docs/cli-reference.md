@@ -142,7 +142,7 @@ Inspects REW measurements (`.mdat`, mono IR `.wav`, FR `.txt`): resonances, deca
 
 ### `panel-experiment-plan`
 
-`roomfir panel-experiment-plan --seed <files>... [--config] [geometry] [-s|--state panel_experiment.json] [--round 1] [--max-candidates 4] [--timing-ref] [--json]`
+`roomfir panel-experiment-plan --seed <files>... [--config] [geometry] [-s|--state panel_experiment.json] [--round 1] [--max-candidates 4] [--timing-ref] [--force] [--json]`
 
 Plans a greedy acoustic-panel placement round. `--max-candidates` is 1-6.
 
@@ -180,7 +180,7 @@ Passive crossover suite. Most subcommands take:
 |---|---|
 | `repo-init` | `xo repo-init <path> [--lfs required\|preferred\|off] [--no-auto-commit] [--json]` creates or adopts the projects repo (default `--lfs required`) |
 | `repo-sync` | `xo repo-sync [--xo-root] [--dry-run] [--json]` hygiene scan, then `pull --rebase` and `push`; exit 2 on hygiene findings |
-| `init` | `xo init <slug> [--name] [--xo-root] [--ways woofer,tweeter] [--xo-hz 2200] [--json]` creates `<slug>.xoproj/` with baseline states per side; `--ways` takes 1-3 names; slug must be NTFS-safe `[A-Za-z0-9._-]` |
+| `init` | `xo init <slug> [--name] [--xo-root] [--ways woofer,tweeter] [--xo-hz 2200] [--json]` creates `<slug>.xoproj/` with baseline states per side; `--ways` takes 1-3 names ordered low-to-high; slug must be NTFS-safe `[A-Za-z0-9._-]` |
 | `status` | `xo status --project [--xo-root] [--json]` active/champion states, open problems, stale digests, missing measurements |
 | `validate` | `xo validate <file> [--project <project.yaml>] [--json]` validates a state or project YAML; exit 2 if invalid |
 | `schema` | `xo schema [state\|project\|measurement]` prints a JSON Schema (default `state`) |

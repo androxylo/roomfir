@@ -129,7 +129,7 @@ pub enum XoCommands {
         /// Projects repo root directory (overrides ROOMFIR_XO_ROOT / Windows default).
         #[arg(long)]
         xo_root: Option<PathBuf>,
-        /// Comma-separated speaker ways (1..=3, default `woofer,tweeter`).
+        /// Comma-separated speaker ways ordered low-to-high (1..=3, default `woofer,tweeter`).
         #[arg(long, default_value = "woofer,tweeter")]
         ways: String,
         /// Default crossover target frequency in Hz (default 2200).
@@ -802,101 +802,8 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            let mut drivers = BTreeMap::new();
-            for (idx, w) in way_list.iter().enumerate() {
-                // A3-4: assign positional WayRole so 3-ways with "dome"/"horn" midranges validate cleanly.
-                let role = if way_list.len() == 1 {
-                    Some(roomfir_core::xover::schema::WayRole::Fullrange)
-                } else if idx == 0 {
-                    Some(roomfir_core::xover::schema::WayRole::Woofer)
-                } else if idx + 1 == way_list.len() {
-                    Some(roomfir_core::xover::schema::WayRole::Tweeter)
-                } else {
-                    Some(roomfir_core::xover::schema::WayRole::Midrange)
-                };
-                drivers.insert(
-                    w.clone(),
-                    DriverSpec {
-                        model: format!("{w} driver"),
-                        role,
-                        library: None,
-                        nominal_impedance_ohm: Some(8.0),
-                        datasheet: None,
-                        baffle_position_mm: None,
-                        acoustic_depth_mm: None,
-                        units: BTreeMap::new(),
-                    },
-                );
-            }
-            let mut crossovers = Vec::new();
-            for pair_idx in 0..way_list.len().saturating_sub(1) {
-                crossovers.push(CrossoverPoint {
-                    id: format!("X{}", pair_idx + 1),
-                    between: [way_list[pair_idx].clone(), way_list[pair_idx + 1].clone()],
-                    target_hz: xo_hz,
-                    tolerance_oct: 0.2,
-                    alignment_intent: Some("LR4".to_string()),
-                    min_null_depth_db: 20.0,
-                });
-            }
-            let mut positions = BTreeMap::new();
-            positions.insert(
-                "P1".to_string(),
-                MicPosition {
-                    description: Some("on-axis reference, 1.0 m".to_string()),
-                    distance_m: Some(1.0),
-                    axis: Some(
-                        way_list
-                            .last()
-                            .cloned()
-                            .unwrap_or_else(|| "tweeter".to_string()),
-                    ),
-                    h_deg: Some(0.0),
-                    v_deg: Some(0.0),
-                    nearfield: false,
-                },
-            );
-            let proj = XoProject {
-                schema: XO_PROJECT_SCHEMA.to_string(),
-                name: name.unwrap_or_else(|| slug.clone()),
-                created: now_utc_iso8601(),
-                description: None,
-                sides: vec![Side::Left, Side::Right],
-                active_state: BTreeMap::new(),
-                champion_state: BTreeMap::new(),
-                speaker: SpeakerSpec {
-                    ways: way_list,
-                    cabinet: None,
-                },
-                drivers,
-                crossovers,
-                goals: ProjectGoals {
-                    target: TargetGoal {
-                        kind: TargetGoalKind::Flat,
-                        tilt_db_per_oct: None,
-                        curve_file: None,
-                        ref_band_hz: [300.0, 3000.0],
-                    },
-                    tolerance_db: 1.5,
-                    priorities: vec![
-                        VerdictPriority::NullDepth,
-                        VerdictPriority::OnAxisFlatness,
-                        VerdictPriority::Distortion,
-                        VerdictPriority::PhaseTracking,
-                    ],
-                    distortion_limits: None,
-                    pair_match: None,
-                },
-                band_plan: BandPlanSpec::Auto,
-                measurement: MeasurementDefaults {
-                    reference_drive_vrms: 2.83,
-                    timing_default: TimingBasis::None,
-                    mic: None,
-                    default_position: Some("P1".to_string()),
-                    positions,
-                    repeatability: BTreeMap::new(),
-                },
-            };
+            let proj =
+                build_quick_init_project(&slug, name.as_deref(), None, way_list, xo_hz);
 
             let res =
                 XoProjectStore::init(&resolved.path, &slug, proj, None, None, AuthorKind::Cli)?;
@@ -2130,4 +2037,136 @@ fn cli_resolve_crossover(
     crossover
         .or_else(|| proj.crossovers.first().map(|c| c.id.clone()))
         .ok_or_else(|| "project has no crossovers defined".to_string())
+}
+
+/// Shared quick-init project builder used by both `roomfir xo init` and MCP `xo_project_init`.
+///
+/// Leaves `DriverSpec::role` as `None` so `is_tweeter_way` / D11 safety heuristics run on driver
+/// names even when a user passes `--ways` high-to-low (e.g. `horn,woofer` or `hf,lf`). Only
+/// assigns `WayRole::Midrange` to the middle way of a 3-way when its name is ambiguous (or a
+/// midrange-compatible transducer descriptor like `dome`/`horn` flanked by a low way and high way).
+pub(crate) fn build_quick_init_project(
+    slug: &str,
+    name: Option<&str>,
+    description: Option<&str>,
+    way_list: Vec<String>,
+    xo_hz: f64,
+) -> XoProject {
+    use roomfir_core::xover::{
+        has_explicit_tweeter_token, is_non_tweeter_name, is_tweeter_name, schema::WayRole,
+    };
+
+    let low_to_high_3way = way_list.len() == 3
+        && is_non_tweeter_name(&way_list[0].to_ascii_lowercase())
+        && is_tweeter_name(&way_list[2].to_ascii_lowercase());
+
+    let mut drivers = BTreeMap::new();
+    for (idx, w) in way_list.iter().enumerate() {
+        let lower = w.to_ascii_lowercase();
+        let role = if way_list.len() == 3
+            && idx == 1
+            && !has_explicit_tweeter_token(&lower)
+            && !is_non_tweeter_name(&lower)
+        {
+            let midrange_transducer = lower.contains("dome")
+                || lower.contains("horn")
+                || lower.contains("ribbon")
+                || lower.contains("planar")
+                || lower.contains("amt")
+                || lower.contains("esl");
+            if !is_tweeter_name(&lower) || (low_to_high_3way && midrange_transducer) {
+                Some(WayRole::Midrange)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        drivers.insert(
+            w.clone(),
+            DriverSpec {
+                model: format!("{w} driver"),
+                role,
+                library: None,
+                nominal_impedance_ohm: Some(8.0),
+                datasheet: None,
+                baffle_position_mm: None,
+                acoustic_depth_mm: None,
+                units: BTreeMap::new(),
+            },
+        );
+    }
+
+    let mut crossovers = Vec::new();
+    for pair_idx in 0..way_list.len().saturating_sub(1) {
+        crossovers.push(CrossoverPoint {
+            id: format!("X{}", pair_idx + 1),
+            between: [way_list[pair_idx].clone(), way_list[pair_idx + 1].clone()],
+            target_hz: xo_hz,
+            tolerance_oct: 0.2,
+            alignment_intent: Some("LR4".to_string()),
+            min_null_depth_db: 20.0,
+        });
+    }
+
+    let ref_axis = way_list
+        .iter()
+        .find(|w| is_tweeter_name(&w.to_ascii_lowercase()))
+        .or_else(|| way_list.last())
+        .cloned()
+        .unwrap_or_else(|| "tweeter".to_string());
+    let mut positions = BTreeMap::new();
+    positions.insert(
+        "P1".to_string(),
+        MicPosition {
+            description: Some("on-axis reference, 1.0 m".to_string()),
+            distance_m: Some(1.0),
+            axis: Some(ref_axis),
+            h_deg: Some(0.0),
+            v_deg: Some(0.0),
+            nearfield: false,
+        },
+    );
+
+    XoProject {
+        schema: XO_PROJECT_SCHEMA.to_string(),
+        name: name.unwrap_or(slug).to_string(),
+        created: now_utc_iso8601(),
+        description: description.map(str::to_string),
+        sides: vec![Side::Left, Side::Right],
+        active_state: BTreeMap::new(),
+        champion_state: BTreeMap::new(),
+        speaker: SpeakerSpec {
+            ways: way_list,
+            cabinet: None,
+        },
+        drivers,
+        crossovers,
+        goals: ProjectGoals {
+            target: TargetGoal {
+                kind: TargetGoalKind::Flat,
+                tilt_db_per_oct: None,
+                curve_file: None,
+                ref_band_hz: [300.0, 3000.0],
+            },
+            tolerance_db: 1.5,
+            priorities: vec![
+                VerdictPriority::NullDepth,
+                VerdictPriority::OnAxisFlatness,
+                VerdictPriority::Distortion,
+                VerdictPriority::PhaseTracking,
+            ],
+            distortion_limits: None,
+            pair_match: None,
+        },
+        band_plan: BandPlanSpec::Auto,
+        measurement: MeasurementDefaults {
+            reference_drive_vrms: 2.83,
+            timing_default: TimingBasis::None,
+            mic: None,
+            default_position: Some("P1".to_string()),
+            positions,
+            repeatability: BTreeMap::new(),
+        },
+    }
 }

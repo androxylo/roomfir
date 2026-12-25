@@ -394,3 +394,179 @@ fn local_cli_inspect_rs225_2_mdat_json() {
     assert_eq!(v["right"]["primary_label"], "R");
     assert_eq!(v["delay_source"], "unreferenced_skipped");
 }
+
+#[test]
+fn cli_panel_experiment_plan_round2_carries_over_placed_panels_and_guards_overwrite() {
+    let tmp = std::env::temp_dir().join(format!(
+        "roomfir_cli_panel_round2_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // Synthesize baseline L/R IRs with a strong ~63 Hz mode + early side-wall reflection (~4.5 ms).
+    let sr = 48_000u32;
+    let mut base_l = synth_peaking_ir(f64::from(sr), 63.0, 9.0, 6.0, 16_384, 512);
+    let mut base_r = synth_peaking_ir(f64::from(sr), 63.0, 8.5, 6.0, 16_384, 512);
+    // Inject strong early reflection around 4.5 ms (~216 samples after direct arrival at 512)
+    base_l[512 + 216] += 0.45;
+    base_r[512 + 216] += 0.45;
+    let base_l_path = tmp.join("L_base.wav");
+    let base_r_path = tmp.join("R_base.wav");
+    write_mono_f32_wav(&base_l_path, sr, &base_l);
+    write_mono_f32_wav(&base_r_path, sr, &base_r);
+
+    // Synthesize improved candidate IRs (reflection attenuated + modal peak reduced).
+    let cand_l = synth_peaking_ir(f64::from(sr), 63.0, 3.0, 6.0, 16_384, 512);
+    let cand_r = synth_peaking_ir(f64::from(sr), 63.0, 3.0, 6.0, 16_384, 512);
+    let cand_l_path = tmp.join("L_cand.wav");
+    let cand_r_path = tmp.join("R_cand.wav");
+    write_mono_f32_wav(&cand_l_path, sr, &cand_l);
+    write_mono_f32_wav(&cand_r_path, sr, &cand_r);
+
+    let state_path = tmp.join("panel_experiment.json");
+    let geom_args = [
+        "--room-dims",
+        "4.2,5.0,2.6",
+        "--speaker-l",
+        "0.9,1.0,1.0",
+        "--speaker-r",
+        "3.3,1.0,1.0",
+        "--listener",
+        "2.1,3.2,1.0",
+    ];
+
+    // 1. Round 1 plan
+    let r1_out = Command::new(bin_path())
+        .args(["panel-experiment-plan", "--seed"])
+        .arg(&base_l_path)
+        .arg(&base_r_path)
+        .args(geom_args)
+        .args(["--state"])
+        .arg(&state_path)
+        .args(["--round", "1", "--max-candidates", "4", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        r1_out.status.success(),
+        "round 1 plan failed: {}",
+        String::from_utf8_lossy(&r1_out.stderr)
+    );
+    let r1_json: Value = serde_json::from_slice(&r1_out.stdout).unwrap();
+    assert_eq!(r1_json["panel_round"], 1);
+    let r1_cands = r1_json["candidates"].as_array().unwrap();
+    assert!(
+        r1_cands.len() >= 2,
+        "expected >= 2 candidates in round 1, got {}",
+        r1_cands.len()
+    );
+    let winner_id = r1_cands[0]["candidate_id"].as_str().unwrap().to_string();
+    let winner_loc: [f64; 3] = [
+        r1_cands[0]["location_m"][0].as_f64().unwrap(),
+        r1_cands[0]["location_m"][1].as_f64().unwrap(),
+        r1_cands[0]["location_m"][2].as_f64().unwrap(),
+    ];
+
+    // 2. Record improved candidate in round 1 so winner_candidate_id is set.
+    let rec_out = Command::new(bin_path())
+        .args(["panel-experiment-record", "--state"])
+        .arg(&state_path)
+        .args(["--candidate-id", &winner_id, "--baseline"])
+        .arg(&base_l_path)
+        .arg(&base_r_path)
+        .args(["--candidate"])
+        .arg(&cand_l_path)
+        .arg(&cand_r_path)
+        .args(geom_args)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        rec_out.status.success(),
+        "round 1 record failed: {}",
+        String::from_utf8_lossy(&rec_out.stderr)
+    );
+    let rec_json: Value = serde_json::from_slice(&rec_out.stdout).unwrap();
+    assert_eq!(rec_json["winner_candidate_id"], winner_id);
+
+    // 3. Re-running --round 1 or skipping to --round 3 without --force must fail and leave state intact.
+    for bad_round in ["1", "3"] {
+        let bad_out = Command::new(bin_path())
+            .args(["panel-experiment-plan", "--seed"])
+            .arg(&base_l_path)
+            .arg(&base_r_path)
+            .args(geom_args)
+            .args(["--state"])
+            .arg(&state_path)
+            .args(["--round", bad_round, "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            !bad_out.status.success(),
+            "expected --round {bad_round} without --force to fail"
+        );
+    }
+
+    // 4. Advancing to --round 2 carries over winner into placed_panels, archives round 1 results,
+    //    and excludes spots within 0.40 m of the placed panel.
+    let r2_out = Command::new(bin_path())
+        .args(["panel-experiment-plan", "--seed"])
+        .arg(&base_l_path)
+        .arg(&base_r_path)
+        .args(geom_args)
+        .args(["--state"])
+        .arg(&state_path)
+        .args(["--round", "2", "--max-candidates", "4", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        r2_out.status.success(),
+        "round 2 plan failed: {}",
+        String::from_utf8_lossy(&r2_out.stderr)
+    );
+    let r2_json: Value = serde_json::from_slice(&r2_out.stdout).unwrap();
+    assert_eq!(r2_json["panel_round"], 2);
+    let placed = r2_json["placed_panels"].as_array().unwrap();
+    assert_eq!(placed.len(), 1, "expected round 1 winner carried into placed_panels");
+    assert_eq!(placed[0]["candidate_id"], winner_id);
+
+    let completed = r2_json["completed_rounds"].as_array().unwrap();
+    assert_eq!(completed.len(), 1, "expected round 1 archived in completed_rounds");
+    assert_eq!(completed[0]["panel_round"], 1);
+    assert_eq!(completed[0]["winner_candidate_id"], winner_id);
+    assert_eq!(completed[0]["results"].as_array().unwrap().len(), 1);
+
+    for cand in r2_json["candidates"].as_array().unwrap() {
+        let dx = cand["location_m"][0].as_f64().unwrap() - winner_loc[0];
+        let dy = cand["location_m"][1].as_f64().unwrap() - winner_loc[1];
+        let dz = cand["location_m"][2].as_f64().unwrap() - winner_loc[2];
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        assert!(
+            dist >= 0.40 - 1e-9,
+            "round 2 candidate {} is only {dist:.3} m from placed panel {winner_id}",
+            cand["candidate_id"]
+        );
+    }
+
+    // 5. Passing --force allows explicitly resetting back to round 1.
+    let force_out = Command::new(bin_path())
+        .args(["panel-experiment-plan", "--seed"])
+        .arg(&base_l_path)
+        .arg(&base_r_path)
+        .args(geom_args)
+        .args(["--state"])
+        .arg(&state_path)
+        .args(["--round", "1", "--force", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        force_out.status.success(),
+        "--force reset failed: {}",
+        String::from_utf8_lossy(&force_out.stderr)
+    );
+    let force_json: Value = serde_json::from_slice(&force_out.stdout).unwrap();
+    assert_eq!(force_json["panel_round"], 1);
+    assert!(force_json["placed_panels"].as_array().unwrap().is_empty());
+
+    let _ = fs::remove_dir_all(&tmp);
+}

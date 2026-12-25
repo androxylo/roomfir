@@ -294,6 +294,35 @@ pub trait AcousticTransceiver {
     /// reaches the microphone stream (e.g., 1.55 s for `WasapiHardwareTransceiver`, E2-2, E3-9).
     /// Required (no silent 0.0 default) so wrapper transceivers cannot forget to forward it.
     fn lead_offset_s(&self) -> f64;
+
+    /// Negotiated hardware render sample rate in Hz, when the transceiver locks to a fixed
+    /// playback rate (such as WASAPI Exclusive). `None` means the transceiver adapts to any rate.
+    fn negotiated_render_rate_hz(&self) -> Option<u32> {
+        None
+    }
+}
+
+/// Refuse live convolution when the DAC's negotiated exclusive rate differs from the FIR's
+/// designed sample rate (otherwise every correction feature shifts in frequency).
+pub fn ensure_render_rate_matches_fir(render_rate_hz: u32, fir_rate_hz: u32) -> Result<(), String> {
+    if render_rate_hz != fir_rate_hz {
+        return Err(format!(
+            "negotiated DAC exclusive rate ({render_rate_hz} Hz) does not match profile FIR rate ({fir_rate_hz} Hz)"
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse live optimization when the DAC's negotiated exclusive rate is not one of the two
+/// native 8fS FIR rates (`352_800` or `384_000` Hz).
+pub fn ensure_render_rate_is_8fs(render_rate_hz: u32) -> Result<(), String> {
+    if !crate::TARGET_RATES_HZ.contains(&render_rate_hz) {
+        return Err(format!(
+            "negotiated DAC exclusive rate ({render_rate_hz} Hz) is not a supported 8fS FIR rate ({} or {} Hz)",
+            crate::TARGET_RATES_HZ[0], crate::TARGET_RATES_HZ[1]
+        ));
+    }
+    Ok(())
 }
 
 /// Validate that a hardware capture duration fits cleanly within `audiophile-player-capture`'s 120 s hard limit
@@ -379,6 +408,10 @@ impl AcousticTransceiver for WasapiHardwareTransceiver {
 
     fn capture_rate_hz(&self) -> u32 {
         self.capture.sample_rate_hz()
+    }
+
+    fn negotiated_render_rate_hz(&self) -> Option<u32> {
+        Some(self.render_rate_hz)
     }
 
     fn lead_offset_s(&self) -> f64 {
@@ -580,6 +613,9 @@ pub struct SimulatedRoomTransceiver {
     pub h3_coeff: f64,
     /// Optional artificial clipping multiplier (`> 1.0` forces overs in capture).
     pub capture_gain: f64,
+    /// Optional fixed negotiated DAC render rate in Hz (for simulating non-8fS or rate-mismatched
+    /// hardware DACs in automated tests). `None` adapts to any requested render rate.
+    pub negotiated_render_rate_hz: Option<u32>,
 }
 
 impl SimulatedRoomTransceiver {
@@ -594,7 +630,15 @@ impl SimulatedRoomTransceiver {
             h2_coeff: 0.0,
             h3_coeff: 0.0,
             capture_gain: 1.0,
+            negotiated_render_rate_hz: None,
         }
+    }
+
+    /// Lock this simulated transceiver to a fixed negotiated DAC render rate (e.g. `192_000` Hz)
+    /// to test rate-mismatch rejection without live hardware.
+    pub fn with_negotiated_render_rate(mut self, rate_hz: u32) -> Self {
+        self.negotiated_render_rate_hz = Some(rate_hz);
+        self
     }
 }
 
@@ -608,6 +652,10 @@ impl AcousticTransceiver for SimulatedRoomTransceiver {
 
     fn capture_rate_hz(&self) -> u32 {
         self.sample_rate_hz
+    }
+
+    fn negotiated_render_rate_hz(&self) -> Option<u32> {
+        self.negotiated_render_rate_hz
     }
 
     fn play_and_capture(
@@ -725,6 +773,9 @@ pub fn run_verification_session<T: AcousticTransceiver>(
     stop_flag: &AtomicBool,
 ) -> Result<CapturedSession, String> {
     cfg.verify.validate()?;
+    if let Some(neg_rate) = transceiver.negotiated_render_rate_hz() {
+        ensure_render_rate_matches_fir(neg_rate, render_rate_hz)?;
+    }
     if !cfg.playback_gain_db.is_finite()
         || cfg.playback_gain_db > 0.0
         || cfg.playback_gain_db < -40.0

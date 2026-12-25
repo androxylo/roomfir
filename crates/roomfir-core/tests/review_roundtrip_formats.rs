@@ -710,6 +710,7 @@ fn sample_panel_experiment(metric: f64, text: &str) -> PanelExperiment {
         }],
         winner_candidate_id: None,
         placed_panels: vec![],
+        completed_rounds: vec![],
         protocol_guidance: text.into(),
     }
 }
