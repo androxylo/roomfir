@@ -32,7 +32,7 @@ Measurement-driven **room-correction FIR filter generator** and **passive loudsp
 | Build from source (Win / macOS / Linux) | `cargo install roomfir --locked` (Rust 1.88+; MSVC Build Tools on Windows) | Available |
 | `mise` | `mise use -g ubi:androxylo/roomfir` | Available (Windows) |
 | winget | `winget install --id androxylo.RoomFIR -e` | Coming soon |
-| Scoop | `scoop bucket add androxylo https://github.com/androxylo/scoop-bucket`; `scoop install androxylo/roomfir` | Coming soon |
+| Scoop | `scoop bucket add androxylo https://github.com/androxylo/scoop-bucket`; `scoop install androxylo/roomfir` | Available |
 
 ## Quick start
 

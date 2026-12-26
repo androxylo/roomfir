@@ -7,8 +7,8 @@
     "git": "git"
   },
   "notes": [
-    "Run 'roomfir init --demo' for a zero-hardware walkthrough, or 'roomfir doctor' to check your setup.",
-    "Docs: 'roomfir docs' or https://github.com/androxylo/roomfir/tree/main/docs"
+    "Run 'roomfir config-init --out roomfir.toml' to generate a config, or 'roomfir --help' to list commands.",
+    "Docs: https://github.com/androxylo/roomfir/tree/main/docs"
   ],
   "architecture": {
     "64bit": {
