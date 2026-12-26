@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: androxylo.RoomFIR
-PackageVersion: 0.3.4
+PackageVersion: 0.3.5
 PackageLocale: en-US
 Publisher: androxylo
 PublisherUrl: https://github.com/androxylo/roomfir
@@ -18,6 +18,6 @@ Tags:
   - room-correction
   - crossover
   - mcp
-ReleaseNotesUrl: https://github.com/androxylo/roomfir/releases/tag/v0.3.4
+ReleaseNotesUrl: https://github.com/androxylo/roomfir/releases/tag/v0.3.5
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

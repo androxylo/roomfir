@@ -1,11 +1,11 @@
 {
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Measurement-driven room-correction FIR filter generator (352.8/384 kHz) and passive loudspeaker crossover design suite (CLI + MCP server).",
   "homepage": "https://github.com/androxylo/roomfir",
   "license": "GPL-3.0-or-later",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/androxylo/roomfir/releases/download/v0.3.4/roomfir-v0.3.4-win-x64.zip",
+      "url": "https://github.com/androxylo/roomfir/releases/download/v0.3.5/roomfir-v0.3.5-win-x64.zip",
       "hash": "REPLACE_WITH_SHA256_FROM_SHA256SUMS"
     }
   },
