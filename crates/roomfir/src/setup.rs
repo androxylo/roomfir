@@ -21,32 +21,17 @@ const THIRD_PARTY_LICENSES: &str = include_str!("../THIRD-PARTY-LICENSES.txt");
 const EMBEDDED_DOCS: &[(&str, &str)] = &[
     (
         "getting-started",
-        include_str!("../../../docs/getting-started.md"),
+        include_str!("../docs/getting-started.md"),
     ),
     (
         "room-correction",
-        include_str!("../../../docs/room-correction.md"),
+        include_str!("../docs/room-correction.md"),
     ),
-    (
-        "cli-reference",
-        include_str!("../../../docs/cli-reference.md"),
-    ),
-    (
-        "configuration",
-        include_str!("../../../docs/configuration.md"),
-    ),
-    (
-        "mcp-reference",
-        include_str!("../../../docs/mcp-reference.md"),
-    ),
-    (
-        "architecture",
-        include_str!("../../../docs/architecture.md"),
-    ),
-    (
-        "crossover",
-        include_str!("../../../docs/crossover/user-guide.md"),
-    ),
+    ("cli-reference", include_str!("../docs/cli-reference.md")),
+    ("configuration", include_str!("../docs/configuration.md")),
+    ("mcp-reference", include_str!("../docs/mcp-reference.md")),
+    ("architecture", include_str!("../docs/architecture.md")),
+    ("crossover", include_str!("../docs/crossover/user-guide.md")),
 ];
 
 #[derive(Debug, Clone, Serialize)]

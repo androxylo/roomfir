@@ -15,7 +15,7 @@ readme = "README.md"
 keywords = ["audio", "diy", "fir", "room-correction", "crossover"]
 categories = ["multimedia::audio", "command-line-utilities"]
 rust-version.workspace = true
-include = ["/src/**", "/README.md", "/LICENSE", "/THIRD-PARTY-LICENSES.txt"]
+include = ["/src/**", "/docs/**", "/README.md", "/LICENSE", "/THIRD-PARTY-LICENSES.txt"]
 # --- end crates.io metadata ---
 
 [[bin]]
