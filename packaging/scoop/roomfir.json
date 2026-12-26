@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/androxylo/roomfir/releases/download/v0.3.5/roomfir-v0.3.5-win-x64.zip",
-      "hash": "REPLACE_WITH_SHA256_FROM_SHA256SUMS"
+      "hash": "236fe055f1a1ab74aeed67ce8405e5ae3ce15b8af12c774563f647d94a5295f6"
     }
   },
   "bin": "roomfir.exe",
