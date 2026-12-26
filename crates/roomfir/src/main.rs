@@ -301,7 +301,7 @@ enum Commands {
         /// Optional TOML config override (defaults to config embedded in profile.yaml).
         #[arg(long)]
         config: Option<PathBuf>,
-        /// Optional directory for verify_report.{md,json} and rew/ overlays (defaults to --profile).
+        /// Optional directory for verify_report.{md,json} and overlays/ (defaults to --profile).
         #[arg(short, long)]
         out: Option<PathBuf>,
         /// Optional substring filter for the WASAPI Exclusive DAC render device.

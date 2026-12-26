@@ -2405,7 +2405,8 @@ fn import_mapping_item_schema() -> Value {
         "type": "object",
         "required": ["side", "kind", "active_ways", "position"],
         "properties": {
-            "rew_index": { "type": "integer", "minimum": 0, "default": 0 },
+            "entry_index": { "type": "integer", "minimum": 0, "default": 0, "description": "0-based entry index inside a multi-measurement .mdat file." },
+            "rew_index": { "type": "integer", "minimum": 0, "default": 0, "description": "Deprecated alias for entry_index." },
             "side": { "type": "string", "enum": ["left", "right"] },
             "state": { "type": "string", "description": "State ID Sxxxx (required for networked kinds, omitted for networkless)." },
             "session": { "type": "string" },

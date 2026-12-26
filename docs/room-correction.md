@@ -72,7 +72,7 @@ The output directory (default `./filters`, so the latest filters keep stable nam
 | `curve.csv` | Correction curve |
 | `peak_expansion.csv` | 31-band transient peak-expansion stress contract |
 | `report.md` | Design report |
-| `rew/*.txt` | REW-importable overlays |
+| `overlays/*.txt` | FR overlay text files (importable by REW) |
 
 ## Verify (offline)
 
@@ -116,7 +116,7 @@ Live sweeps are played through `audiophile-player-output-win` (WASAPI Exclusive)
 | T9 | Headroom and playback overs |
 | C9 | Aggregate verdict; the exit code is `0` on PASS and `3` on failure |
 
-Tolerances come from `[verify]` (`t1_bypass_tol_db`, `t6_lr_level_tol_db`, ...). Results are published atomically as `verify_report.json`, `verify_report.md`, vector SVG charts and `rew/` overlays in `--out` (default: the profile directory).
+Tolerances come from `[verify]` (`t1_bypass_tol_db`, `t6_lr_level_tol_db`, ...). Results are published atomically as `verify_report.json`, `verify_report.md`, vector SVG charts and `overlays/` files in `--out` (default: the profile directory).
 
 ## Optimizer
 

@@ -78,7 +78,7 @@ pub struct SourceEntrySummary {
 #[serde(deny_unknown_fields)]
 pub struct ImportMappingItem {
     /// Entry index inside `.mdat` (defaults to 0 for single-entry files).
-    #[serde(default)]
+    #[serde(default, rename = "entry_index", alias = "rew_index")]
     pub rew_index: usize,
     pub side: Side,
     #[serde(default)]

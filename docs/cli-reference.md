@@ -77,12 +77,12 @@ Inspects REW measurements (`.mdat`, mono IR `.wav`, FR `.txt`): resonances, deca
 
 | Flag | Default | Description |
 |---|---|---|
-| `-o, --out <dir>` | `captures/latest` | Writes `L_umik.wav`, `R_umik.wav`, `capture_report.json` |
+| `-o, --out <dir>` | `captures/latest` | Writes `L_mic.wav`, `R_mic.wav`, `capture_report.json` |
 | `--start-hz` / `--end-hz` | 20 / 20000 | Sweep range |
 | `--level-dbfs` | -10 | Sweep level |
 | `--duration <s>` | 3.5 | Sweep duration |
 | `--playback-gain-db` | -3 | Headroom gain, must be ≤ 0 |
-| `--force` | off | Overwrite existing `L_umik.wav`/`R_umik.wav` in `--out` |
+| `--force` | off | Overwrite existing `L_mic.wav`/`R_mic.wav` (or legacy `L_umik.wav`/`R_umik.wav`) in `--out` |
 | plus | | `--dac`, `--mic`, calibration, `--mic-angle`, `--position-label`, `--position`, geometry, `--confirm-playback`, `--json` |
 
 ### `verify`
@@ -97,7 +97,7 @@ Inspects REW measurements (`.mdat`, mono IR `.wav`, FR `.txt`): resonances, deca
 |---|---|---|
 | `--profile <dir>` | `filters` | `ap.room_profile` directory under test |
 | `--seed <files>...` | from `profile.yaml` | Seed measurement file(s) |
-| `-o, --out <dir>` | profile dir | Where `verify_report.{md,json}` and `rew/` go |
+| `-o, --out <dir>` | profile dir | Where `verify_report.{md,json}` and `overlays/` go |
 | `--simulate-seed` | off | Deterministic simulation instead of hardware |
 | `--confirm-playback` | off | Required for live sweeps |
 | `--through-player` | off | Tier B: full audiophile_player pipeline |

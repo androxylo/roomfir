@@ -20,7 +20,7 @@ roomfir/
 | `target` | Target curves, including the adaptive target |
 | `design` | Time alignment, Kirkeby inversion, null guard, FIR synthesis at 352.8 and 384 kHz, the closed-loop optimizer |
 | `measure` | Sweep generation, deconvolution, measurement planning, capture sessions |
-| `report` | Criteria C1-C9, acoustic verification, geometry advisor, panel experiments, peak expansion, REW export, room report and SVG charts |
+| `report` | Criteria C1-C9, acoustic verification, geometry advisor, panel experiments, peak expansion, FR overlay export, room report and SVG charts |
 | `xover` | The crossover suite, below |
 
 ### `xover` modules

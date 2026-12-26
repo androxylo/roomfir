@@ -1,7 +1,7 @@
 {
   "title": "Speakers & Room Acoustic Report",
   "dac_name": "Simulated DAC (loopback)",
-  "mic_name": "Simulated UMIK-1 (loopback)",
+  "mic_name": "Simulated measurement mic (loopback)",
   "mic_angle_deg": 90.0,
   "cal_source_name": "7211809_90deg.txt",
   "playback_tier": "tier_b_full_player_pipeline",
@@ -927,7 +927,7 @@
     {
       "id": "T1",
       "passed": true,
-      "summary": "bypass vs seed REW max err (40-10k Hz) = 0.00 dB (<=2.00 dB)"
+      "summary": "bypass vs seed measurement max err (40-10k Hz) = 0.00 dB (<=2.00 dB)"
     },
     {
       "id": "T2/C8",

@@ -1,6 +1,6 @@
 # Speakers &amp; Room Acoustic Report
 
-> **Measurement Setup:** DAC `Simulated DAC (loopback)` · Mic `Simulated UMIK-1 (loopback)` (90° listening position, cal `7211809_90deg.txt`) · Path `tier_b_full_player_pipeline` · Max Boost `G_c = 4.07 dB`
+> **Measurement Setup:** DAC `Simulated DAC (loopback)` · Mic `Simulated measurement mic (loopback)` (90° listening position, cal `7211809_90deg.txt`) · Path `tier_b_full_player_pipeline` · Max Boost `G_c = 4.07 dB`
 > **Active FIR Profile Hash:** `fnv1a128:95d3580bb0cad427fa5dd60f227af1c0`
 
 ## 1. Detected Speaker Topology & Low-Frequency Capabilities
@@ -107,7 +107,7 @@ Room resonances are cross-validated across **four independent acoustic methods**
 
 | Check | Status | Summary |
 |---|:---:|---|
-| `T1` | PASS | bypass vs seed REW max err (40-10k Hz) = 0.00 dB (<=2.00 dB) |
+| `T1` | PASS | bypass vs seed measurement max err (40-10k Hz) = 0.00 dB (<=2.00 dB) |
 | `T2/C8` | FAIL | acoustic active vs target: above 250 Hz = 5.32 dB (<=1.00), below = 6.41 dB (<=2.00), 1/24-oct = 11.68 dB [174 guarded bins] |
 | `T3` | PASS | realized delta (active-bypass) vs predicted FIR RMS = 0.79 dB (<=1.50 dB) |
 | `T4/C5` | PASS | acoustic pre-ringing = -26.1 dB (<=-20.0 dB), median excess GD = 0.80 ms (<=6.0 ms) |

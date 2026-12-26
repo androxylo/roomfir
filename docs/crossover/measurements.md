@@ -41,7 +41,7 @@ sweep: { start_hz: 10, end_hz: 24000, length_s: 6 }
 mounting: null                       # in_cabinet | baffle | bench (naked/probe only)
 probe: null                          # { R: 10R, measured: 9.96R } for naked_probe
 fir: null                            # FIR id when verifying a matched pair
-source: { file: raw/3f9a...e1.mdat, sha256: 3f9a...e1, rew_index: 7, original_name: "S4 null tw normal 1m", format: mdat }
+source: { file: raw/3f9a...e1.mdat, sha256: 3f9a...e1, entry_index: 7, original_name: "S4 null tw normal 1m", format: mdat }
 mic: { cal: embedded, angle_deg: 0 }
 conditions: { temp_c: 22.5, grille: off, notes: "" }
 repeat_of: null                      # set for repeatability captures
@@ -59,11 +59,11 @@ Supported sources: REW `.mdat` (one file often holds a whole session), mono IR `
 
 ```powershell
 roomfir xo import --project my-2way session.mdat --mappings-json '[
-  {"rew_index":7,"side":"left","state":"S0004","kind":"null_reverse","active_ways":["woofer","tweeter"],
+  {"entry_index":7,"side":"left","state":"S0004","kind":"null_reverse","active_ways":["woofer","tweeter"],
    "polarity_override":{"tweeter":"normal"},"crossover":"X1","position":"P1"}]'
 ```
 
-Mapping fields: `rew_index` (default 0), `side` and `position` and `kind` and `active_ways` (required), `state`, `session`, `inactive_handling`, `polarity_override`, `crossover`, `angle`, `drive`, `timing`, `gating`, `mounting`, `probe`, `fir`, `conditions`, `repeat_of`.
+Mapping fields: `entry_index` (default 0; legacy alias `rew_index`), `side` and `position` and `kind` and `active_ways` (required), `state`, `session`, `inactive_handling`, `polarity_override`, `crossover`, `angle`, `drive`, `timing`, `gating`, `mounting`, `probe`, `fir`, `conditions`, `repeat_of`.
 
 Imports copy the file into `raw/`, hash it, write `meta.yaml`, compute the digest immediately and reconcile the problems ledger. Tweeter-only measurements are subject to the [D11 rules](#tweeter-safety-d11) on import.
 
@@ -143,4 +143,4 @@ Naked sweeps play several roles:
 
 ## Repeatability and caching
 
-When two measurements share state, position, drive and kind and one is marked `repeat_of`, roomfir computes a per-band σ (RMS difference / √2) and stores it in `project.yaml` under `measurement.repeatability.<side>.<position>` as `static` (mic untouched) and `repositioned` (mic removed and replaced). Digests are cached by `(source_sha256, rew_index, digest_version, analysis_config_sha)`; refresh stale digests with `xo_digest_refresh`. See [Evaluation](evaluation.md#significance-and-repeatability).
+When two measurements share state, position, drive and kind and one is marked `repeat_of`, roomfir computes a per-band σ (RMS difference / √2) and stores it in `project.yaml` under `measurement.repeatability.<side>.<position>` as `static` (mic untouched) and `repositioned` (mic removed and replaced). Digests are cached by `(source_sha256, entry_index, digest_version, analysis_config_sha)`; refresh stale digests with `xo_digest_refresh`. See [Evaluation](evaluation.md#significance-and-repeatability).

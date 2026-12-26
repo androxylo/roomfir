@@ -257,7 +257,7 @@ pub struct CaptureArgs {
     pub duration_s: Option<f64>,
     pub playback_gain_db: f64,
     pub confirm_playback: bool,
-    /// Overwrite existing `L_umik.wav`/`R_umik.wav` in `out_dir`.
+    /// Overwrite existing `L_mic.wav`/`R_mic.wav` (or legacy `L_umik.wav`/`R_umik.wav`) in `out_dir`.
     pub force: bool,
 }
 
@@ -1189,7 +1189,7 @@ pub fn format_verify_acoustic_human(out: &VerifyAcousticOutput) -> String {
 
 /// Capture calibrated, sample-locked Left & Right room impulse responses directly from live
 /// WASAPI Exclusive DAC + UMIK-1 (`[WASAPI Exclusive]`) in one continuous stream, saving
-/// `L_umik.wav`, `R_umik.wav`, and `capture_report.json` ready for `roomfir design --timing-ref`.
+/// `L_mic.wav`, `R_mic.wav`, and `capture_report.json` ready for `roomfir design --timing-ref`.
 pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
     if !args.playback_gain_db.is_finite()
         || args.playback_gain_db > 0.0

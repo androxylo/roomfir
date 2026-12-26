@@ -40,7 +40,7 @@ cargo run --release -- inspect path/to/rs225_2.mdat
 cargo run --release -- design path/to/rs225_2.mdat
 ```
 
-This writes a stable-named bundle into `./filters` (change with `--out`): `ir_352800.f64.wav`, `ir_384000.f64.wav`, `profile.yaml`, `curve.csv`, `peak_expansion.csv`, `report.md` and `rew/*.txt` overlays. The design is staged and checked against criteria C1-C7 before it replaces the live files. If a criterion fails, the live filters are not overwritten and the exit code is `3` unless you pass `--allow-fail`.
+This writes a stable-named bundle into `./filters` (change with `--out`): `ir_352800.f64.wav`, `ir_384000.f64.wav`, `profile.yaml`, `curve.csv`, `peak_expansion.csv`, `report.md` and `overlays/*.txt` overlays. The design is staged and checked against criteria C1-C7 before it replaces the live files. If a criterion fails, the live filters are not overwritten and the exit code is `3` unless you pass `--allow-fail`.
 
 ### 3. Verify the filter
 
