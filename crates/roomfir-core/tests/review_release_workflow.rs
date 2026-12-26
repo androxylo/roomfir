@@ -72,8 +72,8 @@ fn review_rf_rel2_player_crates_come_from_crates_io_not_a_sibling_checkout() {
         "release.yml must guard --clobber with ALLOW_CLOBBER"
     );
     assert!(
-        publish.contains("PLAYER_SHA"),
-        "release.yml must record the audiophile-player crate version (PLAYER_SHA) in release notes"
+        publish.contains("PLAYER_VERSION"),
+        "release.yml must record the audiophile-player crate version (PLAYER_VERSION) in release notes"
     );
 }
 

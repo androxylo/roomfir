@@ -24,7 +24,13 @@ You give it REW measurements (`.mdat`); it designs long FIR filters, checks them
 
 ## Install
 
-Prerequisites: Rust 1.88 or newer; on Windows, the MSVC build tools.
+**Windows 10/11 x64 (no compiler required):** download [roomfir-win-x64.zip](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-win-x64.zip), unzip, and run `roomfir.exe` (static-CRT build; no VC++ Redistributable required). Or install the prebuilt binary with:
+
+```sh
+cargo binstall roomfir
+```
+
+**Build from source (Windows / macOS / Linux)** — prerequisites: Rust 1.88 or newer; on Windows, the MSVC build tools:
 
 ```sh
 cargo install roomfir --locked
@@ -71,11 +77,9 @@ Crossover tools need a projects root. On Windows it defaults to `%USERPROFILE%\s
 [convolution]
 enabled = true
 dir = 'C:\path\to\filters'
-file_352800 = 'C:\path\to\filters\ir_352800.f64.wav'
-file_384000 = 'C:\path\to\filters\ir_384000.f64.wav'
 ```
 
-`dir` alone is enough for auto-discovery; the per-rate `file_*` keys select explicit files.
+`dir` alone is recommended — Audiophile Player automatically selects the newest rate-matched filter WAV per track. (Explicit `file_352800` / `file_384000` keys take precedence over `dir`, so pinning them can leave a stale format active after redesigning.)
 
 `mqa-detector` is a separate, independent tool (no shared crates) that audits the FLAC library the player plays.
 

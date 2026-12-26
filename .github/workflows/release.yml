@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   build-and-test:
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 30
     permissions:
       contents: read
@@ -39,8 +39,9 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
-      player_sha: ${{ steps.meta.outputs.player_sha }}
+      player_version: ${{ steps.meta.outputs.player_version }}
       zip_name: ${{ steps.pkg.outputs.zip_name }}
+      latest_zip_name: ${{ steps.pkg.outputs.latest_zip_name }}
     steps:
       - name: Checkout roomfir
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -96,17 +97,18 @@ jobs:
           if ($lock -notmatch '(?m)^name = "audiophile-player-core"\r?\nversion = "([^"]+)"') {
             throw "audiophile-player-core missing from Cargo.lock"
           }
-          $apSha = "audiophile-player-* $($Matches[1]) (crates.io)"
+          $apVer = "audiophile-player-* $($Matches[1]) (crates.io)"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$ver"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "tag=$tag"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "prerelease=$($isPrerelease.ToString().ToLowerInvariant())"
-          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "player_sha=$apSha"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "player_version=$apVer"
 
       - name: Run release workspace tests (hardware-free)
         working-directory: roomfir
         shell: pwsh
         run: |
           cargo test --release --workspace --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo test failed with $LASTEXITCODE" }
 
       - name: Build release binary & package Windows x64 zip
         id: pkg
@@ -115,38 +117,122 @@ jobs:
         env:
           REL_VER: ${{ steps.meta.outputs.version }}
           REL_TAG: ${{ steps.meta.outputs.tag }}
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           cargo build --release --bin roomfir --locked
           if ($LASTEXITCODE -ne 0) { throw "cargo build failed with $LASTEXITCODE" }
 
+          # Verify static CRT (+crt-static): reject VCRUNTIME140.dll and api-ms-win-crt-* imports.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (-not (Test-Path -LiteralPath $vswhere)) {
+            throw "vswhere.exe not found at $vswhere; cannot verify static CRT (+crt-static) linkage!"
+          }
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsPath) {
+            throw "vswhere failed to locate Visual Studio C++ Build Tools (exit $LASTEXITCODE)"
+          }
+          $dumpbin = Get-ChildItem -LiteralPath (Join-Path $vsPath "VC\Tools\MSVC") -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\Hostx64\\x64\\dumpbin\.exe$' } |
+            Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe not found under $vsPath" }
+          $deps = (& $dumpbin.FullName /dependents "target\release\roomfir.exe") -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /dependents failed with $LASTEXITCODE" }
+          if ($deps -match '(?i)(vcruntime140|api-ms-win-crt-)') {
+            throw "roomfir.exe dynamically links CRT runtime DLLs; static CRT (+crt-static) failed!`n$deps"
+          }
+
           $tag = $env:REL_TAG
           $zipName = "roomfir-$tag-win-x64.zip"
+          $latestZipName = "roomfir-win-x64.zip"
           $stage = "dist\stage\roomfir-$tag-win-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
           Copy-Item -Force "target\release\roomfir.exe" "$stage\roomfir.exe"
           Copy-Item -Force "roomfir.example.toml" "$stage\roomfir.example.toml"
           Copy-Item -Force "README.md" "$stage\README.md"
-          if (Test-Path "docs") {
-            Copy-Item -Recurse -Force "docs" "$stage\docs"
-          }
-          if (Test-Path "samples") {
-            Copy-Item -Recurse -Force "samples" "$stage\samples"
-          }
           if (Test-Path "LICENSE") {
             Copy-Item -Force "LICENSE" "$stage\LICENSE"
           }
 
+          # Curated user-facing docs only (excludes docs\design\ and internal project plan docs).
+          $docsStage = Join-Path $stage "docs"
+          $xoDocsStage = Join-Path $docsStage "crossover"
+          New-Item -ItemType Directory -Force -Path $xoDocsStage | Out-Null
+          foreach ($doc in @("index.md", "getting-started.md", "room-correction.md", "configuration.md", "cli-reference.md", "mcp-reference.md", "architecture.md")) {
+            Copy-Item -Force (Join-Path "docs" $doc) (Join-Path $docsStage $doc)
+          }
+          foreach ($xoDoc in @("user-guide.md", "yaml-language.md", "measurements.md", "evaluation.md", "simulation.md")) {
+            Copy-Item -Force (Join-Path "docs\crossover" $xoDoc) (Join-Path $xoDocsStage $xoDoc)
+          }
+
+          if (Test-Path "samples") {
+            Copy-Item -Recurse -Force "samples" "$stage\samples"
+          }
+
+          # Generate THIRD-PARTY-LICENSES.txt for all third-party crates linked into roomfir.exe.
+          $metaJson = cargo metadata --format-version 1 --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed with $LASTEXITCODE" }
+          $meta = $metaJson | ConvertFrom-Json
+          $wsMemberIds = [System.Collections.Generic.HashSet[string]]::new()
+          foreach ($id in $meta.workspace_members) { [void]$wsMemberIds.Add($id) }
+
+          $sb = New-Object System.Text.StringBuilder
+          [void]$sb.AppendLine("RoomFIR v$($env:REL_VER) - Third-Party Rust Crate Licenses & Notices")
+          [void]$sb.AppendLine("==============================================================")
+          [void]$sb.AppendLine("")
+          [void]$sb.AppendLine("RoomFIR itself is licensed under GPL-3.0-or-later (see LICENSE).")
+          [void]$sb.AppendLine("The following third-party Rust crates are linked into roomfir.exe:")
+          [void]$sb.AppendLine("")
+
+          $thirdParty = $meta.packages | Where-Object { -not $wsMemberIds.Contains($_.id) } | Sort-Object name, version
+          foreach ($pkg in $thirdParty) {
+            $lic = if ($pkg.license) { $pkg.license } else { "(see crate manifest)" }
+            $repo = if ($pkg.repository) { $pkg.repository } else { "(no repository listed)" }
+            [void]$sb.AppendLine("------------------------------------------------------------------------")
+            [void]$sb.AppendLine("$($pkg.name) $($pkg.version)")
+            [void]$sb.AppendLine("License   : $lic")
+            [void]$sb.AppendLine("Repository: $repo")
+            $crateDir = Split-Path -Parent $pkg.manifest_path
+            $licFiles = @(Get-ChildItem -LiteralPath $crateDir -File -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)' } |
+              Sort-Object Name)
+            if ($licFiles.Count -gt 0) {
+              foreach ($lf in $licFiles) {
+                [void]$sb.AppendLine("")
+                [void]$sb.AppendLine("--- $($lf.Name) ---")
+                [void]$sb.AppendLine((Get-Content -LiteralPath $lf.FullName -Raw).Trim())
+              }
+            }
+            [void]$sb.AppendLine("")
+          }
+          Set-Content -LiteralPath (Join-Path $stage "THIRD-PARTY-LICENSES.txt") -Value $sb.ToString() -Encoding UTF8
+
+          # Verify staging hygiene before archiving.
+          if (Test-Path -LiteralPath (Join-Path $stage "docs\design")) {
+            throw "Internal docs\design directory must not be packaged in release zip"
+          }
+          $forbiddenExts = @(".pdb", ".cer", ".pfx", ".pvk", ".key", ".pem")
+          $forbidden = Get-ChildItem -Recurse -File -LiteralPath $stage | Where-Object { $_.Extension.ToLowerInvariant() -in $forbiddenExts }
+          if ($forbidden) {
+            throw "Forbidden files found in release staging dir: $(($forbidden | ForEach-Object FullName) -join ', ')"
+          }
+
           $zipPath = "dist\$zipName"
+          $latestZipPath = "dist\$latestZipName"
           if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          if (Test-Path $latestZipPath) { Remove-Item -Force $latestZipPath }
           Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal
+          Copy-Item -Force $zipPath $latestZipPath
 
           $hash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
           Set-Content -LiteralPath "$zipPath.sha256" -Value "$hash  $zipName" -Encoding ASCII
-          Set-Content -LiteralPath "dist\SHA256SUMS" -Value "$hash  $zipName" -Encoding ASCII
+          Set-Content -LiteralPath "$latestZipPath.sha256" -Value "$hash  $latestZipName" -Encoding ASCII
+          $shaLines = @("$hash  $zipName", "$hash  $latestZipName")
+          Set-Content -LiteralPath "dist\SHA256SUMS" -Value ($shaLines -join "`n") -Encoding ASCII
           Remove-Item -Recurse -Force "dist\stage"
 
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "zip_name=$zipName"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "latest_zip_name=$latestZipName"
 
       - name: Upload packaged release artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -169,9 +255,6 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-
       - name: Test roomfir workspace on Linux
         run: cargo test --workspace --locked
 
@@ -180,7 +263,8 @@ jobs:
 
   publish-release:
     needs: [build-and-test, verify-linux]
-    runs-on: windows-latest
+    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: windows-2025
     timeout-minutes: 15
     permissions:
       contents: write
@@ -198,6 +282,7 @@ jobs:
         with:
           subject-path: |
             dist/${{ needs.build-and-test.outputs.zip_name }}
+            dist/${{ needs.build-and-test.outputs.latest_zip_name }}
 
       - name: Create or update GitHub Release
         shell: pwsh
@@ -206,21 +291,30 @@ jobs:
           REL_TAG: ${{ needs.build-and-test.outputs.tag }}
           REL_VER: ${{ needs.build-and-test.outputs.version }}
           IS_PRERELEASE: ${{ needs.build-and-test.outputs.prerelease }}
-          PLAYER_SHA: ${{ needs.build-and-test.outputs.player_sha }}
+          PLAYER_VERSION: ${{ needs.build-and-test.outputs.player_version }}
           ALLOW_CLOBBER: ${{ inputs.allow_clobber }}
           ZIP_NAME: ${{ needs.build-and-test.outputs.zip_name }}
+          LATEST_ZIP_NAME: ${{ needs.build-and-test.outputs.latest_zip_name }}
         run: |
           $tag = $env:REL_TAG
           $ver = $env:REL_VER
           $zipPath = Join-Path "dist" $env:ZIP_NAME
+          $latestZipPath = Join-Path "dist" $env:LATEST_ZIP_NAME
           $assets = @(
             $zipPath,
             ($zipPath + ".sha256"),
+            $latestZipPath,
+            ($latestZipPath + ".sha256"),
             "dist\SHA256SUMS"
           )
 
           $noteLines = @(
             "## RoomFIR $tag (Windows x64)",
+            '',
+            '### Which file?',
+            "- **Download [$($env:ZIP_NAME)](https://github.com/androxylo/roomfir/releases/download/$tag/$($env:ZIP_NAME))** (unzip and run ``roomfir.exe``). ``$($env:LATEST_ZIP_NAME)`` is the identical version-less copy for stable links.",
+            '- Built with static CRT (``+crt-static``): no VC++ Redistributable or Rust toolchain required.',
+            '- Unsigned binary: Windows SmartScreen may show "Windows protected your PC" — click **More info -> Run anyway**. Checksums are in ``SHA256SUMS`` and attested via GitHub Build Provenance.',
             '',
             'Measurement-driven 8fS (`352.8 / 384 kHz`) stereo FIR room-correction generator, closed-loop acoustic self-verifier, recursive optimizer, room-geometry modal/SBIR/treatment advisor, and AI-ready MCP stdio server.',
             '',
@@ -234,13 +328,14 @@ jobs:
             '',
             '### Build Provenance',
             "- ``roomfir``: ``$($env:GITHUB_SHA)``",
-            "- audiophile_player crates: ``$($env:PLAYER_SHA)``",
+            "- audiophile_player crates: ``$($env:PLAYER_VERSION)``",
             '',
             '### Release Assets',
             '| Asset | Contents |',
             '|---|---|',
-            "| ``$($env:ZIP_NAME)`` | Standalone Windows x64 ``roomfir.exe``, ``roomfir.example.toml``, ``README.md``, ``docs/``, ``samples/``, and ``LICENSE`` |",
-            "| ``$($env:ZIP_NAME).sha256`` / ``SHA256SUMS`` | SHA-256 checksum (also attested via GitHub Build Provenance) |",
+            "| ``$($env:ZIP_NAME)`` | Standalone static-CRT Windows x64 ``roomfir.exe``, ``roomfir.example.toml``, ``README.md``, curated ``docs/``, ``samples/``, ``LICENSE``, and ``THIRD-PARTY-LICENSES.txt`` |",
+            "| ``$($env:LATEST_ZIP_NAME)`` | Identical version-less copy for stable ``releases/latest/download/`` links |",
+            "| ``$($env:ZIP_NAME).sha256`` / ``$($env:LATEST_ZIP_NAME).sha256`` / ``SHA256SUMS`` | SHA-256 checksums (also attested via GitHub Build Provenance) |",
             '',
             'Verify provenance with GitHub CLI:',
             '```powershell',
@@ -253,7 +348,7 @@ jobs:
           $repo = $env:GITHUB_REPOSITORY
           $prereleaseArgs = @()
           if ($env:IS_PRERELEASE -eq 'true') {
-            $prereleaseArgs += '--prerelease'
+            $prereleaseArgs += @('--prerelease', '--latest=false')
           }
 
           $viewJson = gh release view $tag --repo $repo --json assets 2>$null
@@ -282,7 +377,7 @@ jobs:
 
   publish-crates:
     needs: [build-and-test, publish-release]
-    if: ${{ needs.build-and-test.outputs.prerelease != 'true' && (github.event_name == 'push' || inputs.publish_crates) }}
+    if: ${{ needs.build-and-test.outputs.prerelease != 'true' && (github.event_name == 'push' || inputs.publish_crates) && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # crates.io Trusted Publishing (OIDC): no long-lived CARGO_REGISTRY_TOKEN secret. Configure each

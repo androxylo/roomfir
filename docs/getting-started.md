@@ -11,7 +11,9 @@ This page takes you from a clean checkout to a first designed and verified room-
 
 ## Install or build
 
-End users: `cargo install roomfir --locked` installs the `roomfir` binary into `~/.cargo/bin`.
+- **Windows 10/11 x64 prebuilt zip (recommended, no compiler):** download [roomfir-win-x64.zip](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-win-x64.zip), unzip, and run `roomfir.exe` (standalone static-CRT build; no VC++ Redistributable required). Other versions are on [GitHub Releases](https://github.com/androxylo/roomfir/releases).
+- **Prebuilt via `cargo-binstall` (Windows x64):** `cargo binstall roomfir`.
+- **Build from source (crates.io — Windows / macOS / Linux):** `cargo install roomfir --locked` installs the `roomfir` binary into `~/.cargo/bin`.
 
 From a clone:
 
@@ -20,7 +22,7 @@ cargo build --release
 cargo test --workspace
 ```
 
-Prebuilt Windows x64 archives are published on [GitHub Releases](https://github.com/androxylo/roomfir/releases). The examples below use `cargo run --release --`; with a built binary, substitute `roomfir`.
+The examples below use `cargo run --release --`; with a prebuilt or installed binary, substitute `roomfir`.
 
 ## First run
 

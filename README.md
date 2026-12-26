@@ -12,6 +12,7 @@ Measurement-driven **room-correction FIR filter generator** and **passive loudsp
 - Dual 0-degree / 90-degree microphone calibration, shoebox room geometry, and multi-position measurement planning.
 
 **Passive crossover design** (`roomfir xo`, [guide](docs/crossover/user-guide.md))
+- Bench-iteration and audit tool for an existing driver, baseline crossover network, and measurement mic — tells you whether each change helped.
 - A separate projects git repo with immutable, versioned per-side circuit states described in YAML.
 - Live bench capture with hardcoded tweeter protection (D11) or REW import.
 - Acoustic digests, reverse-polarity null tests, timing fit, A/B verdicts, and a persistent problems ledger.
@@ -22,12 +23,17 @@ Measurement-driven **room-correction FIR filter generator** and **passive loudsp
 - Every command accepts `--json` where it produces results.
 - `roomfir mcp` serves 52 JSON-RPC 2.0 tools (13 room-correction, 39 `xo_*`), 7 resources and 3 prompts over stdio.
 
+## Download (Windows x64)
+
+| Method | Command / link | Notes |
+|---|---|---|
+| **Windows 10/11 x64 zip** (recommended, no compiler) | [roomfir-win-x64.zip](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-win-x64.zip) | Unzip and run `roomfir.exe`. Standalone static-CRT build — no VC++ Redistributable or Rust toolchain required. Unsigned (SmartScreen: *More info → Run anyway*). Verified via `SHA256SUMS` and GitHub build provenance attestation. |
+| **`cargo-binstall`** (prebuilt Windows x64) | `cargo binstall roomfir` | Installs the prebuilt release zip without compiling. |
+| **Build from source** (crates.io — Windows / macOS / Linux) | `cargo install roomfir --locked` | Needs Rust 1.88+ (and MSVC build tools on Windows). |
+
 ## Quick start
 
-Needs Rust 1.88+ (on Windows, the MSVC build tools). No checkout required:
-
 ```bash
-cargo install roomfir --locked
 roomfir config-init --out roomfir.toml                 # optional: editable config with all defaults
 roomfir inspect --config roomfir.toml path/to/measurement.mdat         # what does the room look like?
 roomfir design --config roomfir.toml path/to/measurement.mdat          # writes ./filters/ir_352800.f64.wav and ir_384000.f64.wav
