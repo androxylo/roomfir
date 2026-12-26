@@ -1015,7 +1015,7 @@ pub fn export_acoustic_verification_report(
             ),
         ];
         for (name, title, curve) in overlays {
-            let txt = format_rew_overlay(title, &report.freqs_hz, curve);
+            let txt = format_fr_overlay(title, &report.freqs_hz, curve);
             write_and_sync(&stage_rew.join(name), txt.as_bytes())?;
         }
 
@@ -1132,7 +1132,7 @@ fn render_verify_markdown(r: &AcousticVerificationReport) -> String {
     s
 }
 
-fn format_rew_overlay(title: &str, freqs: &[f64], mag_db: &[f64]) -> String {
+fn format_fr_overlay(title: &str, freqs: &[f64], mag_db: &[f64]) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "* roomfir Acoustic Verification Overlay: {title}");
     let _ = writeln!(s, "* Freq(Hz) SPL(dB)");

@@ -144,7 +144,7 @@ pub fn load_fr_txt(path: &Path, channel_override: Option<Channel>) -> Result<Mea
         .unwrap_or_else(|| path.display().to_string());
     let fr = parse_fr_txt(&text, &label)?;
     let channel = channel_override.or_else(|| classify_channel(&label, None));
-    let cal_state = detect_rew_txt_cal_state(&text);
+    let cal_state = detect_fr_txt_cal_state(&text);
 
     Ok(Measurement {
         label,
@@ -199,7 +199,7 @@ pub fn parse_fr_txt(text: &str, source_name: &str) -> Result<FrequencyResponse, 
     })
 }
 
-fn detect_rew_txt_cal_state(text: &str) -> CalibrationState {
+fn detect_fr_txt_cal_state(text: &str) -> CalibrationState {
     for raw in text.lines() {
         let line = raw.trim();
         if !line.starts_with('*') {

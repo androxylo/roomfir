@@ -282,6 +282,7 @@ jobs:
 
       - name: Build universal2 binary & package macOS tar.gz
         env:
+          REL_VER: ${{ needs.build-and-test.outputs.version }}
           REL_TAG: ${{ needs.build-and-test.outputs.tag }}
         run: |
           set -euo pipefail
@@ -299,7 +300,8 @@ jobs:
           latest_name="roomfir-macos-universal.tar.gz"
           stage="dist/stage"
           mkdir -p "$stage/docs/crossover"
-          cp target/universal/roomfir roomfir.example.toml README.md LICENSE crates/roomfir/THIRD-PARTY-LICENSES.txt "$stage/"
+          cp target/universal/roomfir roomfir.example.toml README.md LICENSE "$stage/"
+          bash scripts/third-party-licenses.sh aarch64-apple-darwin "$REL_VER" "$stage/THIRD-PARTY-LICENSES.txt"
           cp docs/index.md docs/getting-started.md docs/room-correction.md docs/configuration.md docs/cli-reference.md docs/mcp-reference.md docs/architecture.md "$stage/docs/"
           cp docs/crossover/user-guide.md docs/crossover/yaml-language.md docs/crossover/measurements.md docs/crossover/evaluation.md docs/crossover/simulation.md "$stage/docs/crossover/"
           cp -r samples "$stage/samples"
@@ -345,6 +347,7 @@ jobs:
 
       - name: Build static musl binary & package Linux x64 tar.gz
         env:
+          REL_VER: ${{ needs.build-and-test.outputs.version }}
           REL_TAG: ${{ needs.build-and-test.outputs.tag }}
           CC_x86_64_unknown_linux_musl: musl-gcc
           RUSTFLAGS: "-C target-feature=+crt-static"
@@ -367,7 +370,8 @@ jobs:
           triple_name="roomfir-${tag}-x86_64-unknown-linux-musl.tar.gz"
           stage="dist/stage"
           mkdir -p "$stage/docs/crossover"
-          cp "$bin" roomfir.example.toml README.md LICENSE crates/roomfir/THIRD-PARTY-LICENSES.txt "$stage/"
+          cp "$bin" roomfir.example.toml README.md LICENSE "$stage/"
+          bash scripts/third-party-licenses.sh x86_64-unknown-linux-musl "$REL_VER" "$stage/THIRD-PARTY-LICENSES.txt"
           cp docs/index.md docs/getting-started.md docs/room-correction.md docs/configuration.md docs/cli-reference.md docs/mcp-reference.md docs/architecture.md "$stage/docs/"
           cp docs/crossover/user-guide.md docs/crossover/yaml-language.md docs/crossover/measurements.md docs/crossover/evaluation.md docs/crossover/simulation.md "$stage/docs/crossover/"
           cp -r samples "$stage/samples"

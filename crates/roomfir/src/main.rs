@@ -602,6 +602,11 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect or initialize the roomfir config file (`path`, `show`, `init [--user]`).
+    Config {
+        #[command(subcommand)]
+        action: ConfigSubcommand,
+    },
     /// Print or write the default validated TOML configuration file.
     ConfigInit {
         /// Optional output path (prints to stdout when omitted).
@@ -643,6 +648,40 @@ enum Commands {
     },
     /// Crossover development project commands (init, status, state, import, digest, null, compare, verdict, ...).
     Xo(xo_commands::XoCliArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum ConfigSubcommand {
+    /// Print the effective config path (or OS user default if not created yet).
+    Path,
+    /// Print the effective config file contents (or built-in defaults).
+    Show,
+    /// Write the default validated TOML config (`--user` writes to the OS user config path).
+    Init {
+        /// Write to the OS user config directory instead of stdout / --out.
+        #[arg(long)]
+        user: bool,
+        /// Optional explicit output path (ignored when --user is set).
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Overwrite an existing config file.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+fn format_config_show() -> Result<String, String> {
+    match crate::commands::resolve_effective_config_path(None)? {
+        Some((p, src)) => {
+            let body = std::fs::read_to_string(&p)
+                .map_err(|e| format!("failed to read '{}': {e}", p.display()))?;
+            Ok(format!("# source: {} ({src})\n{body}", p.display()))
+        }
+        None => Ok(format!(
+            "# source: built-in defaults (no config file found)\n{}",
+            run_config_init(None, false)?
+        )),
+    }
 }
 
 fn main() -> ExitCode {
@@ -1189,6 +1228,47 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Config { action } => match action {
+            ConfigSubcommand::Path => {
+                match crate::commands::resolve_effective_config_path(None)? {
+                    Some((p, src)) => println!("{} ({src})", p.display()),
+                    None => match crate::commands::default_user_config_path() {
+                        Some(p) => println!("{} (not created)", p.display()),
+                        None => {
+                            return Err("could not determine OS user config directory".to_string());
+                        }
+                    },
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            ConfigSubcommand::Show => {
+                print!("{}", format_config_show()?);
+                Ok(ExitCode::SUCCESS)
+            }
+            ConfigSubcommand::Init { user, out, force } => {
+                let target = if user {
+                    Some(crate::commands::default_user_config_path().ok_or_else(|| {
+                        "could not determine OS user config directory".to_string()
+                    })?)
+                } else {
+                    out
+                };
+                if let Some(ref p) = target
+                    && let Some(parent) = p.parent()
+                {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        format!("failed to create config dir '{}': {e}", parent.display())
+                    })?;
+                }
+                let text = run_config_init(target.as_deref(), force)?;
+                if let Some(path) = target {
+                    println!("wrote default config to {}", path.display());
+                } else {
+                    print!("{text}");
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+        },
         Commands::ConfigInit { out, force } => {
             let text = run_config_init(out.as_deref(), force)?;
             if let Some(path) = out {

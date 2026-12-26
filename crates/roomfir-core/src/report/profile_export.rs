@@ -534,37 +534,37 @@ pub fn export_room_profile_with_seeds(
         let pred_l_oct6 = smooth_fractional_octave(freqs, &raw_pred_l, 1.0 / 6.0)?;
         let pred_r_oct6 = smooth_fractional_octave(freqs, &raw_pred_r, 1.0 / 6.0)?;
 
-        write_rew_fr_txt(
+        write_fr_txt(
             &stage_rew.join("L_target.txt"),
             "Left adaptive target",
             freqs,
             &effective_design.inspection.left_target.target_db,
         )?;
-        write_rew_fr_txt(
+        write_fr_txt(
             &stage_rew.join("R_target.txt"),
             "Right adaptive target",
             freqs,
             &effective_design.inspection.right_target.target_db,
         )?;
-        write_rew_fr_txt(
+        write_fr_txt(
             &stage_rew.join("L_predicted.txt"),
             "Left realized predicted response (1/6-oct)",
             freqs,
             &pred_l_oct6,
         )?;
-        write_rew_fr_txt(
+        write_fr_txt(
             &stage_rew.join("R_predicted.txt"),
             "Right realized predicted response (1/6-oct)",
             freqs,
             &pred_r_oct6,
         )?;
-        write_rew_fr_txt(
+        write_fr_txt(
             &stage_rew.join("L_correction.txt"),
             "Left realized correction curve",
             freqs,
             &real_l,
         )?;
-        write_rew_fr_txt(
+        write_fr_txt(
             &stage_rew.join("R_correction.txt"),
             "Right realized correction curve",
             freqs,
@@ -1012,12 +1012,12 @@ fn summarize_filter(file: &str, f: &SynthesizedStereoFilter) -> ProfileFilterSum
     }
 }
 
-fn write_rew_fr_txt(path: &Path, title: &str, freqs: &[f64], db: &[f64]) -> Result<(), String> {
+fn write_fr_txt(path: &Path, title: &str, freqs: &[f64], db: &[f64]) -> Result<(), String> {
     let mut s = format!("* roomfir export: {title}\n* Freq(Hz) SPL(dB)\n");
     for (&f, &v) in freqs.iter().zip(db.iter()) {
         let _ = writeln!(s, "{f:.4}\t{v:.4}");
     }
-    fs::write(path, s).map_err(|e| format!("failed to write REW export '{}': {e}", path.display()))
+    fs::write(path, s).map_err(|e| format!("failed to write FR export '{}': {e}", path.display()))
 }
 
 /// Build `curve.csv` (`freq_hz,left_mag_db,right_mag_db,left_gd_ms,right_gd_ms`) from `0 Hz` up to
@@ -1095,7 +1095,7 @@ fn build_curve_csv(filter: &SynthesizedStereoFilter) -> Result<String, String> {
 
 #[cfg(test)]
 mod review_tests {
-    use super::write_rew_fr_txt;
+    use super::write_fr_txt;
     use crate::io::fallback::parse_fr_txt;
     use crate::target::curves::parse_fr_target_txt;
 
@@ -1103,7 +1103,7 @@ mod review_tests {
     /// readers roomfir ships (`parse_fr_txt` for measurements, `parse_fr_target_txt` for
     /// house curves), at the writer's 4-decimal precision, and decode->encode byte-equal.
     #[test]
-    fn review_write_rew_fr_txt_roundtrip_through_both_parsers() {
+    fn review_write_fr_txt_roundtrip_through_both_parsers() {
         let dir =
             std::env::temp_dir().join(format!("roomfir_review_rewtxt_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
@@ -1123,7 +1123,7 @@ mod review_tests {
             db[0] = -0.0;
             db[n - 1] = 0.000_04; // rounds to -0.0000/0.0000 edge
             let p = dir.join(format!("c{case}.txt"));
-            write_rew_fr_txt(&p, "Left \u{fc} target", &freqs, &db).unwrap();
+            write_fr_txt(&p, "Left \u{fc} target", &freqs, &db).unwrap();
             let text = std::fs::read_to_string(&p).unwrap();
             let q = |v: f64| format!("{v:.4}").parse::<f64>().unwrap();
             let fr = parse_fr_txt(&text, "review").unwrap_or_else(|e| panic!("case {case}: {e}"));
@@ -1136,7 +1136,7 @@ mod review_tests {
                 assert_eq!(td[i], q(db[i]), "case {case} target db[{i}]");
             }
             let p2 = dir.join(format!("c{case}_re.txt"));
-            write_rew_fr_txt(&p2, "Left \u{fc} target", &fr.freqs_hz, &fr.spl_db).unwrap();
+            write_fr_txt(&p2, "Left \u{fc} target", &fr.freqs_hz, &fr.spl_db).unwrap();
             assert_eq!(
                 std::fs::read_to_string(&p2).unwrap(),
                 text,

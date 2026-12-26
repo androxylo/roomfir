@@ -448,9 +448,79 @@ pub struct AgentGuideOutput {
     pub mcp_tools: Vec<String>,
 }
 
+/// Resolve the OS per-user config file path (`%APPDATA%\roomfir\roomfir.toml` on Windows,
+/// `~/Library/Application Support/roomfir/roomfir.toml` on macOS, or
+/// `$XDG_CONFIG_HOME/roomfir/roomfir.toml` / `~/.config/roomfir/roomfir.toml` on Unix).
+pub fn default_user_config_path() -> Option<PathBuf> {
+    default_user_config_path_with_env(
+        cfg!(windows),
+        cfg!(target_os = "macos"),
+        std::env::var_os("APPDATA").as_deref(),
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+pub fn default_user_config_path_with_env(
+    is_windows: bool,
+    is_macos: bool,
+    appdata: Option<&std::ffi::OsStr>,
+    xdg_config_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    if is_windows {
+        return appdata
+            .filter(|v| !v.is_empty())
+            .map(|v| PathBuf::from(v).join("roomfir").join("roomfir.toml"));
+    }
+    if is_macos {
+        return home
+            .filter(|v| !v.is_empty())
+            .map(|v| PathBuf::from(v).join("Library/Application Support/roomfir/roomfir.toml"));
+    }
+    if let Some(xdg) = xdg_config_home.filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(xdg);
+        if p.is_absolute() || p.to_string_lossy().starts_with('/') {
+            return Some(p.join("roomfir").join("roomfir.toml"));
+        }
+    }
+    home.filter(|v| !v.is_empty())
+        .map(|v| PathBuf::from(v).join(".config/roomfir/roomfir.toml"))
+}
+
+/// Resolve config precedence: `--config` > `ROOMFIR_CONFIG` > OS user config (if it exists).
+pub fn resolve_effective_config_path(
+    explicit: Option<&Path>,
+) -> Result<Option<(PathBuf, &'static str)>, String> {
+    if let Some(p) = explicit {
+        return Ok(Some((p.to_path_buf(), "--config")));
+    }
+    if let Some(raw) = std::env::var_os("ROOMFIR_CONFIG").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(raw);
+        if !p.is_file() {
+            return Err(format!(
+                "ROOMFIR_CONFIG points to missing file '{}'",
+                p.display()
+            ));
+        }
+        return Ok(Some((p, "ROOMFIR_CONFIG")));
+    }
+    if let Some(user) = default_user_config_path()
+        && user.is_file()
+    {
+        return Ok(Some((user, "user-config")));
+    }
+    Ok(None)
+}
+
 pub fn load_or_default_config(config_path: Option<&Path>) -> Result<RoomfirConfig, String> {
-    match config_path {
-        Some(p) => RoomfirConfig::load(p),
+    match resolve_effective_config_path(config_path)? {
+        Some((p, source)) => {
+            if source != "--config" {
+                eprintln!("using config: {} ({source})", p.display());
+            }
+            RoomfirConfig::load(&p)
+        }
         None => Ok(RoomfirConfig::default()),
     }
 }
