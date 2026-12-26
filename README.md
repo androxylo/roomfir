@@ -27,9 +27,9 @@ Measurement-driven **room-correction FIR filter generator** and **passive loudsp
 
 | Method | Command / link | Notes |
 |---|---|---|
-| **Windows 10/11 x64 zip** (recommended, no compiler) | [roomfir-win-x64.zip](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-win-x64.zip) | Unzip and run `roomfir.exe`. Standalone static-CRT build — no VC++ Redistributable or Rust toolchain required. Unsigned (SmartScreen: *More info → Run anyway*). Verified via `SHA256SUMS` and GitHub build provenance attestation. |
-| **`cargo-binstall`** (prebuilt Windows x64) | `cargo binstall roomfir` | Installs the prebuilt release zip without compiling. |
-| **Build from source** (crates.io — Windows / macOS / Linux) | `cargo install roomfir --locked` | Needs Rust 1.88+ (and MSVC build tools on Windows). |
+| **Windows 10/11 x64 zip** (recommended, no compiler) | [roomfir-win-x64.zip](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-win-x64.zip) | Unzip and run `roomfir.exe`. Standalone static-CRT build — no VC++ Redistributable or Rust toolchain required. Unsigned (SmartScreen: *More info → Run anyway*; clean Win 11 PCs with **Smart App Control** on can build from source via Cargo). Verified via `SHA256SUMS` and GitHub build provenance attestation. |
+| **`cargo-binstall` / winget / Scoop** *(templates in `packaging/`)* | `cargo binstall roomfir` | Installs the prebuilt release zip without compiling (`winget install androxylo.RoomFIR` / `scoop install roomfir` once submitted). |
+| **Build from source** (crates.io — Windows / macOS / Linux) | `cargo install roomfir --locked` | Needs Rust 1.88+ (and MSVC build tools on Windows). See [Releasing](docs/RELEASING.md) for cross-repo release order. |
 
 ## Quick start
 

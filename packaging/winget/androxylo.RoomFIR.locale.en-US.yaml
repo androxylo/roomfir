@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: androxylo.RoomFIR
+PackageVersion: 0.3.4
+PackageLocale: en-US
+Publisher: androxylo
+PublisherUrl: https://github.com/androxylo/roomfir
+PublisherSupportUrl: https://www.diyaudio.com/community/threads/roomfir-open-source-crossover-and-convolution-filter-mcp-ai-companion.446986/
+PackageName: RoomFIR
+PackageUrl: https://github.com/androxylo/roomfir
+License: GPL-3.0-or-later
+LicenseUrl: https://github.com/androxylo/roomfir/blob/main/LICENSE
+ShortDescription: Measurement-driven room-correction FIR filter generator (352.8/384 kHz) and passive crossover design suite.
+Tags:
+  - audio
+  - acoustics
+  - dsp
+  - fir
+  - room-correction
+  - crossover
+  - mcp
+ReleaseNotesUrl: https://github.com/androxylo/roomfir/releases/tag/v0.3.4
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
