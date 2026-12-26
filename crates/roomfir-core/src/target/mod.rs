@@ -88,6 +88,8 @@ pub struct AdaptiveTarget {
     pub max_boost_cap_db: Vec<f64>,
     pub midband_ref_db: f64,
     pub lf_rolloff_hz: f64,
+    pub lf_f0_hz: Option<f64>,
+    pub lf_q: f64,
     pub lf_corner_source: LfCornerSource,
 }
 
@@ -284,6 +286,8 @@ pub fn build_adaptive_target(
         max_boost_cap_db,
         midband_ref_db: bass.midband_ref_db,
         lf_rolloff_hz: bass.lf_rolloff_hz,
+        lf_f0_hz: bass.lf_f0_hz,
+        lf_q: bass.lf_q,
         lf_corner_source: bass.lf_corner_source,
     })
 }

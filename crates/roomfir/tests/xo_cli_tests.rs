@@ -465,7 +465,8 @@ fn xo_init_high_to_low_ways_preserves_tweeter_d11_safety() {
         assert_eq!(lf_json["tweeter_floor_clamped"], false);
     }
 
-    // 2. Standard low-to-high 3-way with "dome" midrange still validates cleanly with zero warnings.
+    // 2. N1 safety fix: low-to-high 3-way with "dome" leaves role unset and warns so D11
+    //    protection isn't silently stripped from a dome midrange/tweeter without explicit opt-in.
     let init_3way = Command::new(roomfir_bin())
         .args([
             "xo",
@@ -501,9 +502,56 @@ fn xo_init_high_to_low_ways_preserves_tweeter_d11_safety() {
     let val_json: serde_json::Value = serde_json::from_slice(&val_out.stdout).unwrap();
     assert_eq!(val_json["valid"], true);
     assert!(
-        val_json["warnings"].as_array().unwrap().is_empty(),
-        "expected 0 warnings for low-to-high 3-way with dome midrange, got: {}",
         val_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "ambiguous_way_role_order"),
+        "expected ambiguous_way_role_order warning for unset 'dome' role, got: {}",
+        val_json["warnings"]
+    );
+
+    // Explicit --roles woofer,midrange,tweeter validates cleanly with zero warnings.
+    let init_3way_explicit = Command::new(roomfir_bin())
+        .args([
+            "xo",
+            "init",
+            "dome-3way-explicit",
+            "--xo-root",
+            xo_root.to_str().unwrap(),
+            "--ways",
+            "woofer,dome,tweeter",
+            "--roles",
+            "woofer,midrange,tweeter",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        init_3way_explicit.status.success(),
+        "3-way explicit dome init failed: {}",
+        String::from_utf8_lossy(&init_3way_explicit.stderr)
+    );
+    let val_exp_out = Command::new(roomfir_bin())
+        .args([
+            "xo",
+            "validate",
+            xo_root
+                .join("dome-3way-explicit.xoproj")
+                .join("project.yaml")
+                .to_str()
+                .unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(val_exp_out.status.success());
+    let val_exp_json: serde_json::Value = serde_json::from_slice(&val_exp_out.stdout).unwrap();
+    assert_eq!(val_exp_json["valid"], true);
+    assert!(
+        val_exp_json["warnings"].as_array().unwrap().is_empty(),
+        "expected 0 warnings with explicit --roles woofer,midrange,tweeter, got: {}",
+        val_exp_json["warnings"]
     );
 
     let _ = std::fs::remove_dir_all(&xo_root);

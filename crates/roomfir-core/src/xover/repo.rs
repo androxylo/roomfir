@@ -35,8 +35,8 @@ pub const GIT_NETWORK_TIMEOUT_SECS: u64 = 300;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LfsPolicy {
-    #[default]
     Required,
+    #[default]
     Preferred,
     Off,
 }
@@ -60,7 +60,7 @@ impl Default for RepoGitConfig {
         Self {
             auto_commit: true,
             auto_push: false,
-            lfs: LfsPolicy::Required,
+            lfs: LfsPolicy::Preferred,
         }
     }
 }
@@ -820,11 +820,11 @@ pub fn init_projects_repo(
         match run_git_with_timeout(root, &["init"], GIT_TIMEOUT_SECS) {
             Ok((true, _, _)) => git_initialized = true,
             Ok((false, _, err)) => warnings.push(format!("git init failed: {}", err.trim())),
-            Err(e) => warnings.push(format!("git init unavailable: {e}")),
+            Err(_) => warnings.push("git not found: history disabled (optional)".to_string()),
         }
     }
 
-    let lfs_available = is_git_lfs_available(root);
+    let lfs_available = git_initialized && is_git_lfs_available(root);
     if git_initialized {
         // Enable longpaths for deep measurements/Mxxxx/ paths on Windows (B-30).
         let _ = run_git_with_timeout(
@@ -876,10 +876,13 @@ pub fn init_projects_repo(
         }
     }
 
-    if cfg.git.lfs == LfsPolicy::Required && !lfs_available {
+    if git_initialized && cfg.git.lfs == LfsPolicy::Required && !lfs_available {
         warnings.push(
             "git-lfs is not installed or filter.lfs.clean is not configured while lfs policy is 'required'; run `git lfs install` or set lfs to 'preferred'/'off'".to_string(),
         );
+    } else if git_initialized && cfg.git.lfs == LfsPolicy::Preferred && !lfs_available {
+        warnings
+            .push("git-lfs not found; LFS tracking disabled for this repo (optional)".to_string());
     }
 
     Ok(RepoInitResult {

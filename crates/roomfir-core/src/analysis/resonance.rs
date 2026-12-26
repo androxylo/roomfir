@@ -112,6 +112,11 @@ pub struct BassAnalysis {
     pub midband_ref_db: f64,
     /// Estimated natural `-6 dB` low-frequency speaker rolloff corner (Hz).
     pub lf_rolloff_hz: f64,
+    /// Fitted or explicit system resonance / `-3 dB` pole frequency `f0` (Hz), when known
+    /// (used directly by the LF excursion boost cap so `F6` is never mistaken for `f0`).
+    pub lf_f0_hz: Option<f64>,
+    /// Assumed or fitted 2nd-order quality factor `Q` (default `1/sqrt(2)` Butterworth).
+    pub lf_q: f64,
     /// Provenance of `lf_rolloff_hz` (explicit config, HP2 fit, OB floor, or in-room fallback).
     pub lf_corner_source: LfCornerSource,
     /// Strongest detected bass resonance (if any).
@@ -158,8 +163,8 @@ pub fn analyze_bass(
     // 2. Smooth at 1/6-octave so isolated narrow room nulls do not fool the LF -6 dB rolloff
     //    estimate (handled by `recovers_below`) while strong narrow bass modes (~50 Hz) do not
     //    smear +6 dB downward across a full 1/3 octave and mask a speaker's true rolloff.
-    let (lf_rolloff_hz, lf_corner_source) =
-        estimate_lf_corner_with_source(freqs_hz, mag_db, midband_ref_db, cfg)?;
+    let (lf_rolloff_hz, lf_f0_hz, lf_corner_source) =
+        estimate_lf_corner_with_f0_and_source(freqs_hz, mag_db, midband_ref_db, cfg)?;
 
     // 3. Smooth at 1/12-octave to keep modal bass peaks sharp while suppressing bin noise,
     //    then compare against a broad 1.2-octave local median baseline.
@@ -304,6 +309,8 @@ pub fn analyze_bass(
     Ok(BassAnalysis {
         midband_ref_db,
         lf_rolloff_hz,
+        lf_f0_hz,
+        lf_q: std::f64::consts::FRAC_1_SQRT_2,
         lf_corner_source,
         primary_resonance: primary_resonance.or_else(|| merged_resonances.first().copied()),
         resonances: merged_resonances,
@@ -571,18 +578,31 @@ pub fn estimate_lf_corner_with_source(
     midband_ref_db: f64,
     cfg: &ResonanceConfig,
 ) -> Result<(f64, LfCornerSource), String> {
+    let (f6, _, src) =
+        estimate_lf_corner_with_f0_and_source(freqs_hz, mag_db, midband_ref_db, cfg)?;
+    Ok((f6, src))
+}
+
+/// Estimate the low-frequency `-6 dB` corner (`F6`), optional fitted Butterworth `-3 dB` pole `f0`,
+/// and [`LfCornerSource`].
+pub fn estimate_lf_corner_with_f0_and_source(
+    freqs_hz: &[f64],
+    mag_db: &[f64],
+    midband_ref_db: f64,
+    cfg: &ResonanceConfig,
+) -> Result<(f64, Option<f64>, LfCornerSource), String> {
     let smooth6 = smooth_fractional_octave(freqs_hz, mag_db, 1.0 / 6.0)?;
     let in_room_hz = estimate_lf_rolloff_hz(freqs_hz, &smooth6, midband_ref_db, cfg);
     let bass_ref_db = median_in_range(freqs_hz, &smooth6, 60.0, 180.0);
-    let fitted_fc = estimate_hp2_lf_corner_hz(freqs_hz, &smooth6, midband_ref_db, bass_ref_db);
+    let fitted = estimate_hp2_lf_corner_hz(freqs_hz, &smooth6, midband_ref_db, bass_ref_db);
     let room_gain_masked = bass_ref_db > midband_ref_db + 1.5 || in_room_hz <= freqs_hz[0] + 1.0;
     if room_gain_masked
-        && let Some(fc) = fitted_fc
-        && fc > in_room_hz + 1.0
+        && let Some((f_minus6, f0_hz)) = fitted
+        && f_minus6 > in_room_hz + 1.0
     {
-        return Ok((fc, LfCornerSource::FittedHpModel));
+        return Ok((f_minus6, Some(f0_hz), LfCornerSource::FittedHpModel));
     }
-    Ok((in_room_hz, LfCornerSource::InRoomMinus6DbFallback))
+    Ok((in_room_hz, None, LfCornerSource::InRoomMinus6DbFallback))
 }
 
 fn estimate_hp2_lf_corner_hz(
@@ -590,7 +610,7 @@ fn estimate_hp2_lf_corner_hz(
     smooth6: &[f64],
     midband_ref_db: f64,
     bass_ref_db: f64,
-) -> Option<f64> {
+) -> Option<(f64, f64)> {
     let ref_db = midband_ref_db.max(bass_ref_db);
     if freqs_hz.len() < 8 || smooth6[0] >= ref_db - 3.0 {
         return None;
@@ -646,7 +666,7 @@ fn estimate_hp2_lf_corner_hz(
     // and all downstream consumers (`base_psychoacoustic_curve`, pass-2 detrending) treat it as F6.
     let f_minus6 = best_fc / 3.0_f64.powf(0.25);
     if rmse <= 3.5 && f_minus6 > freqs_hz[0] + 1.0 {
-        Some(f_minus6)
+        Some((f_minus6, best_fc))
     } else {
         None
     }

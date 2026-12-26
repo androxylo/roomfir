@@ -266,7 +266,7 @@ pub fn validate_project(project: &XoProject) -> ValidationReport {
                 "ambiguous_way_role",
                 "drivers",
                 format!(
-                    "multi-way project has unclassified way(s) {:?} and no positively-identified tweeter; set drivers.<way>.role explicitly (D11)",
+                    "multi-way project has unclassified way(s) {:?} and no positively-identified tweeter; set drivers.<way>.role explicitly (or pass --roles to `xo init`) (D11)",
                     unclassified
                 ),
             );

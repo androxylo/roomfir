@@ -234,7 +234,7 @@ pub struct DesignArgs {
 /// Shared default sweep parameters for `roomfir capture` (CLI) and `capture_room` (MCP) (M9).
 pub const DEFAULT_CAPTURE_START_HZ: f64 = 20.0;
 pub const DEFAULT_CAPTURE_END_HZ: f64 = 20_000.0;
-pub const DEFAULT_CAPTURE_LEVEL_DBFS: f64 = -10.0;
+pub const DEFAULT_CAPTURE_LEVEL_DBFS: f64 = -18.0;
 pub const DEFAULT_CAPTURE_DURATION_S: f64 = 3.5;
 pub const DEFAULT_CAPTURE_PLAYBACK_GAIN_DB: f64 = -3.0;
 
@@ -251,10 +251,10 @@ pub struct CaptureArgs {
     pub position_label: Option<String>,
     pub position_m: Option<[f64; 3]>,
     pub geometry: GeometryOverride,
-    pub start_hz: f64,
-    pub end_hz: f64,
-    pub level_dbfs: f64,
-    pub duration_s: f64,
+    pub start_hz: Option<f64>,
+    pub end_hz: Option<f64>,
+    pub level_dbfs: Option<f64>,
+    pub duration_s: Option<f64>,
     pub playback_gain_db: f64,
     pub confirm_playback: bool,
     /// Overwrite existing `L_umik.wav`/`R_umik.wav` in `out_dir`.
@@ -884,6 +884,13 @@ pub fn format_design_human(out: &DesignOutput) -> String {
             if loo.passed { "PASS" } else { "FAIL" }
         );
     }
+    if let Some(fb) = out.manifest.config.target.port_tuning_hz {
+        let _ = writeln!(
+            s,
+            "  vented box recommendation: consider a subsonic high-pass filter at ~{:.1} Hz (0.75 * fb, >= 2nd-order Butterworth) to protect the woofer below port tuning",
+            0.75 * fb
+        );
+    }
     let _ = writeln!(s, "  criteria:");
     for c in &out.manifest.criteria.checks {
         let _ = writeln!(
@@ -1209,10 +1216,22 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
         cfg.calibration.default_mic_angle_deg = ang;
         cfg.verify.default_mic_angle_deg = ang;
     }
-    cfg.verify.sweep_start_hz = args.start_hz;
-    cfg.verify.sweep_end_hz = args.end_hz;
-    cfg.verify.sweep_level_dbfs = args.level_dbfs;
-    cfg.verify.sweep_duration_s = args.duration_s;
+    if let Some(v) = args.start_hz {
+        cfg.verify.sweep_start_hz = v;
+    }
+    if let Some(v) = args.end_hz {
+        cfg.verify.sweep_end_hz = v;
+    }
+    if let Some(v) = args.level_dbfs {
+        cfg.verify.sweep_level_dbfs = v;
+    }
+    if let Some(v) = args.duration_s {
+        cfg.verify.sweep_duration_s = v;
+    }
+    let eff_start_hz = cfg.verify.sweep_start_hz;
+    let eff_end_hz = cfg.verify.sweep_end_hz;
+    let eff_level_dbfs = cfg.verify.sweep_level_dbfs;
+    let eff_duration_s = cfg.verify.sweep_duration_s;
     args.geometry.apply_to_config(&mut cfg)?;
     cfg.validate()?;
 
@@ -1226,6 +1245,11 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
     let selected_cal = dual_cal.select_for_angle(Some(mic_angle)).cloned();
     let cal_source_name = selected_cal.as_ref().map(|c| c.source_name.clone());
     let cal_content_hash = selected_cal.as_ref().map(MicCalibration::content_hash);
+    if cal_source_name.is_none() {
+        eprintln!(
+            "warning: no microphone calibration file loaded (capture will be uncalibrated; pass --cal-direct/--cal-vertical or set [calibration] in config)"
+        );
+    }
 
     let mut hw = WasapiHardwareTransceiver::open(
         args.dac_filter.as_deref(),
@@ -1234,18 +1258,29 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
     )?;
     let render_rate_hz = hw.render_rate_hz();
     let capture_rate_hz = hw.capture_rate_hz();
-    let (dac_name, _) = hw.device_names();
+    let (dac_name, mic_probe_name) = hw.device_names();
+    if let Some(cal_name) = cal_source_name.as_deref()
+        && let (Some(cal_sn), Some(mic_sn)) = (
+            extract_umik_serial(cal_name),
+            extract_umik_serial(&mic_probe_name),
+        )
+        && cal_sn != mic_sn
+    {
+        eprintln!(
+            "warning: calibration file '{cal_name}' appears to be for mic serial {cal_sn}, which does not match selected mic '{mic_probe_name}' (serial {mic_sn})"
+        );
+    }
 
     // Sweep down slightly below requested start_hz (0.75x, min 20 Hz) so deconvolved IR is
     // 100% Fresnel-free right at `start_hz` (e.g. 40 Hz)!
-    let sweep_gen_start = (args.start_hz * 0.75).max(20.0);
-    let sweep_gen_end = args.end_hz.min(0.45 * f64::from(capture_rate_hz));
+    let sweep_gen_start = (eff_start_hz * 0.75).max(20.0);
+    let sweep_gen_end = eff_end_hz.min(0.45 * f64::from(capture_rate_hz));
     let sweep = generate_exponential_sweep(SweepConfig {
         sample_rate_hz: capture_rate_hz,
         start_hz: sweep_gen_start,
         end_hz: sweep_gen_end,
-        duration_s: args.duration_s,
-        level_dbfs: args.level_dbfs,
+        duration_s: eff_duration_s,
+        level_dbfs: eff_level_dbfs,
     })?;
 
     let mut sweep_render = resample_fft_exact(&sweep.samples, capture_rate_hz, render_rate_hz)?;
@@ -1492,9 +1527,9 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
             position_m: args.position_m,
             cal_source_name,
             cal_content_hash,
-            sweep_start_hz: args.start_hz,
-            sweep_end_hz: args.end_hz,
-            sweep_level_dbfs: args.level_dbfs,
+            sweep_start_hz: eff_start_hz,
+            sweep_end_hz: eff_end_hz,
+            sweep_level_dbfs: eff_level_dbfs,
             capture_peak_dbfs_left: 20.0 * peak_l.max(1e-15).log10(),
             capture_peak_dbfs_right: 20.0 * peak_r.max(1e-15).log10(),
             capture_clipped_samples: clip_l + clip_r,
@@ -1530,6 +1565,26 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
     let _ = fs::remove_dir_all(&stage_dir);
     rename_res.map_err(|e| format!("failed to publish staged capture artifacts: {e}"))?;
     Ok(output)
+}
+
+/// Extract a 7-digit UMIK serial number token from a calibration filename or device name (BUG-4).
+pub(crate) fn extract_umik_serial(s: &str) -> Option<&str> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i - start == 7 {
+                return Some(&s[start..i]);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
 }
 
 pub fn format_capture_human(out: &CaptureOutput) -> String {

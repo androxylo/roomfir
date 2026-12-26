@@ -157,6 +157,8 @@ fn kirkeby_enforces_c3_boost_caps_lf_rolloff_and_c4_null_guard() {
     let bass = BassAnalysis {
         midband_ref_db: 75.0,
         lf_rolloff_hz: 40.0,
+        lf_f0_hz: None,
+        lf_q: std::f64::consts::FRAC_1_SQRT_2,
         lf_corner_source: LfCornerSource::InRoomMinus6DbFallback,
         primary_resonance: None,
         resonances: Vec::new(),
@@ -370,6 +372,8 @@ fn review1_d2_d7_deep_min_phase_notch_not_guarded_and_nmp_null_strictly_zero_boo
     let bass = BassAnalysis {
         midband_ref_db: 75.0,
         lf_rolloff_hz: 30.0,
+        lf_f0_hz: None,
+        lf_q: std::f64::consts::FRAC_1_SQRT_2,
         lf_corner_source: LfCornerSource::InRoomMinus6DbFallback,
         primary_resonance: None,
         resonances: Vec::new(),

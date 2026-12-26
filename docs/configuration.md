@@ -49,7 +49,7 @@ Adaptive target curve.
 | `asymmetric_sub100_target` | true | true | Independent per-channel capability below `omni_bass_max_hz` |
 | `omni_bass_max_hz` | 100.0 | 100.0 | 60-200 |
 | `omni_bass_compensation_max_db` | 3.0 | 4.5 | 0-6; power-sum compensation on the deeper-extending speaker |
-| `speaker_lf_corner_hz` | none | — | 15-200; explicit speaker **-6 dB (`F6`)** LF corner (if datasheet quotes `F3`, use `F3 / 1.316`) |
+| `speaker_lf_corner_hz` | none | — | 15-200; explicit speaker **-6 dB (`F6`)** LF corner (sealed Q=0.707: `F3 / 1.316`; vented B4: `F3 / 1.147`; if unsure, enter datasheet `F3` unchanged) |
 | `port_tuning_hz` | none | — | 15-120; vented enclosure port tuning frequency (floors LF boost and subsonic HPF) |
 | `subsonic_hpf_enabled` | false | false | Enable 4th-order Butterworth subsonic HPF below speaker LF corner / port tuning |
 | `subsonic_hpf_hz` | none | — | 10-100; explicit cutoff for the 4th-order subsonic HPF |

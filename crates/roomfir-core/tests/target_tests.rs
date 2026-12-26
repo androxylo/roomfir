@@ -103,6 +103,8 @@ fn adaptive_target_penalizes_bass_resonance_decay_and_harmonics_and_blocks_boost
     let bass = BassAnalysis {
         midband_ref_db: 75.0,
         lf_rolloff_hz: 38.0,
+        lf_f0_hz: None,
+        lf_q: std::f64::consts::FRAC_1_SQRT_2,
         lf_corner_source: LfCornerSource::InRoomMinus6DbFallback,
         primary_resonance: Some(BassResonance {
             freq_hz: 58.0,
@@ -572,4 +574,29 @@ fn local_rs225_2_mdat_builds_bounded_adaptive_targets() {
             assert_eq!(target.max_boost_cap_db[idx], 0.0);
         }
     }
+}
+
+#[test]
+fn rew_target_txt_lenient_skips_zero_and_trailing_comments() {
+    use roomfir_core::target::curves::parse_rew_target_txt;
+
+    let txt = "\
+* house curve
+0 6.0
+20 6.0 ; bass shelf
+50 3.0 # inline note
+200 0.0 extra_col
+";
+    let (freqs, db) = parse_rew_target_txt(txt).expect("lenient house curve");
+    assert_eq!(freqs, vec![20.0, 50.0, 200.0]);
+    assert_eq!(db, vec![6.0, 3.0, 0.0]);
+
+    let eu_txt = "\
+0,0 6,0
+20,0 6,5
+100,0 0,0
+";
+    let (eu_f, eu_db) = parse_rew_target_txt(eu_txt).expect("european decimal comma");
+    assert_eq!(eu_f, vec![20.0, 100.0]);
+    assert_eq!(eu_db, vec![6.5, 0.0]);
 }

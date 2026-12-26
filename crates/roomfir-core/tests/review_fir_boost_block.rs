@@ -19,6 +19,8 @@ fn flat_bass(base_db: f64) -> BassAnalysis {
     BassAnalysis {
         midband_ref_db: base_db,
         lf_rolloff_hz: 20.0,
+        lf_f0_hz: None,
+        lf_q: std::f64::consts::FRAC_1_SQRT_2,
         lf_corner_source: LfCornerSource::Config,
         primary_resonance: None,
         resonances: Vec::new(),

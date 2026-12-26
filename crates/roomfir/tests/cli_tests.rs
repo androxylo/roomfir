@@ -750,3 +750,105 @@ fn cli_seed_provenance_cal_parity_and_capture_overwrite_guard() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn cli_xo_init_safety_roles_and_human_plan_checklist() {
+    let tmp = std::env::temp_dir().join(format!("roomfir_xo_safety_cli_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let xo_root = tmp.join("xo-projects");
+
+    // 1. repo-init defaults to preferred LFS and succeeds cleanly
+    let repo_out = Command::new(bin_path())
+        .args(["xo", "repo-init"])
+        .arg(&xo_root)
+        .args(["--json"])
+        .output()
+        .unwrap();
+    assert!(
+        repo_out.status.success(),
+        "xo repo-init failed: {}",
+        String::from_utf8_lossy(&repo_out.stderr)
+    );
+
+    // 2. woofer,horn,ribbon must NOT auto-assign role: midrange to 'horn'
+    let out_3way = Command::new(bin_path())
+        .args(["xo", "init", "horn3", "--xo-root"])
+        .arg(&xo_root)
+        .args(["--ways", "woofer,horn,ribbon", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out_3way.status.success(),
+        "xo init horn3 failed: {}",
+        String::from_utf8_lossy(&out_3way.stderr)
+    );
+    let proj_3way = fs::read_to_string(xo_root.join("horn3.xoproj/project.yaml")).unwrap();
+    assert!(
+        !proj_3way.contains("role: midrange"),
+        "horn must not be auto-labelled midrange:\n{proj_3way}"
+    );
+    assert!(
+        String::from_utf8_lossy(&out_3way.stdout).contains("tweeter-like"),
+        "expected warning explaining unset role for middle tweeter-like way"
+    );
+
+    // 3. woofer,compression with explicit --roles succeeds
+    let out_roles = Command::new(bin_path())
+        .args(["xo", "init", "comp-roles", "--xo-root"])
+        .arg(&xo_root)
+        .args(["--ways", "woofer,compression", "--roles", "woofer,tweeter"])
+        .output()
+        .unwrap();
+    assert!(
+        out_roles.status.success(),
+        "xo init with --roles failed: {}",
+        String::from_utf8_lossy(&out_roles.stderr)
+    );
+
+    // 4. woofer,compression without --roles defaults trailing way to tweeter (fail-safe) with warning
+    let out_auto = Command::new(bin_path())
+        .args(["xo", "init", "comp-auto", "--xo-root"])
+        .arg(&xo_root)
+        .args(["--ways", "woofer,compression", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out_auto.status.success(),
+        "xo init comp-auto failed: {}",
+        String::from_utf8_lossy(&out_auto.stderr)
+    );
+    let proj_auto = fs::read_to_string(xo_root.join("comp-auto.xoproj/project.yaml")).unwrap();
+    assert!(
+        proj_auto.contains("role: tweeter"),
+        "trailing unclassified way must fail-safe to tweeter:\n{proj_auto}"
+    );
+
+    // 5. Human-readable `xo plan` prints numbered checklist, wiring instructions, and D11 800 Hz note
+    let plan_out = Command::new(bin_path())
+        .args(["xo", "plan", "--project", "comp-auto", "--xo-root"])
+        .arg(&xo_root)
+        .args(["--side", "left"])
+        .output()
+        .unwrap();
+    assert!(
+        plan_out.status.success(),
+        "xo plan failed: {}",
+        String::from_utf8_lossy(&plan_out.stderr)
+    );
+    let plan_txt = String::from_utf8_lossy(&plan_out.stdout);
+    assert!(
+        plan_txt.contains("1. [ ]") && plan_txt.contains("wire") && plan_txt.contains("800 Hz"),
+        "human xo plan missing checklist/wiring/D11 safety note:\n{plan_txt}"
+    );
+
+    // 6. Human `roomfir --help` leads with FIRST TIME? quick start
+    let help_out = Command::new(bin_path()).arg("--help").output().unwrap();
+    let help_txt = String::from_utf8_lossy(&help_out.stdout);
+    assert!(
+        help_txt.contains("FIRST TIME?") && help_txt.contains("AI AGENT QUICKSTART"),
+        "help missing human quick start:\n{help_txt}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

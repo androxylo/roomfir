@@ -46,6 +46,8 @@ fn flat_target(
     let bass = BassAnalysis {
         midband_ref_db: base_db,
         lf_rolloff_hz: lf_corner_hz,
+        lf_f0_hz: None,
+        lf_q: std::f64::consts::FRAC_1_SQRT_2,
         lf_corner_source: LfCornerSource::Config,
         primary_resonance: None,
         resonances: Vec::new(),

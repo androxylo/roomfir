@@ -2019,3 +2019,54 @@ fn validate_project_rejects_explicit_non_tweeter_role_on_tweeter_name() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn midrange_single_driver_capture_enforces_lf_floor() {
+    let (root, store) = make_temp_project("mid_floor");
+    let mut proj = store.load_project().unwrap();
+    proj.speaker.ways = vec!["woofer".into(), "mid".into(), "tweeter".into()];
+    let mut mid_drv = proj.drivers["woofer"].clone();
+    mid_drv.role = Some(WayRole::Midrange);
+    mid_drv.datasheet = Some(DriverDatasheet {
+        re_ohm: None,
+        le_mh: None,
+        fs_hz: Some(320.0),
+        qms: None,
+        qes: None,
+        qts: None,
+        sensitivity_db: None,
+    });
+    proj.drivers.insert("mid".into(), mid_drv);
+    proj.crossovers = vec![
+        CrossoverPoint {
+            id: "X1".into(),
+            between: ["woofer".into(), "mid".into()],
+            target_hz: 500.0,
+            tolerance_oct: 0.2,
+            alignment_intent: None,
+            min_null_depth_db: 20.0,
+        },
+        CrossoverPoint {
+            id: "X2".into(),
+            between: ["mid".into(), "tweeter".into()],
+            target_hz: 3200.0,
+            tolerance_oct: 0.2,
+            alignment_intent: None,
+            min_null_depth_db: 20.0,
+        },
+    ];
+    let req = base_req(MeasurementKind::DriverNaked, &["mid"], None);
+    let chk = validate_capture_request(&proj, None, &req).expect("midrange capture clamps");
+    // max(150, 0.5 * 500 = 250, 0.75 * 320 = 240) = 250 Hz.
+    assert!(
+        (chk.effective_start_hz - 250.0).abs() < 1e-6,
+        "expected midrange floor 250 Hz, got {}",
+        chk.effective_start_hz
+    );
+    assert!(
+        chk.safety_note
+            .as_deref()
+            .is_some_and(|n| n.contains("MIDRANGE LF FLOOR"))
+    );
+    let _ = fs::remove_dir_all(&root);
+}

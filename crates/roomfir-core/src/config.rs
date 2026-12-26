@@ -579,8 +579,9 @@ pub struct AdaptiveTargetConfig {
     pub omni_bass_compensation_max_db: f64,
     /// Explicit speaker `-6 dB` (`F6`) LF corner frequency (Hz) from near-field, quasi-anechoic,
     /// or datasheet spec. Overrides the room-derived `-6 dB` point and disables open-baffle
-    /// lowering (`FIR-3`). Note: if a datasheet quotes only the `-3 dB` (`F3`) point for a
-    /// 2nd-order rolloff, convert via `F6 ≈ F3 / 1.316` (`F3 / 3^(1/4)`).
+    /// lowering (`FIR-3`). Note: if a datasheet quotes only the `-3 dB` (`F3`) point, convert
+    /// by alignment: sealed (Q=0.707): `F6 ≈ F3 / 1.316`; vented (B4): `F6 ≈ F3 / 1.147`;
+    /// if unsure, enter the datasheet `F3` unchanged (conservative).
     pub speaker_lf_corner_hz: Option<f64>,
     /// Vented enclosure port tuning frequency (Hz). Floors both LF boost protection and any
     /// enabled subsonic HPF so the cone cannot unload below tuning (`FIR-3`).

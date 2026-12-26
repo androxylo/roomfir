@@ -310,6 +310,8 @@ fn lf_boost_ramp_is_raised_cosine_0_to_half_oct() {
     let bass = BassAnalysis {
         midband_ref_db: 75.0,
         lf_rolloff_hz: corner_hz,
+        lf_f0_hz: None,
+        lf_q: std::f64::consts::FRAC_1_SQRT_2,
         lf_corner_source: LfCornerSource::Config,
         primary_resonance: None,
         resonances: Vec::new(),
@@ -431,7 +433,9 @@ fn config_validates_lf_corner_and_subsonic_bounds() {
 
 #[test]
 fn lf_hp2_fit_returns_minus6_db_corner_not_minus3_db() {
-    use roomfir_core::analysis::resonance::{ResonanceConfig, estimate_lf_corner_with_source};
+    use roomfir_core::analysis::resonance::{
+        ResonanceConfig, estimate_lf_corner_with_f0_and_source,
+    };
     use roomfir_core::target::curves::base_psychoacoustic_curve;
 
     let grid = LogFreqGrid::standard_audio();
@@ -454,13 +458,13 @@ fn lf_hp2_fit_returns_minus6_db_corner_not_minus3_db() {
         })
         .collect();
 
-    let (lf_rolloff_hz, source) = estimate_lf_corner_with_source(
+    let (lf_rolloff_hz, lf_f0_hz, source) = estimate_lf_corner_with_f0_and_source(
         &grid.freqs_hz,
         &mag_db,
         midband_ref_db,
         &ResonanceConfig::default(),
     )
-    .expect("estimate_lf_corner_with_source");
+    .expect("estimate_lf_corner_with_f0_and_source");
 
     assert_eq!(
         source,
@@ -470,6 +474,10 @@ fn lf_hp2_fit_returns_minus6_db_corner_not_minus3_db() {
     assert!(
         (lf_rolloff_hz - expected_f6_hz).abs() <= 1.5,
         "FittedHpModel must return -6 dB corner (~{expected_f6_hz:.2} Hz), not -3 dB fc ({true_fc_hz:.1} Hz); got {lf_rolloff_hz:.2} Hz"
+    );
+    assert!(
+        lf_f0_hz.is_some_and(|f0| (f0 - true_fc_hz).abs() <= 1.5),
+        "FittedHpModel must also return f0 ≈ {true_fc_hz:.1} Hz for excursion capping, got {lf_f0_hz:?}"
     );
 
     // Downstream target curve multiplies `lf_rolloff_hz` by 3^(1/4), so at `true_fc_hz`

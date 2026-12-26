@@ -307,7 +307,8 @@ pub trait AcousticTransceiver {
 pub fn ensure_render_rate_matches_fir(render_rate_hz: u32, fir_rate_hz: u32) -> Result<(), String> {
     if render_rate_hz != fir_rate_hz {
         return Err(format!(
-            "negotiated DAC exclusive rate ({render_rate_hz} Hz) does not match profile FIR rate ({fir_rate_hz} Hz)"
+            "negotiated DAC exclusive rate ({render_rate_hz} Hz) does not match profile FIR rate ({fir_rate_hz} Hz); \
+             choose a DAC/driver that supports {fir_rate_hz} Hz in Exclusive mode or check Windows Sound settings / the DAC driver control panel"
         ));
     }
     Ok(())
@@ -318,7 +319,8 @@ pub fn ensure_render_rate_matches_fir(render_rate_hz: u32, fir_rate_hz: u32) -> 
 pub fn ensure_render_rate_is_8fs(render_rate_hz: u32) -> Result<(), String> {
     if !crate::TARGET_RATES_HZ.contains(&render_rate_hz) {
         return Err(format!(
-            "negotiated DAC exclusive rate ({render_rate_hz} Hz) is not a supported 8fS FIR rate ({} or {} Hz)",
+            "negotiated DAC exclusive rate ({render_rate_hz} Hz) is not a supported 8fS FIR rate ({} or {} Hz); \
+             choose a DAC/driver that supports 352.8/384 kHz in Exclusive mode or check Windows Sound settings / the DAC driver control panel",
             crate::TARGET_RATES_HZ[0],
             crate::TARGET_RATES_HZ[1]
         ));

@@ -74,15 +74,20 @@ cargo run --release -- config-init --out roomfir.toml
 
 ## Pairing with `audiophile_player`
 
-`roomfir design` replaces `ir_352800.f64.wav` and `ir_384000.f64.wav` atomically and only when the design passes. Run it from your `roomfir` directory (output goes to `./filters`) or pass an absolute `--out`. Then point the player's configuration at that folder once, and every passing rebuild is picked up automatically. On Windows the player reads `%APPDATA%\audiophile-player\config.toml`:
+`roomfir design` replaces `ir_352800.f64.wav` and `ir_384000.f64.wav` atomically and only when the design passes. Run it from your `roomfir` directory (output goes to `./filters`) or pass an absolute `--out`. Then point the player's configuration at that folder once, and every passing rebuild is picked up automatically. On Windows, configure `audiophile_player` via CLI (or edit `%APPDATA%\audiophile-player\config.toml`):
+
+```powershell
+audiophile-player config set convolution.enabled true
+audiophile-player config set convolution.dir 'C:\path\to\roomfir\filters'
+```
 
 ```toml
 [convolution]
 enabled = true
 dir = 'C:\path\to\roomfir\filters'
-file_352800 = 'C:\path\to\roomfir\filters\ir_352800.f64.wav'
-file_384000 = 'C:\path\to\roomfir\filters\ir_384000.f64.wav'
 ```
+
+Prefer `dir` alone (do **not** pin `file_352800` / `file_384000`) so switching between `--format f64` and `--format f32` always picks the newest rate-matched filter automatically.
 
 The player also supplies the engine used for live acoustic verification (`--through-player` routes sweeps through its full audio pipeline).
 

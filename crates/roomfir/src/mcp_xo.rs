@@ -510,6 +510,7 @@ fn call_xo_project_init(args: &Value, default_xo_root: Option<&Path>) -> Result<
         toml_root.as_deref(),
     )?;
 
+    let mut init_warnings = Vec::new();
     let proj = if let Some(yaml) = opt_str(args, "project_yaml")? {
         parse_project_yaml(yaml)?
     } else {
@@ -526,14 +527,31 @@ fn call_xo_project_init(args: &Value, default_xo_root: Option<&Path>) -> Result<
             None | Some(Value::Null) => vec!["woofer".to_string(), "tweeter".to_string()],
             Some(_) => return Err("'ways' must be an array of way names".to_string()),
         };
+        let roles = match args.get("roles") {
+            Some(Value::Array(arr)) => {
+                let mut parsed = Vec::with_capacity(arr.len());
+                for v in arr {
+                    let s = v
+                        .as_str()
+                        .ok_or_else(|| "'roles' entries must be strings".to_string())?;
+                    parsed.extend(crate::xo_commands::parse_way_roles_csv(s)?);
+                }
+                Some(parsed)
+            }
+            None | Some(Value::Null) => None,
+            Some(_) => return Err("'roles' must be an array of role strings".to_string()),
+        };
         let xo_hz = opt_f64(args, "xo_hz")?.unwrap_or(2200.0);
-        crate::xo_commands::build_quick_init_project(
+        let (p, w) = crate::xo_commands::build_quick_init_project_with_roles(
             slug,
             Some(name),
             opt_str(args, "description")?,
             ways,
+            roles.as_deref(),
             xo_hz,
-        )
+        )?;
+        init_warnings = w;
+        p
     };
 
     let baseline_left = opt_str(args, "baseline_left_yaml")?
@@ -551,6 +569,10 @@ fn call_xo_project_init(args: &Value, default_xo_root: Option<&Path>) -> Result<
         baseline_right,
         AuthorKind::Mcp,
     )?;
+    if !init_warnings.is_empty() {
+        init_warnings.append(&mut res.warnings);
+        res.warnings = init_warnings;
+    }
     if let Some(w) = resolved.synced_folder_warning {
         res.warnings.push(w);
     }
@@ -2438,6 +2460,7 @@ pub fn xo_tool_definitions() -> Vec<Value> {
                     "name": { "type": "string" },
                     "description": { "type": "string" },
                     "ways": { "type": "array", "items": { "type": "string" }, "default": ["woofer", "tweeter"], "description": "Speaker ways ordered low-to-high (1..=3, e.g. ['woofer', 'tweeter'] or ['woofer', 'mid', 'tweeter'])." },
+                    "roles": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit acoustic roles matching ways ('woofer', 'midrange', 'tweeter', 'fullrange')." },
                     "xo_hz": { "type": "number", "default": 2200.0 },
                     "project_yaml": { "type": "string", "description": "Optional full roomfir.xo_project/1 YAML." },
                     "baseline_left_yaml": { "type": "string" },

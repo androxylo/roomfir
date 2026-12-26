@@ -1152,7 +1152,7 @@ fn summarize_distortion(
             }
             let fund = d.fundamental_spl_db.get(i).copied().unwrap_or(-200.0);
             let nf = d.noise_floor_spl_db.get(i).copied().unwrap_or(-200.0);
-            if fund - nf < 12.0 {
+            if !fund.is_finite() || !nf.is_finite() || fund - nf < 12.0 {
                 continue;
             }
             if let Some(h2) = d.harmonic_dbc(2, i)
@@ -1298,4 +1298,26 @@ fn collect_dampened_frequencies(
 /// Return the absolute directory path of the default `roomfir` report folder if present.
 pub fn default_report_dir(profile_dir: &Path) -> PathBuf {
     profile_dir.join("room_report")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summarize_distortion_skips_nan_noise_floor_bins() {
+        let hd = HarmonicDistortion {
+            freqs_hz: vec![100.0, 200.0],
+            fundamental_spl_db: vec![80.0, 80.0],
+            harmonics_spl_db: vec![vec![60.0, 30.0], vec![50.0, 25.0]],
+            noise_floor_spl_db: vec![f64::NAN, 40.0],
+        };
+        let s = summarize_distortion(Some(&hd), None);
+        assert_eq!(
+            s.peak_h2_hz,
+            Some(200.0),
+            "NaN noise-floor bin at 100 Hz must be ignored, got {s:?}"
+        );
+        assert_eq!(s.peak_h3_hz, Some(200.0));
+    }
 }

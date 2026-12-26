@@ -96,6 +96,8 @@ fn fir4_magnitude_shaping_config_and_wrapper_parity() {
         max_boost_cap_db: vec![6.0; n],
         midband_ref_db: 0.0,
         lf_rolloff_hz: 35.0,
+        lf_f0_hz: None,
+        lf_q: std::f64::consts::FRAC_1_SQRT_2,
         lf_corner_source: roomfir_core::analysis::resonance::LfCornerSource::InRoomMinus6DbFallback,
     };
     let ng = NullGuardMap {

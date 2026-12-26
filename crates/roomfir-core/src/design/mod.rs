@@ -33,7 +33,8 @@ use crate::analysis::reflections::{
     predict_shoebox_reflections,
 };
 use crate::analysis::resonance::{
-    BassAnalysis, LfCornerSource, ResonanceConfig, analyze_bass, estimate_lf_corner_with_source,
+    BassAnalysis, LfCornerSource, ResonanceConfig, analyze_bass,
+    estimate_lf_corner_with_f0_and_source,
 };
 use crate::analysis::sbir::{
     DEFAULT_SBIR_FMAX_HZ, SbirPrediction, predict_sbir_for_channel, sbir_null_severity_on_grid,
@@ -194,31 +195,37 @@ pub fn inspect_measurement_set(
     left.bass.midband_ref_db = alignment.common_midband_ref_db;
     right.bass.midband_ref_db = alignment.common_midband_ref_db;
     let res_cfg = ResonanceConfig::default();
-    let (lf_l, src_l) = estimate_lf_corner_with_source(
+    let (lf_l, f0_l, src_l) = estimate_lf_corner_with_f0_and_source(
         &grid.freqs_hz,
         &left.spatial.power_avg_db,
         alignment.common_midband_ref_db,
         &res_cfg,
     )?;
     left.bass.lf_rolloff_hz = lf_l;
+    left.bass.lf_f0_hz = f0_l;
+    left.bass.lf_q = std::f64::consts::FRAC_1_SQRT_2;
     left.bass.lf_corner_source = src_l;
-    let (lf_r, src_r) = estimate_lf_corner_with_source(
+    let (lf_r, f0_r, src_r) = estimate_lf_corner_with_f0_and_source(
         &grid.freqs_hz,
         &right.spatial.power_avg_db,
         alignment.common_midband_ref_db,
         &res_cfg,
     )?;
     right.bass.lf_rolloff_hz = lf_r;
+    right.bass.lf_f0_hz = f0_r;
+    right.bass.lf_q = std::f64::consts::FRAC_1_SQRT_2;
     right.bass.lf_corner_source = src_r;
 
     for bass in [&mut left.bass, &mut right.bass] {
         if let Some(f_cfg) = cfg.target.speaker_lf_corner_hz {
             bass.lf_rolloff_hz = f_cfg.max(cfg.target.port_tuning_hz.unwrap_or(0.0));
+            bass.lf_f0_hz = None;
             bass.lf_corner_source = LfCornerSource::Config;
         } else if let Some(f_port) = cfg.target.port_tuning_hz
             && f_port > bass.lf_rolloff_hz
         {
             bass.lf_rolloff_hz = f_port;
+            bass.lf_f0_hz = None;
             bass.lf_corner_source = LfCornerSource::Config;
         }
     }
@@ -899,6 +906,7 @@ fn apply_open_baffle_lf_floor(
             .max(fs_guard)
             .min(bass.lf_rolloff_hz);
         bass.lf_rolloff_hz = eff_floor;
+        bass.lf_f0_hz = Some(eff_floor);
         bass.lf_corner_source = LfCornerSource::OpenBaffleFloor;
     }
     bass

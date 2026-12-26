@@ -98,7 +98,7 @@ pub enum XoCommands {
         /// Path to the projects repository directory (never inside the roomfir code repo).
         path: PathBuf,
         /// Git LFS policy (`required`, `preferred`, or `off`).
-        #[arg(long, value_enum, default_value_t = CliLfsPolicy::Required)]
+        #[arg(long, value_enum, default_value_t = CliLfsPolicy::Preferred)]
         lfs: CliLfsPolicy,
         /// Disable automatic git commits on mutating calls.
         #[arg(long)]
@@ -132,6 +132,9 @@ pub enum XoCommands {
         /// Comma-separated speaker ways ordered low-to-high (1..=3, default `woofer,tweeter`).
         #[arg(long, default_value = "woofer,tweeter")]
         ways: String,
+        /// Optional comma-separated explicit roles matching `--ways` (`woofer`, `midrange`, `tweeter`, `fullrange`).
+        #[arg(long)]
+        roles: Option<String>,
         /// Default crossover target frequency in Hz (default 2200).
         #[arg(long, default_value_t = 2200.0)]
         xo_hz: f64,
@@ -204,15 +207,21 @@ pub enum XoCommands {
     },
     /// Import measurement file(s) using a JSON mappings array and compute digests immediately.
     Import {
+        /// Project path or bare project name.
         #[arg(long)]
         project: String,
+        /// Optional projects root for resolving bare project names.
         #[arg(long)]
         xo_root: Option<PathBuf>,
         /// Source file (.mdat, .wav, .txt, .frd, or .zma).
         file: PathBuf,
         /// JSON array of ImportMappingItem objects.
         #[arg(long)]
-        mappings_json: String,
+        mappings_json: Option<String>,
+        /// Alternative: path to a JSON file containing the ImportMappingItem array (avoids PowerShell quote stripping).
+        #[arg(long)]
+        mappings_file: Option<PathBuf>,
+        /// Emit machine-readable JSON to stdout.
         #[arg(long)]
         json: bool,
     },
@@ -472,16 +481,25 @@ pub enum XoCommands {
     },
     /// Predict acoustic delta & null depth for candidate ops before soldering (§8.1).
     WhatIf {
+        /// Project path or bare project name.
         #[arg(long)]
         project: String,
+        /// Optional projects root for resolving bare project names.
         #[arg(long)]
         xo_root: Option<PathBuf>,
+        /// Parent state ID (e.g. `S0001`).
         #[arg(long)]
         parent: String,
+        /// JSON array of ChangeOp objects.
         #[arg(long)]
-        ops_json: String,
+        ops_json: Option<String>,
+        /// Alternative: path to a JSON file containing the ChangeOp array (avoids PowerShell quote stripping).
+        #[arg(long)]
+        ops_file: Option<PathBuf>,
+        /// Optional mic position label (defaults to project default).
         #[arg(long)]
         position: Option<String>,
+        /// Emit machine-readable JSON to stdout.
         #[arg(long)]
         json: bool,
     },
@@ -577,6 +595,9 @@ pub enum XoStateCommands {
         /// JSON array of ChangeOp objects (e.g. `[{"op":"set_polarity","way":"tweeter","to":"inverted"}]`).
         #[arg(long)]
         ops_json: Option<String>,
+        /// Alternative: path to a JSON file containing the ChangeOp array (avoids PowerShell quote stripping).
+        #[arg(long)]
+        ops_file: Option<PathBuf>,
         /// Alternative: path to a full state YAML file (diff computed automatically from parent).
         #[arg(long)]
         from_yaml: Option<PathBuf>,
@@ -792,6 +813,7 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             name,
             xo_root,
             ways,
+            roles,
             xo_hz,
             json,
         } => {
@@ -802,10 +824,23 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            let proj = build_quick_init_project(&slug, name.as_deref(), None, way_list, xo_hz);
+            let role_list = match roles {
+                Some(raw) => Some(parse_way_roles_csv(&raw)?),
+                None => None,
+            };
+            let (proj, mut init_warnings) = build_quick_init_project_with_roles(
+                &slug,
+                name.as_deref(),
+                None,
+                way_list,
+                role_list.as_deref(),
+                xo_hz,
+            )?;
 
-            let res =
+            let mut res =
                 XoProjectStore::init(&resolved.path, &slug, proj, None, None, AuthorKind::Cli)?;
+            init_warnings.append(&mut res.warnings);
+            res.warnings = init_warnings;
             let out = serde_json::json!({
                 "project_dir": res.value.root().to_string_lossy(),
                 "slug": res.value.slug(),
@@ -826,6 +861,9 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                     res.value.slug(),
                     res.value.root().display()
                 );
+                for w in &res.warnings {
+                    println!("  [WARN] {w}");
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -961,11 +999,19 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             xo_root,
             file,
             mappings_json,
+            mappings_file,
             json,
         } => {
             let store = open_store(&project, xo_root.as_deref())?;
-            let mappings: Vec<ImportMappingItem> = serde_json::from_str(&mappings_json)
-                .map_err(|e| format!("invalid --mappings-json: {e}"))?;
+            let raw_mappings = read_json_arg(
+                mappings_json,
+                mappings_file,
+                "--mappings-json",
+                "--mappings-file",
+            )?
+            .ok_or_else(|| "xo import requires --mappings-json or --mappings-file".to_string())?;
+            let mappings: Vec<ImportMappingItem> = serde_json::from_str(&raw_mappings)
+                .map_err(|e| format!("invalid mappings JSON: {e}"))?;
             let res = import_measurements(&store, &file, &mappings, AuthorKind::Cli)?;
             let proj = store.load_project()?;
             let bands = derive_band_plan(&proj);
@@ -1384,6 +1430,12 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                     );
                 } else {
                     println!("{} problem(s) in ledger.", ledger.problems.len());
+                    for p in &ledger.problems {
+                        println!(
+                            "  {} [{:?} {:?}] {} ({:.0}-{:.0} Hz)",
+                            p.id, p.severity, p.status, p.title, p.range_hz[0], p.range_hz[1]
+                        );
+                    }
                 }
             }
             Ok(ExitCode::SUCCESS)
@@ -1404,7 +1456,7 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                         .map_err(|e| format!("JSON serialize failed: {e}"))?
                 );
             } else {
-                println!("{}", plan.summary);
+                print!("{}", format_xo_plan_human(&plan));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1424,6 +1476,12 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
                 );
             } else {
                 println!("{}", sug.summary);
+                for item in &sug.suggestions {
+                    println!(
+                        "  {}. [{}] {} — {}",
+                        item.rank, item.category, item.title, item.suggested_action
+                    );
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1590,12 +1648,15 @@ pub fn dispatch_xo(args: XoCliArgs) -> Result<ExitCode, String> {
             xo_root,
             parent,
             ops_json,
+            ops_file,
             position,
             json,
         } => {
             let store = open_store(&project, xo_root.as_deref())?;
+            let raw_ops = read_json_arg(ops_json, ops_file, "--ops-json", "--ops-file")?
+                .ok_or_else(|| "xo what-if requires --ops-json or --ops-file".to_string())?;
             let ops: Vec<ChangeOp> =
-                serde_json::from_str(&ops_json).map_err(|e| format!("invalid --ops-json: {e}"))?;
+                serde_json::from_str(&raw_ops).map_err(|e| format!("invalid ops JSON: {e}"))?;
             let rep = predict_what_if(&store, &parent, &ops, position.as_deref())?;
             if json {
                 println!(
@@ -1751,6 +1812,7 @@ fn dispatch_xo_state(cmd: XoStateCommands) -> Result<ExitCode, String> {
             parent,
             title,
             ops_json,
+            ops_file,
             from_yaml,
             rationale,
             hypothesis,
@@ -1767,15 +1829,15 @@ fn dispatch_xo_state(cmd: XoStateCommands) -> Result<ExitCode, String> {
                 let parent_id = parent.ok_or_else(|| {
                     "--parent is required unless --from-yaml is supplied".to_string()
                 })?;
-                let ops: Vec<ChangeOp> = match ops_json {
-                    Some(s) => {
-                        serde_json::from_str(&s).map_err(|e| format!("invalid --ops-json: {e}"))?
-                    }
-                    None => Vec::new(),
-                };
+                let ops: Vec<ChangeOp> =
+                    match read_json_arg(ops_json, ops_file, "--ops-json", "--ops-file")? {
+                        Some(s) => serde_json::from_str(&s)
+                            .map_err(|e| format!("invalid ops JSON: {e}"))?,
+                        None => Vec::new(),
+                    };
                 if ops.is_empty() && !allow_noop {
                     return Err(
-                        "xo state create requires non-empty --ops-json (pass --allow-noop if intentionally creating a no-op clone, F-6)"
+                        "xo state create requires non-empty --ops-json or --ops-file (pass --allow-noop if intentionally creating a no-op clone, F-6)"
                             .to_string(),
                     );
                 }
@@ -2038,54 +2100,195 @@ fn cli_resolve_crossover(
         .ok_or_else(|| "project has no crossovers defined".to_string())
 }
 
+/// Read an inline JSON argument or load it from a file (avoiding PowerShell 5.1 quote stripping).
+fn read_json_arg(
+    inline: Option<String>,
+    file: Option<PathBuf>,
+    inline_flag: &str,
+    file_flag: &str,
+) -> Result<Option<String>, String> {
+    match (inline, file) {
+        (Some(_), Some(_)) => Err(format!("pass only one of {inline_flag} or {file_flag}")),
+        (Some(s), None) => Ok(Some(s)),
+        (None, Some(path)) => std::fs::read_to_string(&path)
+            .map(Some)
+            .map_err(|e| format!("failed to read {file_flag} '{}': {e}", path.display())),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Format a crossover measurement plan as a human-readable numbered checklist including wiring
+/// instructions and D11 tweeter safety notes (BUG-5).
+pub(crate) fn format_xo_plan_human(plan: &roomfir_core::xover::plan::MeasurementPlan) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(out, "{}", plan.summary);
+    for (idx, item) in plan.items.iter().enumerate() {
+        let done = if item.completed { "[x]" } else { "[ ]" };
+        let ways = item.active_ways.join("+");
+        let _ = writeln!(
+            out,
+            "{}. {} [{:?}] {} @ {}: {}",
+            idx + 1,
+            done,
+            item.kind,
+            ways,
+            item.position,
+            item.wiring_instructions
+        );
+        if let Some(note) = &item.safety_note {
+            let _ = writeln!(out, "   ! {note}");
+        }
+    }
+    out
+}
+
+/// Parse a comma-separated list of explicit speaker way roles (`woofer`, `midrange`, `tweeter`, `fullrange`).
+pub(crate) fn parse_way_roles_csv(
+    raw: &str,
+) -> Result<Vec<roomfir_core::xover::schema::WayRole>, String> {
+    use roomfir_core::xover::schema::WayRole;
+
+    let mut out = Vec::new();
+    for tok in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let role = match tok.to_ascii_lowercase().as_str() {
+            "woofer" | "midwoofer" | "subwoofer" | "lf" | "bass" => WayRole::Woofer,
+            "midrange" | "mid" | "mf" => WayRole::Midrange,
+            "tweeter" | "supertweeter" | "hf" | "tw" => WayRole::Tweeter,
+            "fullrange" | "full" | "fr" => WayRole::Fullrange,
+            other => {
+                return Err(format!(
+                    "invalid way role '{other}' (expected woofer, midrange, tweeter, or fullrange)"
+                ));
+            }
+        };
+        out.push(role);
+    }
+    Ok(out)
+}
+
 /// Shared quick-init project builder used by both `roomfir xo init` and MCP `xo_project_init`.
 ///
-/// Leaves `DriverSpec::role` as `None` so `is_tweeter_way` / D11 safety heuristics run on driver
-/// names even when a user passes `--ways` high-to-low (e.g. `horn,woofer` or `hf,lf`). Only
-/// assigns `WayRole::Midrange` to the middle way of a 3-way when its name is ambiguous (or a
-/// midrange-compatible transducer descriptor like `dome`/`horn` flanked by a low way and high way).
-pub(crate) fn build_quick_init_project(
+/// Leaves `DriverSpec::role` as `None` when roles are not provided so `is_tweeter_way` / D11
+/// safety heuristics run on driver names. Never auto-assigns `WayRole::Midrange` to tweeter-like
+/// transducer names (`horn`, `dome`, `ribbon`, `amt`, `planar`, `esl`) so compression drivers and
+/// dome mids retain D11 LF protection unless the user explicitly sets `role: midrange` (N1).
+pub(crate) fn build_quick_init_project_with_roles(
     slug: &str,
     name: Option<&str>,
     description: Option<&str>,
-    way_list: Vec<String>,
+    mut way_list: Vec<String>,
+    explicit_roles: Option<&[roomfir_core::xover::schema::WayRole]>,
     xo_hz: f64,
-) -> XoProject {
+) -> Result<(XoProject, Vec<String>), String> {
     use roomfir_core::xover::{
         has_explicit_tweeter_token, is_non_tweeter_name, is_tweeter_name, schema::WayRole,
     };
 
-    let low_to_high_3way = way_list.len() == 3
-        && is_non_tweeter_name(&way_list[0].to_ascii_lowercase())
-        && is_tweeter_name(&way_list[2].to_ascii_lowercase());
+    if let Some(roles) = explicit_roles
+        && roles.len() != way_list.len()
+    {
+        return Err(format!(
+            "--roles count ({}) must match --ways count ({})",
+            roles.len(),
+            way_list.len()
+        ));
+    }
 
-    let mut drivers = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let is_tweeter_like = |name: &str| -> bool {
+        let lower = name.to_ascii_lowercase();
+        lower.contains("dome")
+            || lower.contains("horn")
+            || lower.contains("ribbon")
+            || lower.contains("planar")
+            || lower.contains("amt")
+            || lower.contains("esl")
+            || has_explicit_tweeter_token(&lower)
+            || is_tweeter_name(&lower)
+    };
+
+    // N4: detect inverted implicit way order (e.g. `horn,woofer`) when roles aren't explicit.
+    if explicit_roles.is_none() && way_list.len() >= 2 {
+        let first_tw = is_tweeter_like(&way_list[0]);
+        let last_non_tw = is_non_tweeter_name(&way_list[way_list.len() - 1].to_ascii_lowercase());
+        if first_tw && last_non_tw {
+            warnings.push(format!(
+                "way order {:?} appears inverted (tweeter-like way '{}' before low-frequency way '{}'); crossovers should list ways low-to-high (e.g. woofer,tweeter)",
+                way_list,
+                way_list[0],
+                way_list[way_list.len() - 1]
+            ));
+        }
+    }
+
+    // Track per-way initial role (N1: never auto-assign Midrange to tweeter-like tokens;
+    // N3: if no explicit --roles were passed and a single trailing way is unclassified, fail safe
+    // by marking it WayRole::Tweeter with an explicit warning).
+    let mut assigned_roles: Vec<Option<WayRole>> = Vec::with_capacity(way_list.len());
     for (idx, w) in way_list.iter().enumerate() {
         let lower = w.to_ascii_lowercase();
-        let role = if way_list.len() == 3
+        let role = if let Some(roles) = explicit_roles {
+            Some(roles[idx])
+        } else if way_list.len() == 3
             && idx == 1
             && !has_explicit_tweeter_token(&lower)
             && !is_non_tweeter_name(&lower)
         {
-            let midrange_transducer = lower.contains("dome")
-                || lower.contains("horn")
-                || lower.contains("ribbon")
-                || lower.contains("planar")
-                || lower.contains("amt")
-                || lower.contains("esl");
-            if !is_tweeter_name(&lower) || (low_to_high_3way && midrange_transducer) {
-                Some(WayRole::Midrange)
-            } else {
+            if is_tweeter_like(&lower) {
+                warnings.push(format!(
+                    "middle way '{w}' has a tweeter-like transducer name; leaving role unset so D11 >= 800 Hz protection applies (set drivers.{w}.role: midrange explicitly only if it is a midrange driver)"
+                ));
                 None
+            } else {
+                Some(WayRole::Midrange)
             }
         } else {
             None
         };
+        assigned_roles.push(role);
+    }
+
+    if explicit_roles.is_none() && way_list.len() >= 2 {
+        let unclassified_indices: Vec<usize> = way_list
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, w)| {
+                let lower = w.to_ascii_lowercase();
+                (assigned_roles[idx].is_none()
+                    && !has_explicit_tweeter_token(&lower)
+                    && !is_non_tweeter_name(&lower)
+                    && !is_tweeter_name(&lower))
+                .then_some(idx)
+            })
+            .collect();
+        let any_positive_tw = way_list.iter().enumerate().any(|(idx, w)| {
+            let lower = w.to_ascii_lowercase();
+            assigned_roles[idx] == Some(WayRole::Tweeter)
+                || has_explicit_tweeter_token(&lower)
+                || is_tweeter_name(&lower)
+        });
+        if !any_positive_tw
+            && unclassified_indices.len() == 1
+            && unclassified_indices[0] == way_list.len() - 1
+        {
+            let last_idx = unclassified_indices[0];
+            assigned_roles[last_idx] = Some(WayRole::Tweeter);
+            warnings.push(format!(
+                "trailing unclassified way '{}' defaulted to role 'tweeter' for D11 safety (pass --roles to override)",
+                way_list[last_idx]
+            ));
+        }
+    }
+
+    let mut drivers = BTreeMap::new();
+    for (idx, w) in way_list.iter().enumerate() {
         drivers.insert(
             w.clone(),
             DriverSpec {
                 model: format!("{w} driver"),
-                role,
+                role: assigned_roles[idx],
                 library: None,
                 nominal_impedance_ohm: Some(8.0),
                 datasheet: None,
@@ -2108,9 +2311,15 @@ pub(crate) fn build_quick_init_project(
         });
     }
 
+    // Preserve caller order (already flagged above if inverted) and ensure reference axis picks tweeter.
     let ref_axis = way_list
         .iter()
-        .find(|w| is_tweeter_name(&w.to_ascii_lowercase()))
+        .enumerate()
+        .find(|(idx, w)| {
+            assigned_roles[*idx] == Some(WayRole::Tweeter)
+                || is_tweeter_name(&w.to_ascii_lowercase())
+        })
+        .map(|(_, w)| w)
         .or_else(|| way_list.last())
         .cloned()
         .unwrap_or_else(|| "tweeter".to_string());
@@ -2127,7 +2336,7 @@ pub(crate) fn build_quick_init_project(
         },
     );
 
-    XoProject {
+    let proj = XoProject {
         schema: XO_PROJECT_SCHEMA.to_string(),
         name: name.unwrap_or(slug).to_string(),
         created: now_utc_iso8601(),
@@ -2136,7 +2345,7 @@ pub(crate) fn build_quick_init_project(
         active_state: BTreeMap::new(),
         champion_state: BTreeMap::new(),
         speaker: SpeakerSpec {
-            ways: way_list,
+            ways: std::mem::take(&mut way_list),
             cabinet: None,
         },
         drivers,
@@ -2167,5 +2376,6 @@ pub(crate) fn build_quick_init_project(
             positions,
             repeatability: BTreeMap::new(),
         },
-    }
+    };
+    Ok((proj, warnings))
 }

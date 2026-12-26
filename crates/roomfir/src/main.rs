@@ -15,16 +15,14 @@ use roomfir_core::config::TargetAnchorMode;
 use roomfir_core::measure::plan::MeasurementPlanGoal;
 
 use crate::commands::{
-    CaptureArgs, DEFAULT_CAPTURE_DURATION_S, DEFAULT_CAPTURE_END_HZ, DEFAULT_CAPTURE_LEVEL_DBFS,
-    DEFAULT_CAPTURE_PLAYBACK_GAIN_DB, DEFAULT_CAPTURE_START_HZ, DesignArgs, GeometryOverride,
-    OptimizeArgs, PanelExperimentPlanArgs, PanelExperimentRecordArgs, PlanMeasurementsArgs,
-    RoomReportArgs, VerifyAcousticArgs, format_capture_human, format_design_human,
-    format_devices_human, format_inspect_human, format_optimize_human,
-    format_panel_experiment_human, format_plan_measurements_human, format_room_report_human,
-    format_verify_acoustic_human, format_verify_human, parse_vec3_csv, run_agent_guide,
-    run_capture, run_config_init, run_design, run_devices, run_inspect, run_optimize,
-    run_panel_experiment_plan, run_panel_experiment_record, run_plan_measurements, run_room_report,
-    run_verify, run_verify_acoustic,
+    CaptureArgs, DEFAULT_CAPTURE_PLAYBACK_GAIN_DB, DesignArgs, GeometryOverride, OptimizeArgs,
+    PanelExperimentPlanArgs, PanelExperimentRecordArgs, PlanMeasurementsArgs, RoomReportArgs,
+    VerifyAcousticArgs, format_capture_human, format_design_human, format_devices_human,
+    format_inspect_human, format_optimize_human, format_panel_experiment_human,
+    format_plan_measurements_human, format_room_report_human, format_verify_acoustic_human,
+    format_verify_human, parse_vec3_csv, run_agent_guide, run_capture, run_config_init, run_design,
+    run_devices, run_inspect, run_optimize, run_panel_experiment_plan, run_panel_experiment_record,
+    run_plan_measurements, run_room_report, run_verify, run_verify_acoustic,
 };
 
 /// Shared CLI shoebox room-geometry override flags (precedence: CLI overrides TOML `[geometry]`).
@@ -104,7 +102,13 @@ impl From<CliPlanGoal> for MeasurementPlanGoal {
     long_about = "Measurement-driven room-correction FIR filter generator, closed-loop acoustic verifier, \
 recursive self-improving optimizer, room report engine, and passive loudspeaker crossover design suite (`roomfir xo`) \
 backed by audiophile_player's WASAPI Exclusive (audiophile-player-output-win), UMIK capture (audiophile-player-capture), and 8fS UPOLS/AudioPipeline (audiophile-player-dsp) libraries.",
-    after_help = "AI AGENT QUICKSTART:\n  \
+    after_help = "FIRST TIME? (Quick Start):\n  \
+  1. Run `roomfir devices` to see your DAC and measurement mic.\n  \
+  2. Run `roomfir capture --out captures/latest --confirm-playback` (defaults to -18 dBFS or config verify.sweep_level_dbfs).\n  \
+  3. Run `roomfir design captures/latest/L_umik.wav captures/latest/R_umik.wav --timing-ref --out filters`.\n  \
+  4. Enable in Audiophile Player: `audiophile-player config set convolution.enabled true` and `audiophile-player config set convolution.dir <path>`.\n  \
+  See docs/getting-started.md for the full walkthrough.\n\n\
+AI AGENT QUICKSTART:\n  \
   1. Run `roomfir agent-guide` for the complete room-correction & passive crossover workflow playbook.\n  \
   2. Run `roomfir devices --json` to enumerate WASAPI DACs, UMIK mics & player config.\n  \
   3. Run `roomfir room-report --profile filters --mic-angle 90 --through-player --confirm-playback` \
@@ -256,18 +260,18 @@ enum Commands {
         position: Option<String>,
         #[command(flatten)]
         geometry: CliGeometryArgs,
-        /// Sweep start frequency in Hz (default 20.0, shared with MCP capture_room).
-        #[arg(long, default_value_t = DEFAULT_CAPTURE_START_HZ)]
-        start_hz: f64,
-        /// Sweep stop frequency in Hz (default 20000.0).
-        #[arg(long, default_value_t = DEFAULT_CAPTURE_END_HZ)]
-        end_hz: f64,
-        /// Sweep playback level in dBFS (default -10.0, capped by verify.max_sweep_level_dbfs).
-        #[arg(long, allow_hyphen_values = true, default_value_t = DEFAULT_CAPTURE_LEVEL_DBFS)]
-        level_dbfs: f64,
-        /// Sweep duration in seconds (default 3.5, shared with MCP capture_room).
-        #[arg(long, default_value_t = DEFAULT_CAPTURE_DURATION_S)]
-        duration: f64,
+        /// Sweep start frequency in Hz (defaults to config verify.sweep_start_hz, 20.0).
+        #[arg(long)]
+        start_hz: Option<f64>,
+        /// Sweep stop frequency in Hz (defaults to config verify.sweep_end_hz, 20000.0).
+        #[arg(long)]
+        end_hz: Option<f64>,
+        /// Sweep playback level in dBFS (defaults to config verify.sweep_level_dbfs, -18.0; capped by verify.max_sweep_level_dbfs).
+        #[arg(long, allow_hyphen_values = true)]
+        level_dbfs: Option<f64>,
+        /// Sweep duration in seconds (defaults to config verify.sweep_duration_s, 3.5).
+        #[arg(long)]
+        duration: Option<f64>,
         /// Headroom gain in dB in [-40.0, 0.0] (default -3.0).
         #[arg(long, allow_hyphen_values = true, default_value_t = DEFAULT_CAPTURE_PLAYBACK_GAIN_DB)]
         playback_gain_db: f64,
@@ -639,7 +643,39 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(windows)]
+fn launched_from_explorer_no_args() -> bool {
+    if std::env::args_os().len() != 1 {
+        return false;
+    }
+    unsafe extern "system" {
+        fn GetConsoleProcessList(lpdw_process_list: *mut u32, dw_process_count: u32) -> u32;
+    }
+    let mut pids = [0u32; 2];
+    let count = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) };
+    count == 1
+}
+
+#[cfg(not(windows))]
+fn launched_from_explorer_no_args() -> bool {
+    false
+}
+
 fn run_main() -> ExitCode {
+    if launched_from_explorer_no_args() {
+        eprintln!("roomfir — measurement-driven room-correction & crossover CLI tool");
+        eprintln!();
+        eprintln!("Open a terminal (PowerShell or Command Prompt) in this folder and run:");
+        eprintln!("  roomfir --help");
+        eprintln!("  roomfir devices");
+        eprintln!("  roomfir capture --out captures/latest --confirm-playback");
+        eprintln!();
+        eprintln!("See docs/getting-started.md for the full walkthrough.");
+        eprint!("Press Enter to close...");
+        let mut _line = String::new();
+        let _ = std::io::stdin().read_line(&mut _line);
+        return ExitCode::SUCCESS;
+    }
     let cli = Cli::parse();
     match dispatch(cli) {
         Ok(code) => code,

@@ -58,15 +58,131 @@ pub fn base_psychoacoustic_curve(
         .collect()
 }
 
+fn looks_like_decimal_comma(tok: &str) -> bool {
+    if tok.contains('.') {
+        return false;
+    }
+    let Some((left, right)) = tok.split_once(',') else {
+        return false;
+    };
+    if right.contains(',') || left.is_empty() || right.is_empty() {
+        return false;
+    }
+    if !left.as_bytes().last().is_some_and(u8::is_ascii_digit)
+        || !right.as_bytes().first().is_some_and(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    tok.replace(',', ".").parse::<f64>().is_ok()
+}
+
+fn strip_target_inline_comment(line: &str) -> &str {
+    let without_hash = line.split('#').next().unwrap_or("").trim();
+    if let Some((before, _)) = without_hash.split_once(';')
+        && before.split_whitespace().count() >= 2
+    {
+        return before.trim();
+    }
+    without_hash
+}
+
 /// Parse a REW house-curve `.txt` file (`freq_hz offset_db`, ignoring `*`/`#`/`;` comments).
 ///
-/// Uses [`crate::io::parse_numeric_columns`] so European decimal-comma files (`20,0 6,5`) parse
-/// accurately and malformed numeric rows fail cleanly instead of being silently truncated.
+/// Lenient for hand-edited house curves (N5): supports European decimal-comma files (`20,0 6,5`),
+/// skips non-positive frequency rows (`freq <= 0`), and ignores trailing annotation columns/inline
+/// comments after column 2 while still rejecting malformed numeric values in columns 1–2.
 pub fn parse_rew_target_txt(text: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
-    let mut rows: Vec<(f64, f64)> = crate::io::parse_numeric_columns(text, "REW target curve")?
-        .into_iter()
-        .map(|(freq, offset_db, _)| (freq, offset_db))
-        .collect();
+    let mut decimal_comma_votes = 0usize;
+    let mut csv_comma_votes = 0usize;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty()
+            || line.starts_with('*')
+            || line.starts_with('#')
+            || line.starts_with(';')
+            || line.starts_with('"')
+        {
+            continue;
+        }
+        let data = strip_target_inline_comment(line);
+        let ws_parts: Vec<&str> = data.split_whitespace().collect();
+        if ws_parts
+            .iter()
+            .any(|p| p.ends_with(',') || p.starts_with(','))
+        {
+            csv_comma_votes += 1;
+        } else if (ws_parts.len() >= 2 && ws_parts.iter().any(|p| looks_like_decimal_comma(p)))
+            || (data.contains(';') && data.split(';').any(|p| looks_like_decimal_comma(p.trim())))
+        {
+            decimal_comma_votes += 1;
+        } else if ws_parts.len() == 1 && data.contains(',') {
+            csv_comma_votes += 1;
+        }
+    }
+    let use_decimal_comma = decimal_comma_votes > csv_comma_votes;
+
+    let mut rows: Vec<(f64, f64)> = Vec::new();
+    for (line_idx, raw_line) in text.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty()
+            || line.starts_with('*')
+            || line.starts_with('#')
+            || line.starts_with(';')
+            || line.starts_with('"')
+        {
+            continue;
+        }
+        let trimmed_comment = strip_target_inline_comment(line);
+
+        let tokens: Vec<String> = if use_decimal_comma {
+            trimmed_comment
+                .split(|c: char| c.is_whitespace() || c == ';')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.replace(',', "."))
+                .collect()
+        } else {
+            trimmed_comment
+                .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        if tokens.len() < 2 {
+            continue;
+        }
+        let starts_numeric = tokens[0]
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-'));
+        let freq = match tokens[0].parse::<f64>() {
+            Ok(v) if v.is_finite() && v > 0.0 => v,
+            Ok(v) if v.is_finite() && v <= 0.0 => continue,
+            _ if !starts_numeric => continue,
+            _ => {
+                return Err(format!(
+                    "invalid frequency '{}' on line {} of 'REW target curve'",
+                    tokens[0],
+                    line_idx + 1
+                ));
+            }
+        };
+        let offset_db = match tokens[1].parse::<f64>() {
+            Ok(v) if v.is_finite() => v,
+            _ => {
+                return Err(format!(
+                    "invalid second column '{}' on line {} of 'REW target curve'",
+                    tokens[1],
+                    line_idx + 1
+                ));
+            }
+        };
+        rows.push((freq, offset_db));
+    }
+    if rows.len() < 2 {
+        return Err(
+            "numeric curve 'REW target curve' contains fewer than 2 valid data rows".to_string(),
+        );
+    }
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     let freqs = rows.iter().map(|r| r.0).collect();
     let offsets = rows.iter().map(|r| r.1).collect();

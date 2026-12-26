@@ -383,21 +383,26 @@ fn samples_umik1_calibration_files_parse_and_load_via_example_config() {
     let example_toml = repo_root.join("roomfir.example.toml");
 
     let cfg = RoomfirConfig::load(&example_toml).expect("load roomfir.example.toml");
-    let direct_path = PathBuf::from(
-        cfg.effective_cal_direct_path()
-            .expect("example config must set calibration.direct_path"),
+    // BUG-4: example config keeps sample calibration paths commented out so users never
+    // silently apply someone else's UMIK-1 serial calibration.
+    assert!(
+        cfg.effective_cal_direct_path().is_none(),
+        "example config must not enable sample calibration.direct_path by default"
     );
-    let vertical_path = PathBuf::from(
-        cfg.effective_cal_vertical_path()
-            .expect("example config must set calibration.vertical_path"),
+    assert!(
+        cfg.effective_cal_vertical_path().is_none(),
+        "example config must not enable sample calibration.vertical_path by default"
     );
+    assert_eq!(cfg.effective_mic_angle_deg(), 90.0);
+
+    let direct_path = repo_root.join("samples/calibration/umik1/7211809.txt");
+    let vertical_path = repo_root.join("samples/calibration/umik1/7211809_90deg.txt");
     assert!(direct_path.is_file(), "missing {}", direct_path.display());
     assert!(
         vertical_path.is_file(),
         "missing {}",
         vertical_path.display()
     );
-    assert_eq!(cfg.effective_mic_angle_deg(), 90.0);
 
     let cal_0 = MicCalibration::load(&direct_path).expect("parse 7211809.txt");
     let cal_90 = MicCalibration::load(&vertical_path).expect("parse 7211809_90deg.txt");

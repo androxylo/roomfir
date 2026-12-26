@@ -112,12 +112,12 @@ roomfir xo init my-2way --xo-root C:\path\to\xo-projects --ways woofer,tweeter -
 
 ### 2. Describe the circuit
 
-Create a child state from a full YAML file or from structured ops:
+Create a child state from a full YAML file or from structured ops (in Windows PowerShell 5.1, prefer `--from-yaml` or `--ops-file ops.json` to avoid native quote stripping on inline JSON):
 
 ```powershell
 roomfir xo state create --project my-2way --xo-root C:\path\to\xo-projects --parent S0001 `
   --title "Tweeter L-pad series 3.9R -> 3.3R" `
-  --ops-json '[{"op":"set_value","target":"tweeter.lpad.series","from":"3.9R","to":"3.3R"}]' `
+  --ops-file ops.json `
   --hypothesis "Tweeter passband +0.8 dB; 2-5 kHz shelf closes"
 roomfir xo state describe --project my-2way S0003
 ```

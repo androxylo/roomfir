@@ -1250,6 +1250,44 @@ pub fn validate_capture_request_with_store(
                 None => dwell_note,
             });
         }
+    } else if req.kind.is_single_driver_acoustic() || req.kind.is_networkless() {
+        // N1: Conservative LF sweep floor for single-driver acoustic / naked captures of midrange
+        // drivers or high-fs drivers (> 250 Hz) so a dome/compression midrange isn't swept from 20 Hz.
+        let mut mid_floor = 0.0_f64;
+        for w in &req.active_ways {
+            let drv = project.drivers.get(w.as_str());
+            let is_mid_role =
+                drv.and_then(|d| d.role) == Some(crate::xover::schema::WayRole::Midrange);
+            let high_fs = drv
+                .and_then(|d| d.datasheet.as_ref())
+                .and_then(|ds| ds.fs_hz)
+                .filter(|&fs| fs.is_finite() && fs > 250.0);
+            if is_mid_role || high_fs.is_some() {
+                let lower_xo_hz = project
+                    .crossovers
+                    .iter()
+                    .filter(|c| c.between[1] == *w)
+                    .map(|c| c.target_hz)
+                    .fold(0.0_f64, f64::max);
+                let role_floor = if is_mid_role {
+                    150.0_f64.max(0.5 * lower_xo_hz)
+                } else {
+                    0.0
+                };
+                let fs_floor = high_fs.map_or(0.0, |fs| 150.0_f64.max(0.75 * fs));
+                mid_floor = mid_floor.max(role_floor).max(fs_floor);
+            }
+        }
+        if mid_floor > 0.0 && effective_start_hz < mid_floor {
+            effective_start_hz = mid_floor;
+            let mid_note = format!(
+                "MIDRANGE LF FLOOR: single-driver capture clamped to >= {mid_floor:.0} Hz."
+            );
+            safety_note = Some(match safety_note {
+                Some(existing) => format!("{existing} {mid_note}"),
+                None => mid_note,
+            });
+        }
     }
 
     if req.end_hz <= effective_start_hz {

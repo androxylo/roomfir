@@ -45,6 +45,8 @@ fn flat_target(grid: &LogFreqGrid, lf_rolloff_hz: f64, max_boost_db: f64) -> Ada
     let bass = BassAnalysis {
         midband_ref_db: 75.0,
         lf_rolloff_hz,
+        lf_f0_hz: None,
+        lf_q: std::f64::consts::FRAC_1_SQRT_2,
         lf_corner_source: LfCornerSource::Config,
         primary_resonance: None,
         resonances: Vec::new(),
@@ -242,21 +244,143 @@ fn distortion_worst_seat_and_level_scaling() {
 
 #[test]
 fn excursion_proxy_sealed_and_vented() {
-    assert_eq!(excursion_boost_cap_db(20.0, 40.0, None), 0.0);
-    assert_eq!(excursion_boost_cap_db(40.0, 40.0, None), 0.0);
-    let at_sqrt2 = excursion_boost_cap_db(40.0 * std::f64::consts::SQRT_2, 40.0, None);
-    assert!(
-        (at_sqrt2 - 6.0206).abs() < 0.01,
-        "expected ~6.02 dB at 40*sqrt(2), got {at_sqrt2}"
+    use roomfir_core::design::distortion_budget::{
+        LfAlignment, excursion_boost_cap_db_for_alignment, f6_from_f3,
+    };
+
+    let q_bw = std::f64::consts::FRAC_1_SQRT_2;
+    let sealed_40 = LfAlignment::Sealed {
+        f0_hz: 40.0,
+        q: q_bw,
+    };
+    let assert_close = |got: f64, want: f64, label: &str| {
+        assert!(
+            (got - want).abs() <= 0.05,
+            "{label}: got {got:.4}, expected {want:.4}"
+        );
+    };
+
+    // Roomfir-9 numeric table (sealed Q=0.707, f0=40 Hz).
+    assert_close(
+        excursion_boost_cap_db_for_alignment(20.0, &sealed_40),
+        0.0,
+        "sealed Q=.707 @20",
+    );
+    assert_close(
+        excursion_boost_cap_db_for_alignment(28.0, &sealed_40),
+        0.0,
+        "sealed Q=.707 @28",
+    );
+    assert_close(
+        excursion_boost_cap_db_for_alignment(40.0, &sealed_40),
+        0.0,
+        "sealed Q=.707 @40",
+    );
+    assert_close(
+        excursion_boost_cap_db_for_alignment(52.0, &sealed_40),
+        2.85,
+        "sealed Q=.707 @52",
+    );
+    assert_close(
+        excursion_boost_cap_db_for_alignment(80.0, &sealed_40),
+        9.29,
+        "sealed Q=.707 @80",
     );
 
-    // Vented port at 35 Hz -> zero boost below 1.2 * 35 = 42 Hz.
-    assert_eq!(excursion_boost_cap_db(30.0, 35.0, Some(35.0)), 0.0);
-    assert_eq!(excursion_boost_cap_db(41.9, 35.0, Some(35.0)), 0.0);
-    assert!(excursion_boost_cap_db(50.0, 35.0, Some(35.0)) > 0.0);
+    // Q-awareness (Q=1.0 and Q=0.5).
+    let sealed_q1 = LfAlignment::Sealed {
+        f0_hz: 40.0,
+        q: 1.0,
+    };
+    let sealed_q05 = LfAlignment::Sealed {
+        f0_hz: 40.0,
+        q: 0.5,
+    };
+    assert_close(
+        excursion_boost_cap_db_for_alignment(52.0, &sealed_q1),
+        3.36,
+        "sealed Q=1.0 @52",
+    );
+    assert_close(
+        excursion_boost_cap_db_for_alignment(80.0, &sealed_q1),
+        11.14,
+        "sealed Q=1.0 @80",
+    );
+    assert_close(
+        excursion_boost_cap_db_for_alignment(52.0, &sealed_q05),
+        2.57,
+        "sealed Q=0.5 @52",
+    );
+    assert_close(
+        excursion_boost_cap_db_for_alignment(80.0, &sealed_q05),
+        7.96,
+        "sealed Q=0.5 @80",
+    );
 
+    // Compatibility wrapper delegates with f0 (not F6).
+    assert_eq!(excursion_boost_cap_db(20.0, 40.0, None), 0.0);
+    assert_eq!(excursion_boost_cap_db(40.0, 40.0, None), 0.0);
+    assert_close(
+        excursion_boost_cap_db(40.0 * std::f64::consts::SQRT_2, 40.0, None),
+        10.0 * (2.5_f64).log10(),
+        "sealed Q=.707 @40*sqrt(2)",
+    );
+
+    // Vented port at 35 Hz, f3=35 Hz -> zero boost for f <= 1.5 * 35 = 52.5 Hz.
+    let vented = LfAlignment::Vented {
+        fb_hz: 35.0,
+        f3_hz: 35.0,
+    };
+    assert_eq!(excursion_boost_cap_db(30.0, 35.0, Some(35.0)), 0.0);
+    assert_eq!(excursion_boost_cap_db(52.5, 35.0, Some(35.0)), 0.0);
+    assert_close(
+        excursion_boost_cap_db_for_alignment(70.0, &vented),
+        1.98,
+        "vented @70",
+    );
+    assert_close(
+        excursion_boost_cap_db_for_alignment(105.0, &vented),
+        9.04,
+        "vented @105",
+    );
+    assert!(excursion_boost_cap_db_for_alignment(30.0, &vented) < 0.05);
+
+    // Alignment-dependent F3 -> F6 conversions.
+    assert_close(
+        f6_from_f3(40.0, &sealed_40),
+        30.39,
+        "f6_from_f3 sealed Q=.707",
+    );
+    assert_close(
+        f6_from_f3(40.0, &sealed_q05),
+        25.74,
+        "f6_from_f3 sealed Q=0.5",
+    );
+    assert_close(f6_from_f3(40.0, &vented), 34.90, "f6_from_f3 vented");
+
+    // Invariant: for Q=0.707, cap(f) <= max(0, 40*log10(f/f0)), and monotonic above f0.
     let grid = LogFreqGrid::standard_audio();
-    let mut tgt = flat_target(&grid, 40.0, 6.0);
+    let mut prev_cap = 0.0_f64;
+    for &f in &grid.freqs_hz {
+        let cap = excursion_boost_cap_db_for_alignment(f, &sealed_40);
+        let old_asym = if f > 40.0 {
+            (40.0 * (f / 40.0).log10()).max(0.0)
+        } else {
+            0.0
+        };
+        assert!(
+            cap <= old_asym + 1e-9,
+            "at {f:.1} Hz: new cap {cap} > old asymptote {old_asym}"
+        );
+        if f >= 40.0 {
+            assert!(cap + 1e-9 >= prev_cap, "non-monotonic at {f:.1} Hz");
+            prev_cap = cap;
+        }
+    }
+
+    // apply_excursion_boost_cap converts F6 -> f0 cleanly when lf_f0_hz is None.
+    let f6_40 = 40.0 / 3.0_f64.powf(0.25);
+    let mut tgt = flat_target(&grid, f6_40, 6.0);
     let capped = apply_excursion_boost_cap(&grid.freqs_hz, &mut tgt, None);
     assert!(capped > 0);
     for (i, &f) in grid.freqs_hz.iter().enumerate() {
@@ -345,4 +469,56 @@ fn distortion_budget_end_to_end_design() {
     assert_eq!(design_off.inspection.left.excursion_capped_bins, 0);
     assert_eq!(design_off.inspection.right.distortion_capped_bins, 0);
     assert_eq!(design_off.inspection.right.excursion_capped_bins, 0);
+}
+
+#[test]
+fn hp2_fit_feeds_f0_to_excursion_cap_zero_at_f0() {
+    use roomfir_core::analysis::resonance::{
+        ResonanceConfig, estimate_lf_corner_with_f0_and_source,
+    };
+    use std::f64::consts::PI;
+
+    let grid = LogFreqGrid::standard_audio();
+    let midband_ref_db = 80.0_f64;
+    let true_f0_hz = 40.0_f64;
+    let expected_f6_hz = true_f0_hz / 3.0_f64.powf(0.25); // ~30.39 Hz
+    let mag_db: Vec<f64> = grid
+        .freqs_hz
+        .iter()
+        .map(|&f| {
+            let hp2_db = -10.0 * (1.0 + (true_f0_hz / f).powi(4)).log10();
+            let u = ((f.log2() - 180.0_f64.log2()) / (260.0_f64.log2() - 180.0_f64.log2()))
+                .clamp(0.0, 1.0);
+            midband_ref_db + 3.5 * 0.5 * (1.0 + (PI * u).cos()) + hp2_db
+        })
+        .collect();
+
+    let (lf_f6, lf_f0, _src) = estimate_lf_corner_with_f0_and_source(
+        &grid.freqs_hz,
+        &mag_db,
+        midband_ref_db,
+        &ResonanceConfig::default(),
+    )
+    .expect("hp2 fit");
+    assert!(
+        (lf_f6 - expected_f6_hz).abs() <= 1.5,
+        "expected f6 ~{expected_f6_hz:.2}, got {lf_f6:.2}"
+    );
+    let f0 = lf_f0.expect("hp2 fit must return f0");
+    assert!(
+        (f0 - true_f0_hz).abs() <= 1.5,
+        "expected f0 ~{true_f0_hz:.2}, got {f0:.2}"
+    );
+
+    let mut tgt = flat_target(&grid, lf_f6, 12.0);
+    tgt.lf_f0_hz = Some(f0);
+    let _ = apply_excursion_boost_cap(&grid.freqs_hz, &mut tgt, None);
+    for (i, &f) in grid.freqs_hz.iter().enumerate() {
+        if f <= f0 {
+            assert_eq!(
+                tgt.max_boost_cap_db[i], 0.0,
+                "expected 0 dB excursion cap at {f:.2} Hz <= f0 {f0:.2} Hz"
+            );
+        }
+    }
 }

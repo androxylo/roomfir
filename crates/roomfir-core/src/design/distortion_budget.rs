@@ -237,15 +237,105 @@ pub fn apply_distortion_boost_cap(
     capped
 }
 
-/// Low-frequency excursion proxy boost cap `B_exc(f)` (dB, §8.4):
-/// `max(0, 40 * log10(f / f_corner))` for sealed 2nd-order systems, with effective corner
-/// `max(f_corner_hz, 1.2 * f_port)` when `port_tuning_hz` is set (zero boost below `1.2 * f_port`).
-pub fn excursion_boost_cap_db(f_hz: f64, f_corner_hz: f64, port_tuning_hz: Option<f64>) -> f64 {
-    let fc = f_corner_hz.max(port_tuning_hz.map_or(0.0, |fp| 1.2 * fp));
-    if !f_hz.is_finite() || f_hz <= 0.0 || !fc.is_finite() || fc <= 0.0 || f_hz <= fc {
+/// Enclosure low-frequency alignment model for excursion boost capping and F3↔F6 conversion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LfAlignment {
+    /// Closed-box (sealed) 2nd-order system parameterized by pole resonance `f0_hz` and `Q`.
+    Sealed { f0_hz: f64, q: f64 },
+    /// Vented (ported) 4th-order system parameterized by port tuning `fb_hz` and `-3 dB` corner `f3_hz`.
+    Vented { fb_hz: f64, f3_hz: f64 },
+}
+
+/// Unique positive normalized frequency `x = f / f0` where `|HP2(x, Q)|^2 = mag2` (`0 < mag2 < 1`).
+fn hp2_x_at_mag2(mag2: f64, q: f64) -> f64 {
+    let q_safe = if q.is_finite() && q > 0.0 {
+        q
+    } else {
+        std::f64::consts::FRAC_1_SQRT_2
+    };
+    let a = 1.0 - mag2;
+    let b = mag2 * (2.0 - 1.0 / (q_safe * q_safe));
+    let disc = (b * b + 4.0 * a * mag2).max(0.0);
+    let u = ((-b + disc.sqrt()) / (2.0 * a)).max(1e-12);
+    u.sqrt()
+}
+
+/// Ratio `F3 / F6` for a 2nd-order high-pass system with quality factor `q`
+/// (`Q=0.7071` → `1.3161`, `Q=0.5` → `1.5538`, `Q=1.0` → `1.1930`).
+pub fn hp2_f3_over_f6(q: f64) -> f64 {
+    let x_f3 = hp2_x_at_mag2(0.5, q);
+    let x_f6 = hp2_x_at_mag2(0.25, q);
+    x_f3 / x_f6
+}
+
+/// Convert a datasheet `-3 dB` (`F3`) corner to the `-6 dB` (`F6`) point according to alignment.
+pub fn f6_from_f3(f3_hz: f64, alignment: &LfAlignment) -> f64 {
+    match *alignment {
+        LfAlignment::Sealed { q, .. } => f3_hz / hp2_f3_over_f6(q),
+        LfAlignment::Vented { .. } => f3_hz / 1.146,
+    }
+}
+
+/// Recover the sealed 2nd-order resonance `f0` from its `-6 dB` (`F6`) point and quality factor `q`
+/// (exact `F6 * 3^(1/4)` for Butterworth `Q = 1/sqrt(2)`).
+pub fn f0_from_f6_sealed(f6_hz: f64, q: f64) -> f64 {
+    f6_hz / hp2_x_at_mag2(0.25, q)
+}
+
+/// Maximum LF boost (dB) such that boosted cone excursion stays at or below unboosted excursion
+/// at the reference point (sealed: at `f0`; vented: at the above-`fb` excursion peak `~1.5 * fb`).
+///
+/// Pure relative proxy; absolute Xmax and playback level live in the headroom budget.
+pub fn excursion_boost_cap_db_for_alignment(f_hz: f64, alignment: &LfAlignment) -> f64 {
+    if !f_hz.is_finite() || f_hz <= 0.0 {
         return 0.0;
     }
-    (40.0 * (f_hz / fc).log10()).max(0.0)
+    match *alignment {
+        LfAlignment::Sealed { f0_hz, q } => {
+            if !f0_hz.is_finite() || f0_hz <= 0.0 || !q.is_finite() || q <= 0.0 {
+                return 0.0;
+            }
+            let x2 = (f_hz / f0_hz).powi(2);
+            // |X(f0)| / |X(f)| for X ∝ 1 / (1 - x² + j·x/Q), where |X(f0)| = Q.
+            let mag2 = q * q * ((1.0 - x2).powi(2) + x2 / (q * q));
+            (10.0 * mag2.log10()).max(0.0)
+        }
+        LfAlignment::Vented { fb_hz, f3_hz } => {
+            if !fb_hz.is_finite() || fb_hz <= 0.0 {
+                return 0.0;
+            }
+            let f3_safe = if f3_hz.is_finite() && f3_hz > 0.0 {
+                f3_hz
+            } else {
+                0.0
+            };
+            let fref = (1.5 * fb_hz).max(f3_safe);
+            if f_hz <= fref {
+                0.0
+            } else {
+                (40.0 * (f_hz / fref).log10() - 3.0).max(0.0)
+            }
+        }
+    }
+}
+
+/// Low-frequency excursion proxy boost cap `B_exc(f)` (dB) parameterized by resonance `f0` / `F3`
+/// (NOT `F6`) and optional vented port tuning `port_tuning_hz`.
+///
+/// Delegates to [`excursion_boost_cap_db_for_alignment`] using Butterworth `Q = 1/sqrt(2)` when
+/// sealed, or the 4th-order vented cap (`0 dB` below `max(1.5 * fb, f3)`) when `port_tuning_hz` is set.
+pub fn excursion_boost_cap_db(f_hz: f64, f_corner_hz: f64, port_tuning_hz: Option<f64>) -> f64 {
+    let alignment = match port_tuning_hz {
+        Some(fb) => LfAlignment::Vented {
+            fb_hz: fb,
+            f3_hz: f_corner_hz,
+        },
+        None => LfAlignment::Sealed {
+            f0_hz: f_corner_hz,
+            q: std::f64::consts::FRAC_1_SQRT_2,
+        },
+    };
+    excursion_boost_cap_db_for_alignment(f_hz, &alignment)
 }
 
 /// Combine the LF excursion proxy `B_exc(f)` into `target.max_boost_cap_db` via `soft_min_nonneg`
@@ -259,10 +349,26 @@ pub fn apply_excursion_boost_cap(
     if target.max_boost_cap_db.len() != n {
         return 0;
     }
-    let fc = target.lf_rolloff_hz;
+    let alignment = match port_tuning_hz {
+        Some(fb) => LfAlignment::Vented {
+            fb_hz: fb,
+            f3_hz: target.lf_f0_hz.unwrap_or(target.lf_rolloff_hz * 1.146),
+        },
+        None => {
+            let q = if target.lf_q.is_finite() && target.lf_q > 0.0 {
+                target.lf_q
+            } else {
+                std::f64::consts::FRAC_1_SQRT_2
+            };
+            let f0 = target
+                .lf_f0_hz
+                .unwrap_or_else(|| f0_from_f6_sealed(target.lf_rolloff_hz, q));
+            LfAlignment::Sealed { f0_hz: f0, q }
+        }
+    };
     let mut capped = 0usize;
     for i in 0..n {
-        let b_exc = excursion_boost_cap_db(freqs_hz[i], fc, port_tuning_hz);
+        let b_exc = excursion_boost_cap_db_for_alignment(freqs_hz[i], &alignment);
         if b_exc < DIST_CAP_CEIL_DB {
             let old = target.max_boost_cap_db[i];
             let new = soft_min_nonneg(old, b_exc, SOFT_LIMIT_POWER);
