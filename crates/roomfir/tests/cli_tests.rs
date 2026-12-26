@@ -249,7 +249,7 @@ fn cli_inspect_design_and_verify_end_to_end_json() {
     assert!(prof_dir.join("verify_report.md").is_file());
     assert!(
         prof_dir
-            .join("rew")
+            .join("overlays")
             .join("verified_left_active.txt")
             .is_file()
     );
@@ -727,10 +727,10 @@ fn cli_seed_provenance_cal_parity_and_capture_overwrite_guard() {
         "expected sha256 mismatch message, got: {stderr}"
     );
 
-    // 5. `capture` refuses to overwrite existing L_umik.wav without --force (before opening DAC).
+    // 5. `capture` refuses to overwrite existing L_mic.wav without --force (before opening DAC).
     let cap_dir = tmp.join("existing_cap");
     fs::create_dir_all(&cap_dir).unwrap();
-    fs::write(cap_dir.join("L_umik.wav"), b"existing").unwrap();
+    fs::write(cap_dir.join("L_mic.wav"), b"existing").unwrap();
     let cap_out = Command::new(bin_path())
         .args(["capture", "--out"])
         .arg(&cap_dir)
@@ -739,12 +739,11 @@ fn cli_seed_provenance_cal_parity_and_capture_overwrite_guard() {
         .unwrap();
     assert!(
         !cap_out.status.success(),
-        "capture must refuse overwriting existing L_umik.wav without --force"
+        "capture must refuse overwriting existing L_mic.wav without --force"
     );
     let cap_err = String::from_utf8_lossy(&cap_out.stderr);
     assert!(
-        cap_err.contains("already contains L_umik.wav or R_umik.wav")
-            && cap_err.contains("--force"),
+        cap_err.contains("already contains L_mic.wav/R_mic.wav") && cap_err.contains("--force"),
         "unexpected capture overwrite error: {cap_err}"
     );
 
@@ -846,7 +845,7 @@ fn cli_xo_init_safety_roles_and_human_plan_checklist() {
     let help_out = Command::new(bin_path()).arg("--help").output().unwrap();
     let help_txt = String::from_utf8_lossy(&help_out.stdout);
     assert!(
-        help_txt.contains("FIRST TIME?") && help_txt.contains("AI AGENT QUICKSTART"),
+        help_txt.contains("FIRST TIME?") && help_txt.contains("AI agents:"),
         "help missing human quick start:\n{help_txt}"
     );
 

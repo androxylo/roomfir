@@ -382,7 +382,7 @@ pub fn find_named(test: &'static str, file_name: &str) -> Option<PathBuf> {
 }
 
 /// Look up a named directory containing two required files (e.g., `baseline_18hz` with
-/// `L_umik.wav` and `R_umik.wav`) under `ROOMFIR_TEST_CORPUS`.
+/// `L_mic.wav` and `R_mic.wav`) under `ROOMFIR_TEST_CORPUS`.
 pub fn find_named_dir_with_files(
     test: &'static str,
     dir_name: &str,

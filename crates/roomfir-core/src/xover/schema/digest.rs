@@ -56,6 +56,7 @@ pub struct DigestAnalyzerMeta {
     pub config_sha: String,
     pub source_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "entry_index", alias = "rew_index")]
     pub rew_index: Option<usize>,
 }
 

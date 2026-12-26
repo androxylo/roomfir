@@ -4,6 +4,7 @@
 mod commands;
 mod mcp;
 mod mcp_xo;
+mod setup;
 mod xo_commands;
 
 use std::path::PathBuf;
@@ -103,18 +104,14 @@ impl From<CliPlanGoal> for MeasurementPlanGoal {
 recursive self-improving optimizer, room report engine, and passive loudspeaker crossover design suite (`roomfir xo`) \
 backed by audiophile_player's WASAPI Exclusive (audiophile-player-output-win), UMIK capture (audiophile-player-capture), and 8fS UPOLS/AudioPipeline (audiophile-player-dsp) libraries.",
     after_help = "FIRST TIME? (Quick Start):\n  \
-  1. Run `roomfir devices` to see your DAC and measurement mic.\n  \
-  2. Run `roomfir capture --out captures/latest --confirm-playback` (defaults to -18 dBFS or config verify.sweep_level_dbfs).\n  \
-  3. Run `roomfir design captures/latest/L_umik.wav captures/latest/R_umik.wav --timing-ref --out filters`.\n  \
-  4. Enable in Audiophile Player: `audiophile-player config set convolution.enabled true` and `audiophile-player config set convolution.dir <path>`.\n  \
-  See docs/getting-started.md for the full walkthrough.\n\n\
-AI AGENT QUICKSTART:\n  \
-  1. Run `roomfir agent-guide` for the complete room-correction & passive crossover workflow playbook.\n  \
-  2. Run `roomfir devices --json` to enumerate WASAPI DACs, UMIK mics & player config.\n  \
-  3. Run `roomfir room-report --profile filters --mic-angle 90 --through-player --confirm-playback` \
-to generate a complete Markdown report with 5 SVG plots (response, dampened modes, H2/H3 distortion, CSD waterfall, crossover GD).\n  \
-  4. Run `roomfir xo --help` for passive loudspeaker crossover design (state tree, D11-safe capture, null test, MNA simulation, what-if, reports & pair-fir).\n  \
-  5. Run `roomfir mcp` (with optional `--xo-root`) to expose all 52 tools (13 room-correction + 39 `xo_*` crossover tools), prompts & resources to any AI assistant."
+  1. Run `roomfir doctor` (or `roomfir init --demo` for a zero-hardware walkthrough).\n  \
+  2. Run `roomfir devices` to see your DAC and measurement mic.\n  \
+  3. Run `roomfir capture --out captures/latest --confirm-playback` (defaults to -18 dBFS or config verify.sweep_level_dbfs).\n  \
+  4. Run `roomfir design captures/latest/L_mic.wav captures/latest/R_mic.wav --timing-ref --out filters`.\n  \
+  5. Enable in Audiophile Player: `audiophile-player config set convolution.enabled true` and `audiophile-player config set convolution.dir <path>`.\n  \
+  Docs: `roomfir docs getting-started` or https://github.com/androxylo/roomfir/blob/main/docs/getting-started.md\n  \
+  AI agents: run `roomfir agent-guide` or `roomfir mcp` (52 stdio tools).\n\n\
+Third-party names (e.g. Room EQ Wizard, UMIK-1) are trademarks of their owners, used only to describe compatibility. Not affiliated with or endorsed by them."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -231,7 +228,7 @@ enum Commands {
     },
     /// Capture fresh sample-locked calibrated L/R room IRs from live WASAPI DAC + UMIK-1.
     Capture {
-        /// Output directory for L_umik.wav, R_umik.wav, and capture_report.json.
+        /// Output directory for L_mic.wav, R_mic.wav, and capture_report.json.
         #[arg(short, long, default_value = "captures/latest")]
         out: PathBuf,
         /// Optional TOML config file (resolves [calibration] direct_path / vertical_path).
@@ -278,7 +275,7 @@ enum Commands {
         /// Explicit safety confirmation required before seizing the DAC in WASAPI Exclusive mode.
         #[arg(long)]
         confirm_playback: bool,
-        /// Overwrite existing L_umik.wav / R_umik.wav in --out directory.
+        /// Overwrite existing L_mic.wav / R_mic.wav in --out directory.
         #[arg(long)]
         force: bool,
         /// Emit machine-readable JSON to stdout.
@@ -298,7 +295,7 @@ enum Commands {
         /// Path to the ap.room_profile/1 directory under test (defaults to ./filters).
         #[arg(long, default_value = "filters")]
         profile: PathBuf,
-        /// Optional seed REW measurement file(s) (.mdat / WAV / FR .txt); defaults to profile.yaml input_source.
+        /// Optional seed measurement file(s) (.mdat / WAV / FR .txt); defaults to profile.yaml input_source.
         #[arg(long, num_args = 1..)]
         seed: Vec<PathBuf>,
         /// Optional TOML config override (defaults to config embedded in profile.yaml).
@@ -614,6 +611,30 @@ enum Commands {
         #[arg(long)]
         force: bool,
     },
+    /// Initialize a workspace folder (optionally with synthetic demo IR WAVs for zero-hardware testing).
+    Init {
+        /// Target folder (defaults to current directory).
+        dir: Option<PathBuf>,
+        /// Generate deterministic synthetic L/R IR WAVs so inspect/design work offline.
+        #[arg(long)]
+        demo: bool,
+        /// Overwrite an existing roomfir.toml.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Check platform, live audio enumeration, git/LFS, and crossover root configuration.
+    Doctor {
+        /// Emit machine-readable JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// View embedded documentation offline (`roomfir docs [topic]`).
+    Docs {
+        /// Topic name (omit to list all embedded topics).
+        topic: Option<String>,
+    },
+    /// Print embedded third-party Rust crate license notices.
+    Licenses,
     /// Run the JSON-RPC 2.0 MCP stdio server so an AI assistant can execute roomfir directly.
     Mcp {
         /// Optional default root directory for crossover development projects (`--xo-root`, D8).
@@ -670,7 +691,9 @@ fn run_main() -> ExitCode {
         eprintln!("  roomfir devices");
         eprintln!("  roomfir capture --out captures/latest --confirm-playback");
         eprintln!();
-        eprintln!("See docs/getting-started.md for the full walkthrough.");
+        eprintln!(
+            "Docs: `roomfir docs getting-started` or https://github.com/androxylo/roomfir/blob/main/docs/getting-started.md"
+        );
         eprint!("Press Enter to close...");
         let mut _line = String::new();
         let _ = std::io::stdin().read_line(&mut _line);
@@ -1173,6 +1196,33 @@ fn dispatch(cli: Cli) -> Result<ExitCode, String> {
             } else {
                 print!("{text}");
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Init { dir, demo, force } => {
+            setup::run_init(dir.as_deref(), demo, force)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Doctor { json } => {
+            let rep = setup::run_doctor();
+            if json {
+                let s = serde_json::to_string_pretty(&rep)
+                    .map_err(|e| format!("JSON serialize failed: {e}"))?;
+                println!("{s}");
+            } else {
+                print!("{}", setup::format_doctor_human(&rep));
+            }
+            Ok(if rep.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        Commands::Docs { topic } => {
+            setup::run_docs(topic.as_deref())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Licenses => {
+            setup::run_licenses();
             Ok(ExitCode::SUCCESS)
         }
         Commands::Mcp { xo_root } => {

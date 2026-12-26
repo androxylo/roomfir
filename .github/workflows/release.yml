@@ -261,8 +261,135 @@ jobs:
       - name: Package crates on Linux (dry run)
         run: cargo package --workspace --locked
 
+  build-macos:
+    name: Build macOS universal2 (offline analysis + MCP)
+    needs: [build-and-test]
+    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout roomfir
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain (universal2)
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+
+      - name: Build universal2 binary & package macOS tar.gz
+        env:
+          REL_TAG: ${{ needs.build-and-test.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --bin roomfir --target "$t" --locked
+          done
+          mkdir -p target/universal dist
+          lipo -create -output target/universal/roomfir \
+            target/aarch64-apple-darwin/release/roomfir \
+            target/x86_64-apple-darwin/release/roomfir
+          codesign --force -s - target/universal/roomfir
+          target/universal/roomfir --version
+          tag="$REL_TAG"
+          tar_name="roomfir-${tag}-macos-universal.tar.gz"
+          latest_name="roomfir-macos-universal.tar.gz"
+          stage="dist/stage"
+          mkdir -p "$stage/docs/crossover"
+          cp target/universal/roomfir roomfir.example.toml README.md LICENSE crates/roomfir/THIRD-PARTY-LICENSES.txt "$stage/"
+          cp docs/index.md docs/getting-started.md docs/room-correction.md docs/configuration.md docs/cli-reference.md docs/mcp-reference.md docs/architecture.md "$stage/docs/"
+          cp docs/crossover/user-guide.md docs/crossover/yaml-language.md docs/crossover/measurements.md docs/crossover/evaluation.md docs/crossover/simulation.md "$stage/docs/crossover/"
+          cp -r samples "$stage/samples"
+          tar -czf "dist/$tar_name" -C "$stage" .
+          cp "dist/$tar_name" "dist/$latest_name"
+          hash=$(shasum -a 256 "dist/$tar_name" | awk '{print $1}')
+          printf '%s  %s\n' "$hash" "$tar_name" > "dist/${tar_name}.sha256"
+          printf '%s  %s\n' "$hash" "$latest_name" > "dist/${latest_name}.sha256"
+          rm -rf "$stage"
+
+      - name: Upload macOS release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: roomfir-dist-macos
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  build-linux:
+    name: Build Linux x64 static musl (offline analysis + MCP)
+    needs: [build-and-test]
+    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout roomfir
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install musl-tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Setup Rust toolchain (x86_64-unknown-linux-musl)
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Build static musl binary & package Linux x64 tar.gz
+        env:
+          REL_TAG: ${{ needs.build-and-test.outputs.tag }}
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          set -euo pipefail
+          cargo build --release --bin roomfir --target x86_64-unknown-linux-musl --locked
+          bin="target/x86_64-unknown-linux-musl/release/roomfir"
+          finfo=$(file "$bin")
+          echo "$finfo"
+          if printf '%s\n' "$finfo" | grep -qi 'dynamically linked'; then
+            echo "error: expected static musl binary" >&2
+            exit 1
+          fi
+          chmod +x "$bin"
+          "$bin" --version
+          mkdir -p dist
+          tag="$REL_TAG"
+          tar_name="roomfir-${tag}-linux-x64.tar.gz"
+          latest_name="roomfir-linux-x64.tar.gz"
+          triple_name="roomfir-${tag}-x86_64-unknown-linux-musl.tar.gz"
+          stage="dist/stage"
+          mkdir -p "$stage/docs/crossover"
+          cp "$bin" roomfir.example.toml README.md LICENSE crates/roomfir/THIRD-PARTY-LICENSES.txt "$stage/"
+          cp docs/index.md docs/getting-started.md docs/room-correction.md docs/configuration.md docs/cli-reference.md docs/mcp-reference.md docs/architecture.md "$stage/docs/"
+          cp docs/crossover/user-guide.md docs/crossover/yaml-language.md docs/crossover/measurements.md docs/crossover/evaluation.md docs/crossover/simulation.md "$stage/docs/crossover/"
+          cp -r samples "$stage/samples"
+          tar -czf "dist/$tar_name" -C "$stage" .
+          cp "dist/$tar_name" "dist/$latest_name"
+          cp "dist/$tar_name" "dist/$triple_name"
+          hash=$(sha256sum "dist/$tar_name" | awk '{print $1}')
+          for n in "$tar_name" "$latest_name" "$triple_name"; do
+            printf '%s  %s\n' "$hash" "$n" > "dist/${n}.sha256"
+          done
+          rm -rf "$stage"
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: roomfir-dist-linux
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
   publish-release:
-    needs: [build-and-test, verify-linux]
+    needs: [build-and-test, verify-linux, build-macos, build-linux]
     if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
     runs-on: windows-2025
     timeout-minutes: 15
@@ -274,8 +401,19 @@ jobs:
       - name: Download packaged release artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: roomfir-dist
+          pattern: roomfir-dist*
+          merge-multiple: true
           path: dist
+
+      - name: Rebuild combined SHA256SUMS
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem dist -File | Where-Object { $_.Name -match '\.(zip|tar\.gz)$' } | Sort-Object Name
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash.ToLowerInvariant()
+            "$h  $($f.Name)"
+          }
+          [System.IO.File]::WriteAllText((Join-Path $PWD "dist\SHA256SUMS"), ($lines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
@@ -283,6 +421,8 @@ jobs:
           subject-path: |
             dist/${{ needs.build-and-test.outputs.zip_name }}
             dist/${{ needs.build-and-test.outputs.latest_zip_name }}
+            dist/roomfir-${{ needs.build-and-test.outputs.tag }}-macos-universal.tar.gz
+            dist/roomfir-${{ needs.build-and-test.outputs.tag }}-linux-x64.tar.gz
 
       - name: Create or update GitHub Release
         shell: pwsh
@@ -305,6 +445,16 @@ jobs:
             ($zipPath + ".sha256"),
             $latestZipPath,
             ($latestZipPath + ".sha256"),
+            "dist\roomfir-$tag-macos-universal.tar.gz",
+            "dist\roomfir-$tag-macos-universal.tar.gz.sha256",
+            "dist\roomfir-macos-universal.tar.gz",
+            "dist\roomfir-macos-universal.tar.gz.sha256",
+            "dist\roomfir-$tag-linux-x64.tar.gz",
+            "dist\roomfir-$tag-linux-x64.tar.gz.sha256",
+            "dist\roomfir-linux-x64.tar.gz",
+            "dist\roomfir-linux-x64.tar.gz.sha256",
+            "dist\roomfir-$tag-x86_64-unknown-linux-musl.tar.gz",
+            "dist\roomfir-$tag-x86_64-unknown-linux-musl.tar.gz.sha256",
             "dist\SHA256SUMS"
           )
 
@@ -405,3 +555,60 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
         run: scripts/publish-crates.sh roomfir-core roomfir
+
+  # Automated Scoop bucket + winget PR updates after first manual submission and setup.
+  publish-packages:
+    needs: [build-and-test, publish-release]
+    if: >-
+      ${{ vars.ENABLE_PACKAGE_PUBLISH == 'true'
+          && needs.publish-release.result == 'success'
+          && needs.build-and-test.outputs.prerelease != 'true'
+          && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: packaging
+    permissions:
+      contents: read
+    env:
+      VER: ${{ needs.build-and-test.outputs.version }}
+      TAG: ${{ needs.build-and-test.outputs.tag }}
+    steps:
+      - name: Download SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download "$TAG" --repo "${{ github.repository }}" --pattern SHA256SUMS --dir .
+      - name: Extract win-x64 hash
+        id: h
+        run: |
+          zip_hash=$(awk -v f="roomfir-v${VER}-win-x64.zip" '$2==f{print $1}' SHA256SUMS)
+          [ -n "$zip_hash" ] || { echo "hash missing"; exit 1; }
+          echo "zip=$zip_hash" >> "$GITHUB_OUTPUT"
+      - name: Update Scoop bucket
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: androxylo/scoop-bucket
+          token: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          path: bucket
+      - name: Commit Scoop manifest
+        env:
+          ZIP_HASH: ${{ steps.h.outputs.zip }}
+        run: |
+          f=bucket/bucket/roomfir.json
+          jq --arg v "$VER" --arg h "$ZIP_HASH" '
+            .version = $v
+            | .architecture."64bit".url = "https://github.com/androxylo/roomfir/releases/download/v\($v)/roomfir-v\($v)-win-x64.zip"
+            | .architecture."64bit".hash = $h' "$f" > "$f.tmp"
+          mv "$f.tmp" "$f"
+          cd bucket
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git diff --quiet || { git commit -am "roomfir: Update to version $VER"; git push; }
+      - name: Install komac (pinned)
+        run: cargo install komac --version 2.17.2 --locked
+      - name: Submit winget update PR
+        env:
+          GITHUB_TOKEN: ${{ secrets.WINGET_PAT }}
+        run: |
+          komac update androxylo.RoomFIR --version "$VER" \
+            --urls "https://github.com/androxylo/roomfir/releases/download/v${VER}/roomfir-v${VER}-win-x64.zip" \
+            --submit

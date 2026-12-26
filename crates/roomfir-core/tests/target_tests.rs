@@ -19,7 +19,7 @@ use roomfir_core::io::{CalibrationState, Channel, FrequencyResponse, Measurement
 use roomfir_core::report::criteria::evaluate_criteria;
 use roomfir_core::report::room_report::{RoomReportInput, generate_room_report};
 use roomfir_core::target::build_adaptive_target;
-use roomfir_core::target::curves::{base_psychoacoustic_curve, parse_rew_target_txt};
+use roomfir_core::target::curves::{base_psychoacoustic_curve, parse_fr_target_txt};
 
 #[test]
 fn config_toml_roundtrip_and_validation() {
@@ -211,7 +211,7 @@ fn adaptive_target_penalizes_bass_resonance_decay_and_harmonics_and_blocks_boost
 #[test]
 fn rew_custom_target_txt_parser_handles_comments_and_sorts() {
     let txt = "* Custom house curve\n# freq offset_db\n20000 -1.5\n20 3.0\n1000 0.0\n";
-    let (freqs, offsets) = parse_rew_target_txt(txt).unwrap();
+    let (freqs, offsets) = parse_fr_target_txt(txt).unwrap();
     assert_eq!(freqs, vec![20.0, 1000.0, 20000.0]);
     assert_eq!(offsets, vec![3.0, 0.0, -1.5]);
 }
@@ -219,13 +219,13 @@ fn rew_custom_target_txt_parser_handles_comments_and_sorts() {
 #[test]
 fn rew_custom_target_txt_parses_decimal_comma_european_locale() {
     let txt = "* European house curve\n20,0 6,5\n31,5 5,8\n1000,0 0,0\n20000,0 -2,5\n";
-    let (freqs, offsets) = parse_rew_target_txt(txt).expect("decimal-comma target curve");
+    let (freqs, offsets) = parse_fr_target_txt(txt).expect("decimal-comma target curve");
     assert_eq!(freqs, vec![20.0, 31.5, 1000.0, 20000.0]);
     assert_eq!(offsets, vec![6.5, 5.8, 0.0, -2.5]);
 
     // Semicolon-separated European decimal-comma format also works.
     let semi = "20,5;4,25\n1000,0;0,0\n10000,0;-1,75\n";
-    let (fs, os) = parse_rew_target_txt(semi).expect("semicolon decimal-comma target curve");
+    let (fs, os) = parse_fr_target_txt(semi).expect("semicolon decimal-comma target curve");
     assert_eq!(fs, vec![20.5, 1000.0, 10000.0]);
     assert_eq!(os, vec![4.25, 0.0, -1.75]);
 }
@@ -578,7 +578,7 @@ fn local_rs225_2_mdat_builds_bounded_adaptive_targets() {
 
 #[test]
 fn rew_target_txt_lenient_skips_zero_and_trailing_comments() {
-    use roomfir_core::target::curves::parse_rew_target_txt;
+    use roomfir_core::target::curves::parse_fr_target_txt;
 
     let txt = "\
 * house curve
@@ -587,7 +587,7 @@ fn rew_target_txt_lenient_skips_zero_and_trailing_comments() {
 50 3.0 # inline note
 200 0.0 extra_col
 ";
-    let (freqs, db) = parse_rew_target_txt(txt).expect("lenient house curve");
+    let (freqs, db) = parse_fr_target_txt(txt).expect("lenient house curve");
     assert_eq!(freqs, vec![20.0, 50.0, 200.0]);
     assert_eq!(db, vec![6.0, 3.0, 0.0]);
 
@@ -596,7 +596,7 @@ fn rew_target_txt_lenient_skips_zero_and_trailing_comments() {
 20,0 6,5
 100,0 0,0
 ";
-    let (eu_f, eu_db) = parse_rew_target_txt(eu_txt).expect("european decimal comma");
+    let (eu_f, eu_db) = parse_fr_target_txt(eu_txt).expect("european decimal comma");
     assert_eq!(eu_f, vec![20.0, 100.0]);
     assert_eq!(eu_db, vec![6.5, 0.0]);
 }

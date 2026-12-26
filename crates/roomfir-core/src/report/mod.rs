@@ -11,8 +11,12 @@ pub mod criteria;
 pub(crate) mod json_f64;
 pub mod panel_experiment;
 pub mod peak_expansion;
-pub mod rew_export;
+pub mod profile_export;
 pub mod room_report;
+
+/// Legacy module alias for [`profile_export`].
+#[deprecated(since = "0.4.0", note = "renamed to profile_export")]
+pub use profile_export as rew_export;
 
 use std::fs;
 use std::path::Path;
@@ -26,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::TARGET_RATES_HZ;
 use crate::report::peak_expansion::compute_peak_expansion;
-use crate::report::rew_export::{RoomProfileManifest, stereo_ir_fingerprint};
+use crate::report::profile_export::{RoomProfileManifest, stereo_ir_fingerprint};
 
 /// Verification summary for an existing stereo FIR WAV loaded through `audiophile-player-dsp`'s real convolver.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

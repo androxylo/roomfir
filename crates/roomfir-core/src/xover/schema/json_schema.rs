@@ -358,7 +358,7 @@ pub fn xo_measurement_json_schema() -> Value {
                 "properties": {
                     "file": { "type": "string" },
                     "sha256": { "type": "string" },
-                    "rew_index": { "type": ["integer", "null"] },
+                    "entry_index": { "type": ["integer", "null"] },
                     "original_name": { "type": "string" },
                     "format": { "type": "string" }
                 }

@@ -270,7 +270,7 @@ pub enum XoCommands {
         duration_s: f64,
         #[arg(long, allow_hyphen_values = true, default_value_t = DEFAULT_XO_CAPTURE_LEVEL_DBFS)]
         level_dbfs: f64,
-        /// Enable REW-style opposite-channel acoustic timing reference chirp.
+        /// Enable opposite-channel acoustic timing reference chirp.
         #[arg(long)]
         acoustic_timing_ref: bool,
         #[arg(long)]

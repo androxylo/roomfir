@@ -619,6 +619,9 @@ pub struct SimulatedRoomTransceiver {
     /// Optional fixed negotiated DAC render rate in Hz (for simulating non-8fS or rate-mismatched
     /// hardware DACs in automated tests). `None` adapts to any requested render rate.
     pub negotiated_render_rate_hz: Option<u32>,
+    /// When `true` (used by `--simulate-seed`), auto-scales simulated captures to peak `0.85` so
+    /// peak-normalized synthetic IRs do not trip the real-microphone clip guard.
+    pub auto_scale_sim: bool,
 }
 
 impl SimulatedRoomTransceiver {
@@ -634,7 +637,14 @@ impl SimulatedRoomTransceiver {
             h3_coeff: 0.0,
             capture_gain: 1.0,
             negotiated_render_rate_hz: None,
+            auto_scale_sim: false,
         }
+    }
+
+    /// Enable opt-in auto-scaling for `--simulate-seed` offline simulations.
+    pub fn with_auto_scale_sim(mut self, enabled: bool) -> Self {
+        self.auto_scale_sim = enabled;
+        self
     }
 
     /// Lock this simulated transceiver to a fixed negotiated DAC render rate (e.g. `192_000` Hz)
@@ -649,7 +659,7 @@ impl AcousticTransceiver for SimulatedRoomTransceiver {
     fn device_names(&self) -> (String, String) {
         (
             "Simulated DAC (loopback)".to_string(),
-            "Simulated UMIK-1 (loopback)".to_string(),
+            "Simulated measurement mic (loopback)".to_string(),
         )
     }
 
@@ -711,20 +721,26 @@ impl AcousticTransceiver for SimulatedRoomTransceiver {
         let copy_len = mono.len().min(target_len.saturating_sub(total_offset));
         rec[total_offset..total_offset + copy_len].copy_from_slice(&mono[..copy_len]);
 
-        let mut peak_abs = 0.0_f64;
+        let mut peak_abs = rec.iter().map(|s| s.abs()).fold(0.0_f64, f64::max);
         let mut clipped_samples = 0usize;
-        for &s in &rec {
-            let a = s.abs();
-            if a > peak_abs {
-                peak_abs = a;
+        if self.auto_scale_sim {
+            if peak_abs >= 0.9 {
+                let scale = 0.85 / peak_abs;
+                for s in &mut rec {
+                    *s *= scale;
+                }
+                peak_abs = 0.85;
             }
-            if a >= 0.9999 {
-                clipped_samples += 1;
+        } else {
+            for &s in &rec {
+                if s.abs() >= 0.9999 {
+                    clipped_samples += 1;
+                }
             }
         }
 
         Ok(CapturedAudio {
-            device_name: "Simulated UMIK-1 (loopback)".to_string(),
+            device_name: "Simulated measurement mic (loopback)".to_string(),
             sample_rate_hz: self.sample_rate_hz,
             source_channels: 1,
             samples: rec,

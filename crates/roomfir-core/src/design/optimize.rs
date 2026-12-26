@@ -49,7 +49,7 @@ use crate::report::acoustic_verify::{
 use crate::report::criteria::{
     DEFAULT_LOO_MAX_GAP_DB, LooGeneralizationReport, realized_response_db_on_grid,
 };
-use crate::report::rew_export::stereo_ir_fingerprint;
+use crate::report::profile_export::stereo_ir_fingerprint;
 
 /// Hyperparameters for the recursive self-improving closed-loop optimizer.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

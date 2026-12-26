@@ -34,7 +34,7 @@ use roomfir_core::report::panel_experiment::{
     evaluate_panel_candidate_from_irs, load_panel_experiment, plan_panel_experiment,
     record_panel_candidate_result, save_panel_experiment,
 };
-use roomfir_core::report::rew_export::{
+use roomfir_core::report::profile_export::{
     ExportOptions, ROOM_PROFILE_SCHEMA, ROOM_PROFILE_SCHEMA_V1, export_room_profile_with_options,
     load_room_profile_manifest,
 };

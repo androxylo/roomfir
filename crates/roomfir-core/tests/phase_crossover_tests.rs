@@ -666,11 +666,11 @@ fn local_baseline_18hz_topology_diagnostic() {
     let Some(dir) = support::corpus::find_named_dir_with_files(
         "local_baseline_18hz_topology_diagnostic",
         "baseline_18hz",
-        &["L_umik.wav", "R_umik.wav"],
+        &["L_mic.wav", "R_mic.wav"],
     ) else {
         return;
     };
-    let paths = [dir.join("L_umik.wav"), dir.join("R_umik.wav")];
+    let paths = [dir.join("L_mic.wav"), dir.join("R_mic.wav")];
     let set = roomfir_core::io::load_input_paths(&paths, None, false, true).unwrap();
     let grid = LogFreqGrid::standard_audio();
     let cfg = RoomfirConfig::default();

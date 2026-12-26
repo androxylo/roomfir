@@ -132,6 +132,7 @@ pub struct SourceMeta {
     pub file: String,
     pub sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "entry_index", alias = "rew_index")]
     pub rew_index: Option<usize>,
     /// Original base filename or REW entry name (never contains local directory paths, §3.6).
     pub original_name: String,

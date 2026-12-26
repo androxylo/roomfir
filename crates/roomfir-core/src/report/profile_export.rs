@@ -141,6 +141,7 @@ pub struct ExportedProfilePaths {
     pub curve_csv: PathBuf,
     pub peak_expansion_csv: PathBuf,
     pub report_md: PathBuf,
+    pub overlay_dir: PathBuf,
     pub rew_dir: PathBuf,
 }
 
@@ -440,7 +441,8 @@ pub fn export_room_profile_with_seeds(
         curve_csv: out_dir.join("curve.csv"),
         peak_expansion_csv: out_dir.join("peak_expansion.csv"),
         report_md: out_dir.join("report.md"),
-        rew_dir: out_dir.join("rew"),
+        overlay_dir: out_dir.join("overlays"),
+        rew_dir: out_dir.join("overlays"),
     };
 
     // RC9: refuse to publish failing design over live files unless allow_fail is set.
@@ -451,16 +453,16 @@ pub fn export_room_profile_with_seeds(
     // 2. Stage entire bundle into a sibling temporary directory inside out_dir, then atomically rename (RC1/RC8).
     fs::create_dir_all(out_dir)
         .map_err(|e| format!("failed to create profile dir '{}': {e}", out_dir.display()))?;
-    fs::create_dir_all(&paths.rew_dir).map_err(|e| {
+    fs::create_dir_all(&paths.overlay_dir).map_err(|e| {
         format!(
-            "failed to create rew export dir '{}': {e}",
-            paths.rew_dir.display()
+            "failed to create overlay export dir '{}': {e}",
+            paths.overlay_dir.display()
         )
     })?;
 
     let nonce = STAGING_NONCE.fetch_add(1, Ordering::Relaxed);
     let stage_dir = out_dir.join(format!(".roomfir_staging_{}_{}", std::process::id(), nonce));
-    let stage_rew = stage_dir.join("rew");
+    let stage_rew = stage_dir.join("overlays");
     fs::create_dir_all(&stage_rew).map_err(|e| {
         format!(
             "failed to create staging dir '{}': {e}",
@@ -1095,10 +1097,10 @@ fn build_curve_csv(filter: &SynthesizedStereoFilter) -> Result<String, String> {
 mod review_tests {
     use super::write_rew_fr_txt;
     use crate::io::fallback::parse_fr_txt;
-    use crate::target::curves::parse_rew_target_txt;
+    use crate::target::curves::parse_fr_target_txt;
 
     /// Review stage 3: the private REW `.txt` overlay writer must roundtrip through both
-    /// readers roomfir ships (`parse_fr_txt` for measurements, `parse_rew_target_txt` for
+    /// readers roomfir ships (`parse_fr_txt` for measurements, `parse_fr_target_txt` for
     /// house curves), at the writer's 4-decimal precision, and decode->encode byte-equal.
     #[test]
     fn review_write_rew_fr_txt_roundtrip_through_both_parsers() {
@@ -1125,7 +1127,7 @@ mod review_tests {
             let text = std::fs::read_to_string(&p).unwrap();
             let q = |v: f64| format!("{v:.4}").parse::<f64>().unwrap();
             let fr = parse_fr_txt(&text, "review").unwrap_or_else(|e| panic!("case {case}: {e}"));
-            let (tf, td) = parse_rew_target_txt(&text).unwrap();
+            let (tf, td) = parse_fr_target_txt(&text).unwrap();
             assert_eq!(fr.freqs_hz.len(), n, "case {case}");
             assert_eq!(tf.len(), n, "case {case}");
             for i in 0..n {

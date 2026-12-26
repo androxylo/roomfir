@@ -56,7 +56,7 @@ pub fn smooth_holder_fractional_octave(
     smooth_holder_variable_octave(freqs_hz, mag_db, |_| oct_fraction, p)
 }
 
-/// Smooth a magnitude curve (in dB) using REW-style variable psychoacoustic smoothing:
+/// Smooth a magnitude curve (in dB) using variable psychoacoustic smoothing:
 /// - `1/12` octave below `100 Hz` (resolves narrow room modes)
 /// - smooth log-frequency transition from `1/12` to `1/6` octave across `100 Hz – 1,000 Hz`
 /// - smooth log-frequency transition from `1/6` to `1/3` octave across `1,000 Hz – 10,000 Hz`
@@ -65,7 +65,7 @@ pub fn smooth_psychoacoustic(freqs_hz: &[f64], mag_db: &[f64]) -> Result<Vec<f64
     smooth_variable_octave(freqs_hz, mag_db, psychoacoustic_oct_width)
 }
 
-/// Smooth a magnitude curve (in dB) using REW-style variable psychoacoustic bandwidths and a
+/// Smooth a magnitude curve (in dB) using variable psychoacoustic bandwidths and a
 /// log-domain Hölder (power) mean of exponent `p` (`FIR-14`).
 pub fn smooth_psychoacoustic_holder(
     freqs_hz: &[f64],

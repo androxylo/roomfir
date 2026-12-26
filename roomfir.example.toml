@@ -2,7 +2,7 @@
 
 [calibration]
 # Replace the paths below with your own microphone calibration files (UMIK-1 serial-specific!).
-# A sample calibration file is shipped under samples/calibration/umik1/ for tests/demos ONLY —
+# A sample calibration file is shipped under samples/calibration/usb-mic-example/ for tests/demos ONLY —
 # never use someone else's serial calibration for real room measurements.
 # 0-degree (direct on-axis) and 90-degree (vertical listening-position) mic calibration files.
 # Relative paths are resolved against this config file's directory.

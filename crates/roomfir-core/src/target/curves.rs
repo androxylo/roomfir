@@ -91,7 +91,7 @@ fn strip_target_inline_comment(line: &str) -> &str {
 /// Lenient for hand-edited house curves (N5): supports European decimal-comma files (`20,0 6,5`),
 /// skips non-positive frequency rows (`freq <= 0`), and ignores trailing annotation columns/inline
 /// comments after column 2 while still rejecting malformed numeric values in columns 1–2.
-pub fn parse_rew_target_txt(text: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
+pub fn parse_fr_target_txt(text: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
     let mut decimal_comma_votes = 0usize;
     let mut csv_comma_votes = 0usize;
     for raw_line in text.lines() {
@@ -189,15 +189,31 @@ pub fn parse_rew_target_txt(text: &str) -> Result<(Vec<f64>, Vec<f64>), String> 
     Ok((freqs, offsets))
 }
 
-/// Load a REW-format target `.txt` file and evaluate it relative to `midband_ref_db` on `freqs_hz`.
-pub fn load_rew_target_curve(
+/// Load a two-column FR target `.txt` file and evaluate it relative to `midband_ref_db` on `freqs_hz`.
+pub fn load_fr_target_curve(
     path: &Path,
     freqs_hz: &[f64],
     midband_ref_db: f64,
 ) -> Result<Vec<f64>, String> {
     let text = fs::read_to_string(path)
         .map_err(|e| format!("failed to read target curve '{}': {e}", path.display()))?;
-    let (src_f, src_db) = parse_rew_target_txt(&text)?;
+    let (src_f, src_db) = parse_fr_target_txt(&text)?;
     let interp = interp_log_freq(&src_f, &src_db, freqs_hz);
     Ok(interp.into_iter().map(|v| midband_ref_db + v).collect())
+}
+
+/// Legacy alias for [`parse_fr_target_txt`].
+#[deprecated(since = "0.4.0", note = "renamed to parse_fr_target_txt")]
+pub fn parse_rew_target_txt(text: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
+    parse_fr_target_txt(text)
+}
+
+/// Legacy alias for [`load_fr_target_curve`].
+#[deprecated(since = "0.4.0", note = "renamed to load_fr_target_curve")]
+pub fn load_rew_target_curve(
+    path: &Path,
+    freqs_hz: &[f64],
+    midband_ref_db: f64,
+) -> Result<Vec<f64>, String> {
+    load_fr_target_curve(path, freqs_hz, midband_ref_db)
 }

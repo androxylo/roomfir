@@ -24,7 +24,7 @@ use crate::analysis::harmonics::HarmonicAnalysis;
 use crate::analysis::resonance::{BassAnalysis, LfCornerSource};
 use crate::analysis::smoothing::smooth_db_hann;
 use crate::config::{AdaptiveTargetConfig, PenaltyConfig};
-use crate::target::curves::{base_psychoacoustic_curve, load_rew_target_curve};
+use crate::target::curves::{base_psychoacoustic_curve, load_fr_target_curve};
 
 /// Upper frequency where decay-based boost blocking retains full weight (Hz, `FIR-17`).
 const DECAY_BOOST_BLOCK_FULL_HZ: f64 = 700.0;
@@ -120,7 +120,7 @@ pub fn build_adaptive_target(
 
     // 1. Base target curve (custom REW .txt or parametric flat-mid/treble + 3 dB bass shelf).
     let base_curve_db = if let Some(ref path_str) = target_cfg.custom_curve_path {
-        load_rew_target_curve(Path::new(path_str), freqs_hz, bass.midband_ref_db)?
+        load_fr_target_curve(Path::new(path_str), freqs_hz, bass.midband_ref_db)?
     } else {
         base_psychoacoustic_curve(
             freqs_hz,
@@ -337,7 +337,7 @@ pub fn apply_asymmetric_sub100_targets(
     let mut no_rolloff_cfg = target_cfg.clone();
     no_rolloff_cfg.respect_lf_rolloff = false;
     let mut full_base = if let Some(ref path_str) = target_cfg.custom_curve_path {
-        load_rew_target_curve(Path::new(path_str), freqs_hz, common_midband_ref_db)?
+        load_fr_target_curve(Path::new(path_str), freqs_hz, common_midband_ref_db)?
     } else {
         base_psychoacoustic_curve(freqs_hz, common_midband_ref_db, 10.0, &no_rolloff_cfg)
     };

@@ -15,7 +15,7 @@ use roomfir_core::report::panel_experiment::{
     load_panel_experiment, save_panel_experiment,
 };
 use roomfir_core::report::room_report::RoomReportData;
-use roomfir_core::target::curves::parse_rew_target_txt;
+use roomfir_core::target::curves::parse_fr_target_txt;
 use roomfir_core::xover::capture::encode_mono_f32_wav_bytes;
 use roomfir_core::xover::schema::digest::{CurveRow, CurvesTable};
 use roomfir_core::xover::units::{QuantityKind, canonical_string, parse_quantity};
@@ -524,7 +524,7 @@ fn review_rew_target_txt_render_parse_roundtrip_generated() {
             .map(|_| edge_or_random(&mut rng, -40.0, 20.0).clamp(-1e6, 1e6))
             .collect();
         let txt = render_rew_txt("Left adaptive target ü", &freqs, &db);
-        let (pf, pd) = parse_rew_target_txt(&txt).unwrap_or_else(|e| panic!("case {case}: {e}"));
+        let (pf, pd) = parse_fr_target_txt(&txt).unwrap_or_else(|e| panic!("case {case}: {e}"));
         assert_eq!(pf.len(), n, "case {case}: target parser row count");
         let fr = parse_fr_txt(&txt, "review")
             .unwrap_or_else(|e| panic!("case {case}: parse_fr_txt: {e}"));
@@ -596,7 +596,7 @@ fn review_rew_target_txt_decimal_comma_locales_match_dot() {
             let _ = write!(comma_semi, "{fs_c};{ds_c}{eol}");
         }
 
-        let (base_f, base_d) = parse_rew_target_txt(&dot_tab)
+        let (base_f, base_d) = parse_fr_target_txt(&dot_tab)
             .unwrap_or_else(|e| panic!("seed {seed}: dot+tab parse failed: {e}"));
         assert_eq!(base_f.len(), n, "seed {seed}: row count changed");
         for i in 0..n {
@@ -617,7 +617,7 @@ fn review_rew_target_txt_decimal_comma_locales_match_dot() {
             ("comma+tab", &comma_tab),
             ("comma+semi", &comma_semi),
         ] {
-            let (pf, pd) = parse_rew_target_txt(txt)
+            let (pf, pd) = parse_fr_target_txt(txt)
                 .unwrap_or_else(|e| panic!("seed {seed} ({label}): parse failed: {e}"));
             assert_eq!(pf.len(), n, "seed {seed} ({label}): row count");
             for i in 0..n {

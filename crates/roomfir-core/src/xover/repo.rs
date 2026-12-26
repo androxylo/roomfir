@@ -149,10 +149,14 @@ pub fn resolve_xo_root(
         }
         #[cfg(not(windows))]
         {
-            return Err(
-                "projects root not set: pass xo_root or start the server with --xo-root"
-                    .to_string(),
-            );
+            let home = std::env::var("HOME").map_err(|_| {
+                "projects root not set and HOME is unavailable: pass xo_root or start the server with --xo-root"
+                    .to_string()
+            })?;
+            (
+                PathBuf::from(home).join("speaker-projects"),
+                RootSource::WindowsDefault,
+            )
         }
     };
 
@@ -865,11 +869,20 @@ pub fn init_projects_repo(
                 commit_args.extend_from_slice(&root_files);
                 match run_git_with_timeout(root, &commit_args, GIT_TIMEOUT_SECS) {
                     Ok((true, _, _)) => {}
-                    Ok((false, out, err)) => warnings.push(format!(
-                        "initial repo commit skipped (configure git user.name/email if needed): {} {}",
-                        out.trim(),
-                        err.trim()
-                    )),
+                    Ok((false, out, err)) => {
+                        let combined = format!("{} {}", out.trim(), err.trim());
+                        if combined.contains("Author identity unknown")
+                            || combined.contains("unable to auto-detect email")
+                            || combined.contains("Please tell me who you are")
+                        {
+                            warnings.push(
+                                "initial repo commit skipped because git user.name/user.email are not set; files are staged — run `git config --global user.name \"Your Name\"` and `git config --global user.email \"you@example.com\"`, then `git commit`"
+                                    .to_string(),
+                            );
+                        } else {
+                            warnings.push(format!("initial repo commit skipped: {combined}"));
+                        }
+                    }
                     Err(e) => warnings.push(format!("initial repo commit error: {e}")),
                 }
             }

@@ -4,7 +4,7 @@
 //! Comprehensive AI-driven Speakers & Room Report Generator.
 //!
 //! Combines multi-method room resonance fusion, final corrected vs raw speaker frequency responses,
-//! dampened frequency audit, Farina ESS / REW 2nd & 3rd harmonic distortion analysis, room CSD
+//! dampened frequency audit, Farina ESS 2nd & 3rd harmonic distortion analysis, room CSD
 //! waterfall decay matrices, and crossover excess group delay into a self-contained Markdown report
 //! with embedded publication-grade SVG charts plus a complete structured JSON payload for AI agents.
 
@@ -37,7 +37,7 @@ use crate::report::charts::{
     render_distortion_h2_h3_svg, render_frequency_response_svg,
 };
 use crate::report::criteria::{CriterionCheck, realized_response_db_on_grid};
-use crate::report::rew_export::format_advice_markdown;
+use crate::report::profile_export::format_advice_markdown;
 
 /// One room resonance / peak frequency actively dampened by the FIR room correction filter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -337,7 +337,7 @@ pub fn generate_room_report(
         None => (None, None),
     };
 
-    // Prefer live Farina ESS distortion spectrum from FilterActive pass (falls back to Bypass or seed REW .mdat).
+    // Prefer live Farina ESS distortion spectrum from FilterActive pass (falls back to Bypass or seed measurement).
     let dist_spec_l: Option<&HarmonicDistortion> = input
         .session
         .and_then(|s| {
@@ -548,7 +548,7 @@ pub fn generate_room_report(
     let svg_dist = render_distortion_h2_h3_svg(
         dist_spec_l,
         dist_spec_r,
-        "Farina ESS / REW frequency-resolved 2nd (H2) and 3rd (H3) harmonic distortion in dBc (and %)",
+        "Farina ESS frequency-resolved 2nd (H2) and 3rd (H3) harmonic distortion in dBc (and %)",
     );
 
     let wf_l_title = if input.session.is_some() {
@@ -728,7 +728,7 @@ pub fn generate_room_report(
 }
 
 fn format_room_report_markdown(r: &RoomReportData) -> String {
-    let md_esc = crate::report::rew_export::sanitize_markdown_inline;
+    let md_esc = crate::report::profile_export::sanitize_markdown_inline;
     let mut md = String::with_capacity(8_192);
     let _ = writeln!(md, "# {}\n", md_esc(&r.title));
     let _ = writeln!(

@@ -32,9 +32,9 @@ use roomfir_core::measure::sweep::{SweepConfig, generate_exponential_sweep};
 use roomfir_core::report::criteria::{
     DEFAULT_SCHROEDER_HZ, evaluate_criteria, realized_response_db_on_grid,
 };
-use roomfir_core::report::rew_export::{load_room_profile_manifest, stereo_ir_fingerprint};
+use roomfir_core::report::profile_export::{load_room_profile_manifest, stereo_ir_fingerprint};
 use roomfir_core::report::verify_filter_wav;
-use roomfir_core::target::curves::parse_rew_target_txt;
+use roomfir_core::target::curves::parse_fr_target_txt;
 use roomfir_core::xover::capture::encode_mono_f32_wav_bytes;
 use roomfir_core::xover::digest::load_digest;
 use roomfir_core::xover::ingest::list_measurements;
@@ -249,8 +249,8 @@ fn corpus_text_measurements_roundtrip() {
             return Err(Verdict::Broken("load_fr_txt != parse_fr_txt".into()));
         }
 
-        // Cross-check with parse_rew_target_txt when both accept (P1 real-file add-on).
-        if let Ok((tf, td)) = parse_rew_target_txt(&text) {
+        // Cross-check with parse_fr_target_txt when both accept (P1 real-file add-on).
+        if let Ok((tf, td)) = parse_fr_target_txt(&text) {
             if tf.len() != fr.freqs_hz.len() {
                 return Err(Verdict::Broken(format!(
                     "target parser len {} != FR parser len {}",

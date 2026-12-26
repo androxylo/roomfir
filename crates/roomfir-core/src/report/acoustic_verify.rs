@@ -399,7 +399,7 @@ pub fn evaluate_acoustic_verification(
     let tgt_l_oct6 = smooth_fractional_octave(freqs, &reference.target_left_db, 1.0 / 6.0)?;
     let tgt_r_oct6 = smooth_fractional_octave(freqs, &reference.target_right_db, 1.0 / 6.0)?;
 
-    // ── T1: Bypass sanity gate (40 Hz – 10 kHz vs seed REW smoothed response) ──────────────
+    // ── T1: Bypass sanity gate (40 Hz – 10 kHz vs seed measurement smoothed response) ─────
     let (t1_bypass_max_err_db, t1_passed) = match (
         reference.seed_left_smoothed_db.as_ref(),
         reference.seed_right_smoothed_db.as_ref(),
@@ -748,10 +748,11 @@ pub fn evaluate_acoustic_verification(
             passed: t1_passed,
             summary: match t1_bypass_max_err_db {
                 Some(e) => format!(
-                    "bypass vs seed REW max err (40-10k Hz) = {e:.2} dB (<={:.2} dB)",
+                    "bypass vs seed measurement max err (40-10k Hz) = {e:.2} dB (<={:.2} dB)",
                     cfg.verify.t1_bypass_tol_db
                 ),
-                None => "seed REW reference missing; bypass sanity gate not verified".to_string(),
+                None => "seed measurement reference missing; bypass sanity gate not verified"
+                    .to_string(),
             },
         },
         CriterionCheck {
@@ -932,6 +933,7 @@ pub struct ExportedVerifyPaths {
     pub dir: PathBuf,
     pub report_json: PathBuf,
     pub report_md: PathBuf,
+    pub overlay_dir: PathBuf,
     pub rew_dir: PathBuf,
 }
 
@@ -954,7 +956,7 @@ pub fn export_acoustic_verification_report(
         std::process::id(),
         nonce
     ));
-    let stage_rew = stage_dir.join("rew");
+    let stage_rew = stage_dir.join("overlays");
     fs::create_dir_all(&stage_rew).map_err(|e| {
         format!(
             "failed to create verify staging dir '{}': {e}",
@@ -1017,7 +1019,7 @@ pub fn export_acoustic_verification_report(
             write_and_sync(&stage_rew.join(name), txt.as_bytes())?;
         }
 
-        let live_rew = out_dir.join("rew");
+        let live_rew = out_dir.join("overlays");
         fs::create_dir_all(&live_rew)
             .map_err(|e| format!("failed to create '{}': {e}", live_rew.display()))?;
         for file in ["verify_report.json", "verify_report.md"] {
@@ -1036,7 +1038,8 @@ pub fn export_acoustic_verification_report(
         dir: out_dir.to_path_buf(),
         report_json: out_dir.join("verify_report.json"),
         report_md: out_dir.join("verify_report.md"),
-        rew_dir: out_dir.join("rew"),
+        overlay_dir: out_dir.join("overlays"),
+        rew_dir: out_dir.join("overlays"),
     })
 }
 

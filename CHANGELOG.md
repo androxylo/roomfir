@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to `roomfir` are documented in this file (Keep a Changelog format).
+
+## [Unreleased]
+
+### Added
+- Standalone helpers: `roomfir init [DIR] [--demo] [--force]`, `roomfir doctor [--json]`, `roomfir docs [TOPIC]`, and `roomfir licenses` (embedded third-party crate license notices).
+- `macos-latest` added to CI matrix; `macos-universal.tar.gz` and `linux-x64.tar.gz` (static `musl`) offline-analysis/MCP release jobs + binstall overrides + gated `publish-packages` added to `release.yml`.
+- `SECURITY.md`, `CHANGELOG.md`, `packaging/README.md`, and upgraded winget manifest templates (`1.28.0`).
+
+### Fixed
+- `roomfir devices` no longer swallows enumeration errors and explicitly reports `live_audio_supported: false` on non-Windows.
+- `xo` defaults to `~/speaker-projects` on non-Windows as well as Windows, and explains clearly when `git user.name`/`user.email` are unset during `xo repo-init`.
+- `SimulatedRoomTransceiver` auto-scales peak-normalized synthetic IRs so `verify-acoustic --simulate-seed` does not trip the real-mic clip guard.
+
+### Breaking / Renamed
+- Exported overlay folder renamed from `rew/` to `overlays/` (`overlay_dir` emitted alongside deprecated `rew_dir`).
+- Capture output filenames renamed from `L_umik.wav`/`R_umik.wav` to `L_mic.wav`/`R_mic.wav` (overwrite guard checks both).
+- Measurement schema key `rew_index` serialized as `entry_index` (reads legacy `rew_index` via serde alias).
+- Rust API: `report::rew_export` → `report::profile_export`, `parse_rew_target_txt` → `parse_fr_target_txt`, `load_rew_target_curve` → `load_fr_target_curve` (`#[deprecated]` aliases retained).
+- Sample calibration folder renamed from `samples/calibration/umik1/` to `samples/calibration/usb-mic-example/`.
+
+## [0.3.5] - 2026-12-26
+- Updated `audiophile-player-*` crate dependencies to `0.7.1` and populated release hashes.

@@ -395,8 +395,8 @@ fn samples_umik1_calibration_files_parse_and_load_via_example_config() {
     );
     assert_eq!(cfg.effective_mic_angle_deg(), 90.0);
 
-    let direct_path = repo_root.join("samples/calibration/umik1/7211809.txt");
-    let vertical_path = repo_root.join("samples/calibration/umik1/7211809_90deg.txt");
+    let direct_path = repo_root.join("samples/calibration/usb-mic-example/7211809.txt");
+    let vertical_path = repo_root.join("samples/calibration/usb-mic-example/7211809_90deg.txt");
     assert!(direct_path.is_file(), "missing {}", direct_path.display());
     assert!(
         vertical_path.is_file(),

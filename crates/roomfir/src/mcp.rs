@@ -931,7 +931,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "out_dir": { "type": "string", "description": "Absolute output directory for L_umik.wav, R_umik.wav, and capture_report.json." },
+                    "out_dir": { "type": "string", "description": "Absolute output directory for L_mic.wav, R_mic.wav, and capture_report.json." },
                     "config_path": { "type": "string" },
                     "dac_filter": { "type": "string" },
                     "mic_filter": { "type": "string" },
@@ -947,7 +947,7 @@ fn tool_definitions() -> Value {
                     "duration_s": { "type": "number", "default": DEFAULT_CAPTURE_DURATION_S },
                     "playback_gain_db": { "type": "number", "minimum": -40.0, "maximum": 0.0, "default": DEFAULT_CAPTURE_PLAYBACK_GAIN_DB },
                     "confirm_playback": { "type": "boolean" },
-                    "force": { "type": "boolean", "description": "Overwrite existing L_umik.wav / R_umik.wav in out_dir." }
+                    "force": { "type": "boolean", "description": "Overwrite existing L_mic.wav / R_mic.wav in out_dir." }
                 },
                 "required": ["out_dir", "confirm_playback"]
             }

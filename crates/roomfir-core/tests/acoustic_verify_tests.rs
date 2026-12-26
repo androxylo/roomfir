@@ -22,7 +22,7 @@ use roomfir_core::report::acoustic_verify::{
     AcousticReference, evaluate_acoustic_verification, export_acoustic_verification_report,
 };
 use roomfir_core::report::criteria::evaluate_criteria;
-use roomfir_core::report::rew_export::stereo_ir_fingerprint;
+use roomfir_core::report::profile_export::stereo_ir_fingerprint;
 
 fn peaking_biquad_ir(sr: u32, f0_hz: f64, gain_db: f64, q: f64, len: usize) -> Vec<f64> {
     let a = 10.0_f64.powf(gain_db / 40.0);

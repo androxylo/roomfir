@@ -16,7 +16,7 @@ use roomfir_core::io::mdat::load_mdat;
 use roomfir_core::io::{CalibrationState, Channel, Measurement, MeasurementSet};
 use roomfir_core::report::criteria::evaluate_criteria;
 use roomfir_core::report::peak_expansion::{band_stress_signals, compute_peak_expansion};
-use roomfir_core::report::rew_export::{
+use roomfir_core::report::profile_export::{
     ExportOptions, ROOM_PROFILE_SCHEMA, RoomProfileManifest, export_room_profile,
     export_room_profile_with_options,
 };
@@ -188,7 +188,7 @@ fn synthetic_multi_position_room_passes_c1_through_c7_and_exports_valid_profile(
 fn review_profile_rew_exports_reparse_and_match_design() {
     use roomfir_core::analysis::smoothing::smooth_fractional_octave;
     use roomfir_core::report::criteria::realized_response_db_on_grid;
-    use roomfir_core::report::rew_export::load_room_profile_manifest;
+    use roomfir_core::report::profile_export::load_room_profile_manifest;
 
     let fs = 48_000u32;
     let fs_f = f64::from(fs);
@@ -397,7 +397,7 @@ fn ultimate_8_4_peak_expansion_matches_independent_ap_verify_convolution() {
 fn review3_rpt1_rpt2_rpt8_opt2_default_export_refuses_fail_md_escaped_and_waterfall_safe() {
     use roomfir_core::analysis::decay::WaterfallMatrix;
     use roomfir_core::report::charts::render_csd_waterfall_svg;
-    use roomfir_core::report::rew_export::{ExportOptions, render_report_markdown};
+    use roomfir_core::report::profile_export::{ExportOptions, render_report_markdown};
 
     // RPT1: ExportOptions::default() MUST refuse failing designs (allow_fail == false).
     assert!(

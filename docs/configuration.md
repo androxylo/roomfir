@@ -15,8 +15,8 @@ Microphone calibration files. See [Room correction](room-correction.md#microphon
 
 | Key | Default | Example | Notes |
 |---|---|---|---|
-| `direct_path` | none | `samples/calibration/umik1/7211809.txt` | 0-degree (on-axis) calibration |
-| `vertical_path` | none | `samples/calibration/umik1/7211809_90deg.txt` | 90-degree (vertical) calibration |
+| `direct_path` | none | `samples/calibration/usb-mic-example/7211809.txt` | 0-degree (on-axis) calibration |
+| `vertical_path` | none | `samples/calibration/usb-mic-example/7211809_90deg.txt` | 90-degree (vertical) calibration |
 | `default_mic_angle_deg` | 90.0 | 90.0 | Range 0-180 |
 
 ## `[fdw]`

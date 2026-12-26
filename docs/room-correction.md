@@ -21,7 +21,7 @@ measure (REW .mdat / WAV / live capture)
 | REW `.mdat` | Parsed natively in pure Rust. Provides impulse responses, harmonic distortion (`H2`-`H9`, THD), embedded calibration state (used for the double-calibration guard) and timing-reference metadata. |
 | Mono IR `.wav` | One file per channel. Pass `--timing-ref` when the files share an acoustic or loopback timing reference. |
 | REW FR `.txt` | Frequency-response fallback. |
-| Live capture | `roomfir capture` produces `L_umik.wav`, `R_umik.wav` and `capture_report.json`. |
+| Live capture | `roomfir capture` produces `L_mic.wav`, `R_mic.wav` and `capture_report.json`. |
 
 ## Inspect
 
@@ -150,8 +150,8 @@ roomfir uses two calibration files for a UMIK-1 class microphone: `0` degrees (d
 
 ```toml
 [calibration]
-direct_path = "samples/calibration/umik1/7211809.txt"
-vertical_path = "samples/calibration/umik1/7211809_90deg.txt"
+direct_path = "samples/calibration/usb-mic-example/7211809.txt"
+vertical_path = "samples/calibration/usb-mic-example/7211809_90deg.txt"
 default_mic_angle_deg = 90.0
 ```
 
@@ -159,7 +159,7 @@ default_mic_angle_deg = 90.0
 - `inspect`, `design`, `capture`, `verify-acoustic`, `optimize` and `room-report` honour the config. `--cal-direct` and `--cal-vertical` override per run; `inspect` and `design` also accept `--cal` as a legacy fallback for both angles.
 - REW `.mdat` files that already embed calibration are protected by a double-calibration guard; `--force-cal` applies the external file anyway.
 - `[verify]` has its own `cal_direct_path` and `cal_vertical_path`; `[calibration]` takes precedence.
-- Sample UMIK-1 files ship in `samples/calibration/umik1/`.
+- Sample UMIK-1 files ship in `samples/calibration/usb-mic-example/`.
 
 ## Room geometry and multi-position measurement
 

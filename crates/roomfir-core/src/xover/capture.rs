@@ -5,7 +5,7 @@
 //!
 //! Reuses `measure::{sweep, deconv, session}` (`AcousticTransceiver`, `WasapiHardwareTransceiver`,
 //! `SimulatedRoomTransceiver`) with zero duplicated hardware or DSP code:
-//! - Single-channel excitation for the measured speaker side, with an optional REW-style
+//! - Single-channel excitation for the measured speaker side, with an optional acoustic
 //!   **acoustic timing reference chirp** on the opposite channel so separate captures stay
 //!   phase-comparable (`TimingBasis::Acoustic`) despite USB DAC/mic latency jitter.
 //! - Hardcoded D11 tweeter-only sweep floor (`TWEETER_MIN_SWEEP_HZ = 800.0`, no override).

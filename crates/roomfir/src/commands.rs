@@ -41,7 +41,7 @@ use roomfir_core::report::panel_experiment::{
     save_panel_experiment,
 };
 use roomfir_core::report::peak_expansion::PeakExpansionTable;
-use roomfir_core::report::rew_export::{
+use roomfir_core::report::profile_export::{
     ExportOptions, RoomProfileManifest, SeedFileProvenance, export_room_profile_with_seeds,
     load_room_profile_manifest, sha256_file_hex, stereo_ir_fingerprint,
 };
@@ -321,6 +321,7 @@ pub struct VerifyAcousticOutput {
     pub profile_dir: String,
     pub report_json: String,
     pub report_md: String,
+    pub overlay_dir: String,
     pub rew_dir: String,
     pub simulated: bool,
     pub report: AcousticVerificationReport,
@@ -380,8 +381,11 @@ pub struct OptimizeOutput {
 /// JSON-serializable summary of available WASAPI playback DACs, capture microphones, and player config.
 #[derive(Debug, Clone, Serialize)]
 pub struct DevicesOutput {
+    pub live_audio_supported: bool,
     pub render_dacs: Vec<String>,
+    pub render_error: Option<String>,
     pub capture_mics: Vec<String>,
+    pub capture_error: Option<String>,
     pub player_config_path: Option<String>,
     pub player_config_toml: Option<String>,
 }
@@ -1077,7 +1081,7 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
         let max_sim_len = ((0.75 * f64::from(cap_sr)).round() as usize).max(4_096);
         let sim_l = trim_ir_around_peak(ir_l, l_meas.ir_peak_index, max_sim_len);
         let sim_r = trim_ir_around_peak(ir_r, r_meas.ir_peak_index, max_sim_len);
-        let mut sim = SimulatedRoomTransceiver::new(cap_sr, sim_l, sim_r);
+        let mut sim = SimulatedRoomTransceiver::new(cap_sr, sim_l, sim_r).with_auto_scale_sim(true);
         run_verification_session(
             &mut sim,
             &wav.left,
@@ -1122,7 +1126,8 @@ pub fn run_verify_acoustic(args: &VerifyAcousticArgs) -> Result<VerifyAcousticOu
         profile_dir: abs_prof.display().to_string(),
         report_json: exported.report_json.display().to_string(),
         report_md: exported.report_md.display().to_string(),
-        rew_dir: exported.rew_dir.display().to_string(),
+        overlay_dir: exported.overlay_dir.display().to_string(),
+        rew_dir: exported.overlay_dir.display().to_string(),
         simulated: args.simulate_seed,
         report,
     })
@@ -1202,11 +1207,18 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
                 .to_string(),
         );
     }
-    let left_existing = args.out_dir.join("L_umik.wav");
-    let right_existing = args.out_dir.join("R_umik.wav");
-    if !args.force && (left_existing.exists() || right_existing.exists()) {
+    let left_existing = args.out_dir.join("L_mic.wav");
+    let right_existing = args.out_dir.join("R_mic.wav");
+    let left_legacy = args.out_dir.join("L_umik.wav");
+    let right_legacy = args.out_dir.join("R_umik.wav");
+    if !args.force
+        && (left_existing.exists()
+            || right_existing.exists()
+            || left_legacy.exists()
+            || right_legacy.exists())
+    {
         return Err(format!(
-            "capture output directory '{}' already contains L_umik.wav or R_umik.wav; \
+            "capture output directory '{}' already contains L_mic.wav/R_mic.wav (or legacy L_umik.wav/R_umik.wav); \
              pass --force to overwrite or choose a new --out directory",
             args.out_dir.display()
         ));
@@ -1371,7 +1383,7 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
 
     // Build calibrated Measurement structs & apply selected 0/90-deg mic calibration in IR domain.
     let mut meas_l = Measurement {
-        label: "L_umik".to_string(),
+        label: "L_mic".to_string(),
         channel: Some(Channel::Left),
         sample_rate_hz: Some(capture_rate_hz),
         ir: Some(dec_l.ir),
@@ -1397,7 +1409,7 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
         distortion: None,
     };
     let mut meas_r = Measurement {
-        label: "R_umik".to_string(),
+        label: "R_mic".to_string(),
         channel: Some(Channel::Right),
         sample_rate_hz: Some(capture_rate_hz),
         ir: Some(dec_r.ir),
@@ -1452,8 +1464,8 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
             args.out_dir.display()
         )
     })?;
-    let left_wav = args.out_dir.join("L_umik.wav");
-    let right_wav = args.out_dir.join("R_umik.wav");
+    let left_wav = args.out_dir.join("L_mic.wav");
+    let right_wav = args.out_dir.join("R_mic.wav");
     let report_path = args.out_dir.join("capture_report.json");
 
     // Stage WAVs + inspection + report in a sibling temp directory before publishing so any
@@ -1472,8 +1484,8 @@ pub fn run_capture(args: &CaptureArgs) -> Result<CaptureOutput, String> {
             stage_dir.display()
         )
     })?;
-    let stage_left = stage_dir.join("L_umik.wav");
-    let stage_right = stage_dir.join("R_umik.wav");
+    let stage_left = stage_dir.join("L_mic.wav");
+    let stage_right = stage_dir.join("R_mic.wav");
     let stage_report = stage_dir.join("capture_report.json");
 
     let staged_output: Result<CaptureOutput, String> = (|| {
@@ -1763,7 +1775,7 @@ pub fn run_optimize(args: &OptimizeArgs) -> Result<OptimizeOutput, String> {
             .sample_rate_hz
             .or(r_meas.sample_rate_hz)
             .unwrap_or(48_000);
-        let mut sim = SimulatedRoomTransceiver::new(sr, ir_l, ir_r);
+        let mut sim = SimulatedRoomTransceiver::new(sr, ir_l, ir_r).with_auto_scale_sim(true);
         run_recursive_optimization(
             &seed_set,
             &mut sim,
@@ -1907,16 +1919,43 @@ pub fn format_optimize_human(out: &OptimizeOutput) -> String {
 }
 
 pub fn run_devices() -> Result<DevicesOutput, String> {
-    let render_dacs = list_render_devices().unwrap_or_default();
-    let capture_mics = list_capture_devices().unwrap_or_default();
+    let live_audio_supported = cfg!(windows);
+    let (render_dacs, render_error) = if live_audio_supported {
+        match list_render_devices() {
+            Ok(v) => (v, None),
+            Err(e) => (Vec::new(), Some(e)),
+        }
+    } else {
+        (
+            Vec::new(),
+            Some(
+                "live WASAPI playback is Windows-only; offline analysis, design, crossover simulation, and MCP work on all platforms"
+                    .to_string(),
+            ),
+        )
+    };
+    let (capture_mics, capture_error) = if live_audio_supported {
+        match list_capture_devices() {
+            Ok(v) => (v, None),
+            Err(e) => (Vec::new(), Some(e)),
+        }
+    } else {
+        (
+            Vec::new(),
+            Some("live WASAPI microphone capture is Windows-only".to_string()),
+        )
+    };
     let player_cfg = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .map(|p| p.join("audiophile-player").join("config.toml"))
         .filter(|p| p.is_file());
     let player_config_toml = player_cfg.as_ref().and_then(|p| fs::read_to_string(p).ok());
     Ok(DevicesOutput {
+        live_audio_supported,
         render_dacs,
+        render_error,
         capture_mics,
+        capture_error,
         player_config_path: player_cfg.map(|p| p.display().to_string()),
         player_config_toml,
     })
@@ -1925,13 +1964,25 @@ pub fn run_devices() -> Result<DevicesOutput, String> {
 pub fn format_devices_human(out: &DevicesOutput) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "roomfir audio hardware & player configuration");
+    if !out.live_audio_supported {
+        let _ = writeln!(
+            s,
+            "  Live audio: unsupported on this OS (Windows-only). Offline inspect/design/verify/xo/MCP are available."
+        );
+    }
     let _ = writeln!(s, "  WASAPI Exclusive DACs ({}):", out.render_dacs.len());
     for d in &out.render_dacs {
         let _ = writeln!(s, "    - {d}");
     }
+    if let Some(ref e) = out.render_error {
+        let _ = writeln!(s, "    error: {e}");
+    }
     let _ = writeln!(s, "  WASAPI Capture Mics ({}):", out.capture_mics.len());
     for m in &out.capture_mics {
         let _ = writeln!(s, "    - {m}");
+    }
+    if let Some(ref e) = out.capture_error {
+        let _ = writeln!(s, "    error: {e}");
     }
     if let Some(ref p) = out.player_config_path {
         let _ = writeln!(s, "  audiophile-player config: {p}");
@@ -2078,7 +2129,7 @@ pub fn run_room_report(args: &RoomReportArgs) -> Result<RoomReportData, String> 
                 .sample_rate_hz
                 .or(r_meas.sample_rate_hz)
                 .unwrap_or(48_000);
-            let mut sim = SimulatedRoomTransceiver::new(sr, ir_l, ir_r);
+            let mut sim = SimulatedRoomTransceiver::new(sr, ir_l, ir_r).with_auto_scale_sim(true);
             run_verification_session(
                 &mut sim,
                 &wav.left,
