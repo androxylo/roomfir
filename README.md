@@ -84,6 +84,19 @@ Download `SHA256SUMS` from the same GitHub Release:
 
 See [SECURITY.md](SECURITY.md) and [CHANGELOG.md](CHANGELOG.md).
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (onboarding in progress; releases before onboarding completes remain unsigned).
+
+| Role | Maintainer |
+|---|---|
+| Author / Committer | `androxylo` |
+| Reviewer | `androxylo` |
+| Approver | `androxylo` |
+
+- **Build & approval:** Release binaries are built exclusively by GitHub Actions on GitHub-hosted runners from public git tags; each signing request is manually approved by the approver.
+- **Privacy:** `roomfir` is strictly local/offline and sends no telemetry or network requests. See [SECURITY.md](SECURITY.md#code-signing-policy).
+
 ## Documentation
 
 Start at the [documentation index](docs/index.md): [Getting started](docs/getting-started.md) · [Room correction](docs/room-correction.md) · [Crossover user guide](docs/crossover/user-guide.md) · [CLI reference](docs/cli-reference.md) · [MCP reference](docs/mcp-reference.md) · [Configuration](docs/configuration.md) · [Architecture](docs/architecture.md).

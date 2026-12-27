@@ -1,0 +1,24 @@
+# Maintainer: androxylo <noreply@users.noreply.github.com>
+# Generated from release SHA256SUMS by .github/workflows/release.yml (publish-aur).
+pkgname=roomfir-bin
+pkgver=0.3.6
+pkgrel=1
+pkgdesc="Measurement-driven room-correction FIR generator and passive crossover designer (CLI + MCP server; offline features on Linux)"
+arch=('x86_64')
+url="https://github.com/androxylo/roomfir"
+license=('GPL-3.0-or-later')
+provides=('roomfir')
+conflicts=('roomfir')
+options=('!strip' '!debug')
+source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/roomfir-v$pkgver-linux-x64.tar.gz")
+sha256sums_x86_64=('9929305100b672b3200ddeb9a19e68931113b777f6d4aed258d2ab80bfce6cf9')
+
+package() {
+  install -Dm755 roomfir "$pkgdir/usr/bin/roomfir"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 THIRD-PARTY-LICENSES.txt "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-LICENSES.txt"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 roomfir.example.toml "$pkgdir/usr/share/doc/$pkgname/roomfir.example.toml"
+  cp -r --no-preserve=ownership docs "$pkgdir/usr/share/doc/$pkgname/docs"
+  cp -r --no-preserve=ownership samples "$pkgdir/usr/share/$pkgname-samples"
+}
