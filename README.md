@@ -26,11 +26,11 @@ Measurement-driven **room-correction FIR filter generator** and **passive loudsp
 | Channel | Command / link | Status |
 |---|---|---|
 | Windows x64 zip | [roomfir-win-x64.zip](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-win-x64.zip) | Available |
-| macOS universal2 *(offline + MCP, next release)* | `roomfir-macos-universal.tar.gz` | Planned next tag |
-| Linux x64 static musl *(offline + MCP, next release)* | `roomfir-linux-x64.tar.gz` | Planned next tag |
-| `cargo-binstall` (prebuilt, Windows x64) | `cargo binstall roomfir` | Available |
+| macOS universal2 *(offline + MCP)* | [roomfir-macos-universal.tar.gz](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-macos-universal.tar.gz) | Available |
+| Linux x64 static musl *(offline + MCP)* | [roomfir-linux-x64.tar.gz](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-linux-x64.tar.gz) | Available |
+| `cargo-binstall` (prebuilt, Win / macOS / Linux x64) | `cargo binstall roomfir` | Available |
 | Build from source (Win / macOS / Linux) | `cargo install roomfir --locked` (Rust 1.88+; MSVC Build Tools on Windows) | Available |
-| `mise` | `mise use -g ubi:androxylo/roomfir` | Available (Windows) |
+| `mise` | `mise use -g github:androxylo/roomfir` (or `cargo:roomfir`) | Available |
 | winget | `winget install --id androxylo.RoomFIR -e` | Coming soon |
 | Scoop | `scoop bucket add androxylo https://github.com/androxylo/scoop-bucket`; `scoop install androxylo/roomfir` | Available |
 
@@ -51,6 +51,10 @@ MCP registration (always pass the full path to the executable for GUI clients):
 ```powershell
 claude mcp add roomfir -- "C:\Tools\roomfir.exe" mcp
 ```
+
+MCP Registry identifier:
+
+mcp-name: io.github.androxylo/roomfir
 
 ## Running the single executable
 

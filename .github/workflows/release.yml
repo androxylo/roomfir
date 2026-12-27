@@ -669,3 +669,16 @@ jobs:
           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
           commit_message: "Update to ${{ needs.build-and-test.outputs.version }}"
           test: true
+
+  publish-mcp-registry:
+    needs: [build-and-test, publish-crates]
+    if: >-
+      ${{ vars.ENABLE_MCP_PUBLISH == 'true'
+          && needs.publish-crates.result == 'success'
+          && needs.build-and-test.outputs.prerelease != 'true' }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/mcp-registry.yml
+    with:
+      version: ${{ needs.build-and-test.outputs.version }}

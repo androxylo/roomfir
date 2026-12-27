@@ -1,0 +1,35 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.androxylo/roomfir",
+  "title": "roomfir",
+  "description": "Room-correction FIR design and passive loudspeaker crossover development from measurements.",
+  "repository": {
+    "url": "https://github.com/androxylo/roomfir",
+    "source": "github"
+  },
+  "version": "0.3.7",
+  "packages": [
+    {
+      "registryType": "cargo",
+      "registryBaseUrl": "https://crates.io",
+      "identifier": "roomfir",
+      "version": "0.3.7",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "named",
+          "name": "--xo-root",
+          "description": "Absolute path to the folder that holds crossover (xo_*) projects.",
+          "format": "filepath",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

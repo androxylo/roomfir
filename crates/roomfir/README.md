@@ -69,6 +69,10 @@ VS Code, `.vscode/mcp.json`:
 
 Crossover tools need a projects root. On Windows it defaults to `%USERPROFILE%\speaker-projects`; elsewhere pass `"args": ["mcp", "--xo-root", "/path/to/xo-projects"]` or set `ROOMFIR_XO_ROOT`. The agent should start by reading the `agent_guide` tool or the `roomfir://guide/agent-playbook` resource. Tools that play audio require `confirm_playback: true`.
 
+MCP Registry identifier:
+
+mcp-name: io.github.androxylo/roomfir
+
 ## Use with Audiophile Player
 
 [Audiophile Player](https://crates.io/crates/audiophile-player) (`cargo install audiophile-player --locked`) loads the filters `roomfir design` writes. In its `config.toml` (Windows: `%APPDATA%\audiophile-player\config.toml`):
