@@ -1,7 +1,7 @@
 # Maintainer: androxylo <noreply@users.noreply.github.com>
 # Generated from release SHA256SUMS by .github/workflows/release.yml (publish-aur).
 pkgname=roomfir-bin
-pkgver=0.3.6
+pkgver=0.3.7
 pkgrel=1
 pkgdesc="Measurement-driven room-correction FIR generator and passive crossover designer (CLI + MCP server; offline features on Linux)"
 arch=('x86_64' 'aarch64')

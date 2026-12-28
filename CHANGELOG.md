@@ -4,6 +4,8 @@ All notable changes to `roomfir` are documented in this file (Keep a Changelog f
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-28
+
 ### Added
 - Per-user checksum-verified installer one-liners (`scripts/install.ps1` for Windows, `install.sh` for macOS/Linux) attached to releases and verified in CI.
 - Linux `arm64` static `musl` release builds (`aarch64-unknown-linux-musl`) with `cargo-binstall` overrides and `.deb` / `.rpm` packages (`packaging/nfpm.yaml`, `amd64` + `arm64`).
