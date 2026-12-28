@@ -79,7 +79,18 @@ fn review_rf_rel2_player_crates_come_from_crates_io_not_a_sibling_checkout() {
 
 #[test]
 fn review_rf_rel3_actions_are_pinned_to_commit_shas() {
-    for (name, yml) in [("release.yml", release_yml()), ("ci.yml", ci_yml())] {
+    let workflows_dir = repo_root().join(".github/workflows");
+    let mut workflows = vec![
+        ("release.yml".to_string(), release_yml()),
+        ("ci.yml".to_string(), ci_yml()),
+    ];
+    for extra in ["mcp-registry.yml", "nix.yml"] {
+        let p = workflows_dir.join(extra);
+        if p.is_file() {
+            workflows.push((extra.to_string(), std::fs::read_to_string(p).unwrap()));
+        }
+    }
+    for (name, yml) in workflows {
         let unpinned: Vec<String> = yml
             .lines()
             .filter_map(|l| {
@@ -89,6 +100,10 @@ fn review_rf_rel3_actions_are_pinned_to_commit_shas() {
             })
             .map(|u| u.split('#').next().unwrap_or("").trim())
             .filter(|u| {
+                // Local same-repo reusable workflows (`uses: ./.github/workflows/...`) are pinned to the same commit.
+                if u.starts_with("./.github/workflows/") {
+                    return false;
+                }
                 let r = u.rsplit('@').next().unwrap_or("");
                 !is_commit_sha(r)
             })

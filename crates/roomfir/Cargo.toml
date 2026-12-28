@@ -12,7 +12,7 @@ homepage.workspace = true
 # --- crates.io metadata (managed) ---
 description = "Measurement-driven room-correction FIR generator (352.8/384 kHz) and passive loudspeaker crossover designer: CLI and MCP stdio server"
 readme = "README.md"
-keywords = ["audio", "diy", "fir", "room-correction", "crossover"]
+keywords = ["room-correction", "fir", "crossover", "dsp", "mcp-server"]
 categories = ["multimedia::audio", "command-line-utilities"]
 rust-version.workspace = true
 include = ["/src/**", "/docs/**", "/README.md", "/LICENSE", "/THIRD-PARTY-LICENSES.txt"]
@@ -55,5 +55,15 @@ pkg-fmt = "tgz"
 
 [package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-v{ version }-linux-x64.tar.gz"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.aarch64-unknown-linux-musl]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-v{ version }-linux-arm64.tar.gz"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-v{ version }-linux-arm64.tar.gz"
 bin-dir = "{ bin }{ binary-ext }"
 pkg-fmt = "tgz"

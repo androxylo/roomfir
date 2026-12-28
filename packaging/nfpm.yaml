@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# nfpm packaging config for .deb and .rpm archives built from the static musl release binary.
+# Usage (from repo root, after extracting the release tarball into dist/stage/):
+#   VERSION=0.3.7 NFPM_ARCH=amd64 nfpm pkg -f packaging/nfpm.yaml -p deb -t out/
+#   VERSION=0.3.7 NFPM_ARCH=arm64 nfpm pkg -f packaging/nfpm.yaml -p rpm -t out/
+name: roomfir
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+section: sound
+priority: optional
+maintainer: androxylo <noreply@users.noreply.github.com>
+description: |-
+  Measurement-driven room-correction FIR generator (352.8/384 kHz) and passive
+  loudspeaker crossover designer: CLI and MCP stdio server. Live measurement is
+  Windows-only; offline analysis, filter design and the MCP server run on Linux.
+homepage: https://github.com/androxylo/roomfir
+license: GPL-3.0-or-later
+contents:
+  - src: ./dist/stage/roomfir
+    dst: /usr/bin/roomfir
+    file_info:
+      mode: 0755
+  - src: ./LICENSE
+    dst: /usr/share/doc/roomfir/copyright
+  - src: ./dist/stage/THIRD-PARTY-LICENSES.txt
+    dst: /usr/share/doc/roomfir/THIRD-PARTY-LICENSES.txt
+  - src: ./dist/stage/README.md
+    dst: /usr/share/doc/roomfir/README.md
+  - src: ./dist/stage/roomfir.example.toml
+    dst: /usr/share/doc/roomfir/roomfir.example.toml
+  - src: ./dist/stage/docs
+    dst: /usr/share/doc/roomfir/docs
+    type: tree
+  - src: ./dist/stage/samples
+    dst: /usr/share/roomfir/samples
+    type: tree

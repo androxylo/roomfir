@@ -103,6 +103,17 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "prerelease=$($isPrerelease.ToString().ToLowerInvariant())"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "player_version=$apVer"
 
+      - name: Check MCP server.json version sync
+        working-directory: roomfir
+        shell: pwsh
+        env:
+          REL_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          $v = (Get-Content -LiteralPath packaging\mcp\server.json -Raw | ConvertFrom-Json).version
+          if ($v -ne $env:REL_VER) {
+            Write-Host "::warning file=packaging/mcp/server.json::server.json version $v != $($env:REL_VER) (rewritten at publish time)"
+          }
+
       - name: Run release workspace tests (hardware-free)
         working-directory: roomfir
         shell: pwsh
@@ -233,6 +244,11 @@ jobs:
 
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "zip_name=$zipName"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "latest_zip_name=$latestZipName"
+
+      - name: Stage install.ps1 asset
+        working-directory: roomfir
+        shell: pwsh
+        run: Copy-Item -Force scripts\install.ps1 dist\install.ps1
 
       - name: Upload packaged release artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -384,6 +400,13 @@ jobs:
           done
           rm -rf "$stage"
 
+      - name: Lint and stage install.sh asset
+        run: |
+          set -euo pipefail
+          sh -n install.sh
+          shellcheck -s sh install.sh
+          cp install.sh dist/install.sh
+
       - name: Upload Linux release artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -392,8 +415,141 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  build-linux-arm64:
+    name: Build Linux arm64 static musl (offline analysis + MCP)
+    needs: [build-and-test]
+    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout roomfir
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install musl-tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Setup Rust toolchain (aarch64-unknown-linux-musl)
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - name: Build static musl binary & package Linux arm64 tar.gz
+        env:
+          REL_VER: ${{ needs.build-and-test.outputs.version }}
+          REL_TAG: ${{ needs.build-and-test.outputs.tag }}
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          set -euo pipefail
+          cargo build --release --bin roomfir --target aarch64-unknown-linux-musl --locked
+          bin="target/aarch64-unknown-linux-musl/release/roomfir"
+          finfo=$(file "$bin")
+          echo "$finfo"
+          if printf '%s\n' "$finfo" | grep -qi 'dynamically linked'; then
+            echo "error: expected static musl binary" >&2
+            exit 1
+          fi
+          chmod +x "$bin"
+          "$bin" --version
+          mkdir -p dist
+          tag="$REL_TAG"
+          tar_name="roomfir-${tag}-linux-arm64.tar.gz"
+          latest_name="roomfir-linux-arm64.tar.gz"
+          triple_name="roomfir-${tag}-aarch64-unknown-linux-musl.tar.gz"
+          stage="dist/stage"
+          mkdir -p "$stage/docs/crossover"
+          cp "$bin" roomfir.example.toml README.md LICENSE "$stage/"
+          bash scripts/third-party-licenses.sh aarch64-unknown-linux-musl "$REL_VER" "$stage/THIRD-PARTY-LICENSES.txt"
+          cp docs/index.md docs/getting-started.md docs/room-correction.md docs/configuration.md docs/cli-reference.md docs/mcp-reference.md docs/architecture.md "$stage/docs/"
+          cp docs/crossover/user-guide.md docs/crossover/yaml-language.md docs/crossover/measurements.md docs/crossover/evaluation.md docs/crossover/simulation.md "$stage/docs/crossover/"
+          cp -r samples "$stage/samples"
+          tar -czf "dist/$tar_name" -C "$stage" .
+          cp "dist/$tar_name" "dist/$latest_name"
+          cp "dist/$tar_name" "dist/$triple_name"
+          hash=$(sha256sum "dist/$tar_name" | awk '{print $1}')
+          for n in "$tar_name" "$latest_name" "$triple_name"; do
+            printf '%s  %s\n' "$hash" "$n" > "dist/${n}.sha256"
+          done
+          rm -rf "$stage"
+
+      - name: Upload Linux arm64 release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: roomfir-dist-linux-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  package-linux:
+    name: Build .deb/.rpm (nfpm)
+    needs: [build-and-test, build-linux, build-linux-arm64]
+    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      NFPM_VERSION: '2.49.2'
+      VER: ${{ needs.build-and-test.outputs.version }}
+      TAG: ${{ needs.build-and-test.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download Linux release archives
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: roomfir-dist-linux*
+          merge-multiple: true
+          path: dist-in
+
+      - name: Install nfpm (checksum-verified)
+        run: |
+          set -euo pipefail
+          base="https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}"
+          curl -fsSL --max-time 60 -o nfpm.deb "$base/nfpm_${NFPM_VERSION}_amd64.deb"
+          curl -fsSL --max-time 60 -o nfpm-checksums.txt "$base/checksums.txt"
+          want=$(awk -v f="nfpm_${NFPM_VERSION}_amd64.deb" '$2==f{print $1}' nfpm-checksums.txt)
+          echo "${want}  nfpm.deb" | sha256sum -c -
+          sudo dpkg -i nfpm.deb
+          nfpm --version
+
+      - name: Build packages
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          for pair in "amd64 x86_64-unknown-linux-musl" "arm64 aarch64-unknown-linux-musl"; do
+            set -- $pair
+            rm -rf dist/stage && mkdir -p dist/stage
+            tar -xzf "dist-in/roomfir-${TAG}-$2.tar.gz" -C dist/stage
+            for fmt in deb rpm; do
+              VERSION="$VER" NFPM_ARCH="$1" nfpm pkg -f packaging/nfpm.yaml -p "$fmt" -t out/
+            done
+          done
+          cd out
+          for f in *.deb *.rpm; do sha256sum "$f" > "$f.sha256"; done
+          ls -l
+          sudo dpkg -i roomfir_*_amd64.deb && roomfir --version
+
+      - name: Upload packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: roomfir-dist-pkgs
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
+
   publish-release:
-    needs: [build-and-test, verify-linux, build-macos, build-linux]
+    needs: [build-and-test, verify-linux, build-macos, build-linux, build-linux-arm64, package-linux]
     if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
     runs-on: windows-2025
     timeout-minutes: 15
@@ -412,7 +568,7 @@ jobs:
       - name: Rebuild combined SHA256SUMS
         shell: pwsh
         run: |
-          $files = Get-ChildItem dist -File | Where-Object { $_.Name -match '\.(zip|tar\.gz)$' } | Sort-Object Name
+          $files = Get-ChildItem dist -File | Where-Object { $_.Name -match '\.(zip|tar\.gz|deb|rpm)$|^install\.(ps1|sh)$' } | Sort-Object Name
           $lines = foreach ($f in $files) {
             $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash.ToLowerInvariant()
             "$h  $($f.Name)"
@@ -427,6 +583,11 @@ jobs:
             dist/${{ needs.build-and-test.outputs.latest_zip_name }}
             dist/roomfir-${{ needs.build-and-test.outputs.tag }}-macos-universal.tar.gz
             dist/roomfir-${{ needs.build-and-test.outputs.tag }}-linux-x64.tar.gz
+            dist/roomfir-${{ needs.build-and-test.outputs.tag }}-linux-arm64.tar.gz
+            dist/*.deb
+            dist/*.rpm
+            dist/install.ps1
+            dist/install.sh
 
       - name: Create or update GitHub Release
         shell: pwsh
@@ -459,15 +620,34 @@ jobs:
             "dist\roomfir-linux-x64.tar.gz.sha256",
             "dist\roomfir-$tag-x86_64-unknown-linux-musl.tar.gz",
             "dist\roomfir-$tag-x86_64-unknown-linux-musl.tar.gz.sha256",
+            "dist\roomfir-$tag-linux-arm64.tar.gz",
+            "dist\roomfir-$tag-linux-arm64.tar.gz.sha256",
+            "dist\roomfir-linux-arm64.tar.gz",
+            "dist\roomfir-linux-arm64.tar.gz.sha256",
+            "dist\roomfir-$tag-aarch64-unknown-linux-musl.tar.gz",
+            "dist\roomfir-$tag-aarch64-unknown-linux-musl.tar.gz.sha256",
+            "dist\install.ps1",
+            "dist\install.sh",
             "dist\SHA256SUMS"
           )
+          $pkgAssets = @(Get-ChildItem -LiteralPath "dist" -File |
+            Where-Object { $_.Extension -in @('.deb', '.rpm') } |
+            Sort-Object Name |
+            ForEach-Object { $_.FullName; "$($_.FullName).sha256" })
+          if ($pkgAssets.Count -ne 8) {
+            throw "Expected 8 Linux package files (4 packages + 4 .sha256), got $($pkgAssets.Count)"
+          }
+          $assets += $pkgAssets
 
           $noteLines = @(
-            "## RoomFIR $tag (Windows x64)",
+            "## RoomFIR $tag",
             '',
             '### Which file?',
-            "- **Download [$($env:ZIP_NAME)](https://github.com/androxylo/roomfir/releases/download/$tag/$($env:ZIP_NAME))** (unzip and run ``roomfir.exe``). ``$($env:LATEST_ZIP_NAME)`` is the identical version-less copy for stable links.",
-            '- Built with static CRT (``+crt-static``): no VC++ Redistributable or Rust toolchain required.',
+            "- **Windows x64 one-liner (per-user, no admin):** ``irm https://github.com/androxylo/roomfir/releases/download/$tag/install.ps1 | iex``",
+            "- **macOS / Linux one-liner (per-user, no sudo):** ``curl -fsSL https://github.com/androxylo/roomfir/releases/download/$tag/install.sh | sh``",
+            "- **Windows x64 zip:** [$($env:ZIP_NAME)](https://github.com/androxylo/roomfir/releases/download/$tag/$($env:ZIP_NAME)) (static CRT ``+crt-static``, no VC++ Redistributable required). ``$($env:LATEST_ZIP_NAME)`` is the identical version-less copy.",
+            "- **macOS universal2 (offline + MCP):** [roomfir-$tag-macos-universal.tar.gz](https://github.com/androxylo/roomfir/releases/download/$tag/roomfir-$tag-macos-universal.tar.gz)",
+            "- **Linux x64 / arm64 static musl (offline + MCP):** [roomfir-$tag-linux-x64.tar.gz](https://github.com/androxylo/roomfir/releases/download/$tag/roomfir-$tag-linux-x64.tar.gz), [roomfir-$tag-linux-arm64.tar.gz](https://github.com/androxylo/roomfir/releases/download/$tag/roomfir-$tag-linux-arm64.tar.gz), plus ``.deb`` and ``.rpm`` packages for Debian/Ubuntu/Fedora.",
             '- Unsigned binary: Windows SmartScreen may show "Windows protected your PC" — click **More info -> Run anyway**. Checksums are in ``SHA256SUMS`` and attested via GitHub Build Provenance.',
             '',
             'Measurement-driven 8fS (`352.8 / 384 kHz`) stereo FIR room-correction generator, closed-loop acoustic self-verifier, recursive optimizer, room-geometry modal/SBIR/treatment advisor, and AI-ready MCP stdio server.',
@@ -488,8 +668,11 @@ jobs:
             '| Asset | Contents |',
             '|---|---|',
             "| ``$($env:ZIP_NAME)`` | Standalone static-CRT Windows x64 ``roomfir.exe``, ``roomfir.example.toml``, ``README.md``, curated ``docs/``, ``samples/``, ``LICENSE``, and ``THIRD-PARTY-LICENSES.txt`` |",
-            "| ``$($env:LATEST_ZIP_NAME)`` | Identical version-less copy for stable ``releases/latest/download/`` links |",
-            "| ``$($env:ZIP_NAME).sha256`` / ``$($env:LATEST_ZIP_NAME).sha256`` / ``SHA256SUMS`` | SHA-256 checksums (also attested via GitHub Build Provenance) |",
+            "| ``roomfir-$tag-macos-universal.tar.gz`` | macOS universal2 (``arm64`` + ``x86_64``) offline + MCP archive |",
+            "| ``roomfir-$tag-linux-{x64,arm64}.tar.gz`` | Static ``musl`` Linux x64 and arm64 archives (plus target-triple copies) |",
+            "| ``roomfir_*.deb`` / ``roomfir-*.rpm`` | Debian/Ubuntu and Fedora/RHEL/openSUSE packages (``amd64`` / ``arm64``) |",
+            "| ``install.ps1`` / ``install.sh`` | Checksum-verified per-user installers (no admin / no sudo) |",
+            "| ``*.sha256`` / ``SHA256SUMS`` | SHA-256 checksums (also attested via GitHub Build Provenance) |",
             '',
             'Verify provenance with GitHub CLI:',
             '```powershell',
@@ -528,6 +711,31 @@ jobs:
             gh release create $tag --repo $repo --target $env:GITHUB_SHA @assets --title "RoomFIR $tag" --notes-file $notesFile @prereleaseArgs
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed with $LASTEXITCODE" }
           }
+
+  verify-install-script:
+    needs: publish-release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - name: Run the README one-liner pinned to this tag
+        shell: ${{ matrix.shell }}
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $u = "https://github.com/${{ github.repository }}/releases/download/$env:TAG/install.ps1"
+          & ([scriptblock]::Create((Invoke-RestMethod -TimeoutSec 60 $u))) -Version $env:TAG
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed: $LASTEXITCODE" }
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\roomfir\roomfir.exe'
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "roomfir --version failed: $LASTEXITCODE" }
+          & ([scriptblock]::Create((Invoke-RestMethod -TimeoutSec 60 $u))) -Uninstall
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Uninstall failed: $LASTEXITCODE" }
 
   publish-crates:
     needs: [build-and-test, publish-release]
@@ -651,12 +859,14 @@ jobs:
           set -euo pipefail
           gh release download "$TAG" --repo "$REPO" --pattern SHA256SUMS --dir .
           x64=$(awk -v f="roomfir-v${VER}-linux-x64.tar.gz" '$2==f{print $1}' SHA256SUMS)
-          [ -n "$x64" ] || { echo "hash missing"; exit 1; }
+          arm=$(awk -v f="roomfir-v${VER}-linux-arm64.tar.gz" '$2==f{print $1}' SHA256SUMS)
+          [ -n "$x64" ] && [ -n "$arm" ] || { echo "hash missing"; exit 1; }
           mkdir -p aur-out
           sed -E \
             -e "s/^pkgver=.*/pkgver=${VER}/" \
             -e "s/^pkgrel=.*/pkgrel=1/" \
             -e "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('${x64}')/" \
+            -e "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('${arm}')/" \
             packaging/aur/PKGBUILD > aur-out/PKGBUILD
           cat aur-out/PKGBUILD
       - name: Publish to AUR

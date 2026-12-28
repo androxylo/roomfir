@@ -738,6 +738,13 @@ fn run_main() -> ExitCode {
         let _ = std::io::stdin().read_line(&mut _line);
         return ExitCode::SUCCESS;
     }
+    // Bare `roomfir` (also what winget validation runs): print help and exit 0 instead of clap's exit 2.
+    if std::env::args_os().len() == 1 {
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        let _ = cmd.print_help();
+        println!();
+        return ExitCode::SUCCESS;
+    }
     let cli = Cli::parse();
     match dispatch(cli) {
         Ok(code) => code,

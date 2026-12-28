@@ -4,14 +4,16 @@ pkgname=roomfir-bin
 pkgver=0.3.6
 pkgrel=1
 pkgdesc="Measurement-driven room-correction FIR generator and passive crossover designer (CLI + MCP server; offline features on Linux)"
-arch=('x86_64')
+arch=('x86_64' 'aarch64')
 url="https://github.com/androxylo/roomfir"
 license=('GPL-3.0-or-later')
 provides=('roomfir')
 conflicts=('roomfir')
 options=('!strip' '!debug')
 source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/roomfir-v$pkgver-linux-x64.tar.gz")
+source_aarch64=("$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/v$pkgver/roomfir-v$pkgver-linux-arm64.tar.gz")
 sha256sums_x86_64=('9929305100b672b3200ddeb9a19e68931113b777f6d4aed258d2ab80bfce6cf9')
+sha256sums_aarch64=('0000000000000000000000000000000000000000000000000000000000000000')
 
 package() {
   install -Dm755 roomfir "$pkgdir/usr/bin/roomfir"

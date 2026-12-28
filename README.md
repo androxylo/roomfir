@@ -25,14 +25,36 @@ Measurement-driven **room-correction FIR filter generator** and **passive loudsp
 
 | Channel | Command / link | Status |
 |---|---|---|
+| Windows one-liner (per-user, no admin) | `irm https://github.com/androxylo/roomfir/releases/latest/download/install.ps1 \| iex` | Available |
+| macOS / Linux one-liner (per-user, no sudo) | `curl -fsSL https://github.com/androxylo/roomfir/releases/latest/download/install.sh \| sh` | Available |
+| Homebrew tap (macOS / Linux) | `brew install androxylo/tap/roomfir` | Available |
+| Scoop (Windows) | `scoop bucket add androxylo https://github.com/androxylo/scoop-bucket`; `scoop install androxylo/roomfir` | Available |
 | Windows x64 zip | [roomfir-win-x64.zip](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-win-x64.zip) | Available |
 | macOS universal2 *(offline + MCP)* | [roomfir-macos-universal.tar.gz](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-macos-universal.tar.gz) | Available |
-| Linux x64 static musl *(offline + MCP)* | [roomfir-linux-x64.tar.gz](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-linux-x64.tar.gz) | Available |
-| `cargo-binstall` (prebuilt, Win / macOS / Linux x64) | `cargo binstall roomfir` | Available |
+| Linux x64 / arm64 static musl *(offline + MCP)* | [roomfir-linux-x64.tar.gz](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-linux-x64.tar.gz) · [roomfir-linux-arm64.tar.gz](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-linux-arm64.tar.gz) · `.deb` / `.rpm` on Releases | Available |
+| `cargo-binstall` (prebuilt, Win / macOS / Linux) | `cargo binstall roomfir` | Available |
 | Build from source (Win / macOS / Linux) | `cargo install roomfir --locked` (Rust 1.88+; MSVC Build Tools on Windows) | Available |
-| `mise` | `mise use -g github:androxylo/roomfir` (or `cargo:roomfir`) | Available |
 | winget | `winget install --id androxylo.RoomFIR -e` | Coming soon |
-| Scoop | `scoop bucket add androxylo https://github.com/androxylo/scoop-bucket`; `scoop install androxylo/roomfir` | Available |
+
+> **What the one-liners run.** `install.ps1` and `install.sh` are attached to each GitHub Release by CI, listed in `SHA256SUMS`, and covered by GitHub build-provenance attestations. They verify the archive's SHA-256 before extracting, install per-user without admin/sudo, and are safe to re-run for updates. Because `SHA256SUMS` comes from the same release, it proves integrity; for authenticity, verify with `gh attestation verify install.ps1 -R androxylo/roomfir` (or `install.sh`) before running.
+
+### Other installers
+
+```bash
+# cargo-binstall (prebuilt from GitHub Releases)
+cargo binstall roomfir
+
+# mise
+mise use -g github:androxylo/roomfir
+mise use -g cargo:roomfir
+
+# ubi
+ubi --project androxylo/roomfir --exe roomfir --in ~/.local/bin
+
+# Nix flakes
+nix run github:androxylo/roomfir -- --version
+nix profile install github:androxylo/roomfir
+```
 
 ## Quick start
 
@@ -47,9 +69,27 @@ roomfir xo --help                                      # passive crossover suite
 
 Pass `--config roomfir.toml` whenever you customize `roomfir.toml`; commands do not auto-load `./roomfir.toml` silently.
 
-MCP registration (always pass the full path to the executable for GUI clients):
-```powershell
-claude mcp add roomfir -- "C:\Tools\roomfir.exe" mcp
+MCP registration (**always use absolute paths** for GUI clients, which do not inherit your shell `PATH`):
+
+| Install method | Binary path |
+|---|---|
+| Windows `install.ps1` | `%LOCALAPPDATA%\Programs\roomfir\roomfir.exe` |
+| Homebrew (Apple Silicon / Intel / Linux) | `/opt/homebrew/bin/roomfir` · `/usr/local/bin/roomfir` · `/home/linuxbrew/.linuxbrew/bin/roomfir` |
+| `.deb` / `.rpm` / AUR | `/usr/bin/roomfir` |
+| `install.sh` | `~/.local/bin/roomfir` |
+| `cargo` / `binstall` | `~/.cargo/bin/roomfir` |
+
+```bash
+# Claude Code (user scope)
+claude mcp add --scope user roomfir -- /opt/homebrew/bin/roomfir mcp --xo-root "$HOME/speaker-projects"
+```
+
+```json
+// Claude Desktop / Cursor (~/.cursor/mcp.json)
+{ "mcpServers": { "roomfir": { "command": "/opt/homebrew/bin/roomfir", "args": ["mcp", "--xo-root", "/Users/you/speaker-projects"] } } }
+
+// VS Code (.vscode/mcp.json)
+{ "servers": { "roomfir": { "type": "stdio", "command": "/opt/homebrew/bin/roomfir", "args": ["mcp", "--xo-root", "/Users/you/speaker-projects"] } } }
 ```
 
 MCP Registry identifier:

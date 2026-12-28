@@ -4,6 +4,16 @@ All notable changes to `roomfir` are documented in this file (Keep a Changelog f
 
 ## [Unreleased]
 
+### Added
+- Per-user checksum-verified installer one-liners (`scripts/install.ps1` for Windows, `install.sh` for macOS/Linux) attached to releases and verified in CI.
+- Linux `arm64` static `musl` release builds (`aarch64-unknown-linux-musl`) with `cargo-binstall` overrides and `.deb` / `.rpm` packages (`packaging/nfpm.yaml`, `amd64` + `arm64`).
+- Official MCP Registry packaging (`packaging/mcp/server.json`, `.github/workflows/mcp-registry.yml`, visible `mcp-name: io.github.androxylo/roomfir` in README and crate README).
+- Nix flake (`flake.nix`) and CI check (`.github/workflows/nix.yml`), plus Homebrew tap and AUR packaging automation.
+
+### Changed
+- Bare invocation (`roomfir` with no arguments) now prints help and exits `0` instead of exit `2` (leaving the Explorer double-click prompt unchanged).
+- Updated crates.io keywords (`room-correction`, `fir`, `crossover`, `dsp`, `mcp-server`) and expanded README install/MCP snippets.
+
 ## [0.3.6] - 2026-12-26
 
 ### Added
