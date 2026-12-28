@@ -4,7 +4,7 @@ All notable changes to `roomfir` are documented in this file (Keep a Changelog f
 
 ## [Unreleased]
 
-## [0.3.7] - 2026-12-28
+## [0.3.8] - 2026-12-28
 
 ### Added
 - Per-user checksum-verified installer one-liners (`scripts/install.ps1` for Windows, `install.sh` for macOS/Linux) attached to releases and verified in CI.
