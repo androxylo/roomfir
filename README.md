@@ -34,7 +34,7 @@ Measurement-driven **room-correction FIR filter generator** and **passive loudsp
 | Linux x64 / arm64 static musl *(offline + MCP)* | [roomfir-linux-x64.tar.gz](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-linux-x64.tar.gz) · [roomfir-linux-arm64.tar.gz](https://github.com/androxylo/roomfir/releases/latest/download/roomfir-linux-arm64.tar.gz) · `.deb` / `.rpm` on Releases | Available |
 | `cargo-binstall` (prebuilt, Win / macOS / Linux) | `cargo binstall roomfir` | Available |
 | Build from source (Win / macOS / Linux) | `cargo install roomfir --locked` (Rust 1.88+; MSVC Build Tools on Windows) | Available |
-| winget | `winget install --id androxylo.RoomFIR -e` | Coming soon |
+| winget | `winget install --id androxylo.RoomFIR -e` | Available |
 
 > **What the one-liners run.** `install.ps1` and `install.sh` are attached to each GitHub Release by CI, listed in `SHA256SUMS`, and covered by GitHub build-provenance attestations. They verify the archive's SHA-256 before extracting, install per-user without admin/sudo, and are safe to re-run for updates. Because `SHA256SUMS` comes from the same release, it proves integrity; for authenticity, verify with `gh attestation verify install.ps1 -R androxylo/roomfir` (or `install.sh`) before running.
 
